@@ -137,6 +137,7 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		MCIChatURL:             "http://127.0.0.1:11500/v1/chat/completions",
 		MCIChatTimeoutSecs:     600,
 		MCPResultLimit:         262144,
+		QueryReplyLimit:        8388608,
 		AuditRetentionYears:    7,
 		SchemaEndpointsEnabled: true,
 		SchemaAutoMigrate:      true,
