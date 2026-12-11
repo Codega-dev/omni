@@ -97,6 +97,20 @@ func TestProjection_TicketKind(t *testing.T) {
 			t.Errorf("data = %s, want %s", got, want)
 		}
 	})
+
+	t.Run("description", func(t *testing.T) {
+		got := runProjectionTicketQuery(t, gqlSchema, ctx, `{ designs { id description } }`)
+		cols := lastListDesignsCols(t, src)
+		if !ticketColsContain(cols, "description") {
+			t.Errorf("list Designs cols = %v, missing description", cols)
+		}
+		if ticketColsContain(cols, "data") {
+			t.Errorf("list Designs cols = %v, must not contain data", cols)
+		}
+		if want := `{"designs":[{"description":"long description","id":"d1"}]}`; got != want {
+			t.Errorf("data = %s, want %s", got, want)
+		}
+	})
 }
 
 func lastListDesignsCols(t *testing.T, src *recordingSource) []string {
