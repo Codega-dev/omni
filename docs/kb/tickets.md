@@ -494,11 +494,13 @@ column; a new fact about a comment gets a column of its own.
   it rode along with; it must name a comment of the same ticket.
 - **Mentions.** A body mentions a user with a GLFM link whose destination is
   `user:<uuid>`: `[@Display Name](user:<uuid>)`. On insert and on every body
-  update the engine parses the body (`ParseMentions`), upserts
-  `TicketCommentMentions` (one row per comment and user; rows for mentions no
-  longer present are removed), and inserts one `Notifications` row for each
-  *newly* mentioned user who is an enabled human with a membership in the
-  ticket's group and is not the author: `scope user`, `severity info`, title
+  update the engine parses the body (`ParseMentions`) and writes a
+  `TicketCommentMentions` row for every mentioned user, plugin users
+  included (one row per comment and user; rows for mentions no longer
+  present are removed). The notice goes only to eligible humans: one
+  `Notifications` row per *newly* mentioned user who is an enabled human
+  with a membership in the ticket's group and is not the author:
+  `scope user`, `severity info`, title
   "<author> mentioned you on <ticket title>", body the first 140 characters of
   the comment, `source "tickets"`, `resource_type "ticketcomments"`,
   `resource_id` the comment id, `action_url
@@ -516,6 +518,11 @@ column; a new fact about a comment gets a column of its own.
   resolution columns can.
 - **Events.** Inserts, updates and deletes publish `ticketcomments.inserted`
   (etc.) like any table; the mention notices publish `notifications.inserted`.
+  Mention sync publishes `ticketcommentmentions.inserted` for each mention
+  row it inserts and `ticketcommentmentions.deleted` for each row it removes.
+  These are ordinary `@scoped` table events: they need
+  `subscribe ticketcommentmentions` and are delivered only to readers of the
+  row. A re-save with an unchanged set of mentions publishes none.
 - **Legacy rows.** At boot the engine gives every comment written before the
   audience columns existed `audience = group` and its ticket's group
   (`ticketmigrate.BackfillCommentAudience`; idempotent).
