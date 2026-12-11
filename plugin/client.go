@@ -19,8 +19,11 @@ const (
 	// finish in seconds.
 	defaultHTTPTimeout = 30 * time.Second
 
-	// maxResponseSize caps the response body read into memory. Page
-	// results are tiny; anything larger is a misbehaving server.
+	// maxResponseSize caps the reply body read into memory. It is the
+	// same number as the server's default QUERY_REPLY_LIMIT (8 MiB),
+	// past which the server answers with a REPLY_TOO_LARGE GraphQL
+	// error instead of the reply; a server set higher needs a client
+	// built with a matching value.
 	maxResponseSize = 8 << 20
 )
 
