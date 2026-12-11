@@ -444,6 +444,58 @@ user's row, and never receives another user's row on events. See
 
 ---
 
+## Personal groups
+
+A personal group is a person's own group inside an org: a place for rows that
+belong to that person alone, without a membership in every group they work in.
+The GraphQL mutation `ensurePersonalGroup(groupId: ID): ID!` returns the
+caller's own group in an org, and creates it when it does not exist.
+
+**The org.** The org is the group directly under the root `system` group, and
+group paths come in two shapes:
+
+- for a path that starts with `system.`, the org is `subpath(path,0,2)` — for example, `system.acme.sales` gives `system.acme`;
+- for any other path, a top-level tree, the org is `subpath(path,0,1)` — for example, `toporg.sales` gives `toporg`, and `toporg` gives itself.
+
+Only the root `system` group itself (path `system`) is not in any org, and a call with it is refused.
+
+```
+system
+└── acme
+    ├── acme.sales
+    ├── acme.support
+    └── <person> (personal group, direct child of acme)
+```
+
+**The call.** `groupId` must be a group the caller can see. When `groupId` is omitted, the caller's billing group is used; with neither, the call is refused with a message that says there is no billing group.
+
+It acts only for the caller and names no other user: a person calls it directly, or a plugin calls it for them with a delegated token (see [Plugins](plugins.md), "Acting as the caller"). A plugin's own key, a service account and an unauthenticated caller are refused. It needs no grant on `Groups`, `GroupRoles` or `Memberships`, because the server writes the group itself.
+
+**The group.** It is a direct child of the org, with `kind = personal` so group pickers can leave it out. Its name is the person's name, or their email when they have no name. `Groups.owner_user_id` records the person and `Groups.org_id` records the org; the server writes both. `@unique(owner_user_id, org_id)` allows at most one per person per org, also when two calls race.
+
+**Membership and closure.** The owner is the group's only member, through `owner_user_id`. There are no `Memberships` or `GroupRoles` rows in it. The ordinary writes refuse all of the following, for every caller:
+
+- a membership or group role in a personal group;
+- creating a group under a personal group, or placing one there;
+- moving a personal group;
+- setting `kind = personal`, `owner_user_id` or `org_id`.
+
+**Rights.** Rights are resolved at check time from the person's direct memberships at or under the org: the roles the person holds through direct memberships in groups at or under the org also reach their personal group. This holds for permission rules and for workflow edge roles. A change to those memberships or roles applies at the next check; nothing is copied or kept in step.
+
+**Who can read rows in it.** This follows from today's scoping:
+
+- the owner (their personal groups join their Visible set, never their Direct set);
+- anyone with a direct membership in the org or above it — direct members of the org or above with the read grant;
+- plugins.
+
+A person whose memberships are only in other sub-groups of the org cannot read them: sibling sub-group members cannot read them.
+
+**Billing.** Spend for work in a personal group is charged as before, to the person's billing group (see [Quotas & rate limits](quotas-and-rate-limits.md)). A personal group is never a billing group: derivation skips it, and setting `Users.billing_group_id` to one is refused.
+
+**Out of scope.** A disabled or deleted user's personal group stays.
+
+---
+
 ## `TicketComments` audience filter
 
 On top of `@scoped`, ticket comments carry a second row filter: the audience.
