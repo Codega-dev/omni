@@ -773,6 +773,16 @@ func isWideBase(base string) bool {
 	return base == "text" || base == "jsonb" || base == "vector"
 }
 
+func projectedColumns(t ir.TableDef, selected map[string]bool) []string {
+	cols := make([]string, 0, len(t.Fields))
+	for _, f := range t.Fields {
+		if f.PrimaryKey || f.References != nil || !isWideBase(f.Type.Base) || selected[f.Name] {
+			cols = append(cols, f.Name)
+		}
+	}
+	return cols
+}
+
 // joinColumns turns a column slice into "a, b, c" with no quoting. The
 // codegen DSL forbids identifiers that need quoting, so this is safe
 // without escaping.
