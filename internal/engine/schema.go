@@ -31,9 +31,10 @@ type schemaBuilder struct {
 	// @scoped tables and scoped channels (see eventGate). Nil leaves
 	// scoping inert on events, exactly as RegisterScopedHooks leaves it
 	// inert on rows without a resolver.
-	groups       GroupResolver
-	storages     FileStorages
-	extraQueries graphql.Fields
+	groups         GroupResolver
+	storages       FileStorages
+	extraQueries   graphql.Fields
+	extraMutations graphql.Fields
 	// ticketKinds maps each expanded ticket-kind name to its defs; the
 	// builder's s already carries the flattened def under that name.
 	// Nil when the schema has no ticket blocks.
@@ -115,9 +116,13 @@ func (b *schemaBuilder) build() (graphql.Schema, error) {
 	for name, field := range b.extraQueries {
 		qf[name] = field
 	}
+	mf := b.mutationFields()
+	for name, field := range b.extraMutations {
+		mf[name] = field
+	}
 	cfg := graphql.SchemaConfig{
 		Query:    graphql.NewObject(graphql.ObjectConfig{Name: "Query", Fields: qf}),
-		Mutation: graphql.NewObject(graphql.ObjectConfig{Name: "Mutation", Fields: b.mutationFields()}),
+		Mutation: graphql.NewObject(graphql.ObjectConfig{Name: "Mutation", Fields: mf}),
 	}
 	if b.es != nil {
 		cfg.Subscription = graphql.NewObject(graphql.ObjectConfig{

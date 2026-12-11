@@ -223,7 +223,7 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	if err != nil {
 		return graphql.Schema{}, nil, fmt.Errorf("build file storages: %w", err)
 	}
-	schema, err := BuildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries)
+	schema, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
 	if err != nil {
 		return graphql.Schema{}, nil, fmt.Errorf("build schema: %w", err)
 	}

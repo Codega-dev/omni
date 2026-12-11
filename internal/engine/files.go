@@ -121,10 +121,15 @@ func BuildGraphQLSchemaWithExtras(s ir.Schema, ds DataSource, es EventSource, ho
 // channels. The engine passes its configured resolver; a nil resolver
 // leaves event scoping inert, as it leaves row scoping inert.
 func BuildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries graphql.Fields) (graphql.Schema, error) {
+	return buildGraphQLSchemaWithGroups(s, ds, es, hooks, groups, storages, extraQueries, nil)
+}
+
+func buildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields) (graphql.Schema, error) {
 	b := newSchemaBuilder(s, ds, es, hooks)
 	b.groups = groups
 	b.storages = storages
 	b.extraQueries = extraQueries
+	b.extraMutations = extraMutations
 	return b.build()
 }
 
