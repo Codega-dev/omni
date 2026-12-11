@@ -1,0 +1,5 @@
+{
+  "name": "accounting",
+  "package": "omni-accounting-plugin",
+  "unit": "omni-accounting-plugin.service"
+}

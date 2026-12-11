@@ -1,0 +1,5 @@
+# Ears plugin: stateless transcription over reverse-RPC. It downloads the
+# audio through the Files resource and subscribes to none.
+
+# missing grants added by mci perms check -fix
+read files

@@ -1,0 +1,17 @@
+# Comms role templates: instantiated per group when the operator enables
+# the module for it.
+
+[comms_sender]
+invoke comms.send
+
+# Staff who answer external parties from a ticket: compose a mail from an
+# external comment, see who it may go to, read the stored original, and
+# read the mail log of the conversations they can see.
+[comms_conversation]
+read commcontacts
+read commmessages
+read commmailboxes
+read commrecipients
+invoke comms.comment.send
+invoke comms.conversation.parties
+invoke comms.message.raw

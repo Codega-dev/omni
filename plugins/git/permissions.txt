@@ -1,0 +1,5 @@
+# Git plugin: owns repos on disk and serves them over reverse-RPC. It reads no
+# omni tables and subscribes to none; clients reach it through the proxy.
+# Publishes git.changed events for subscribers such as wiki; its fragment
+# declares the channel and the approval grants it, the manifest states it.
+write channel:git.changed

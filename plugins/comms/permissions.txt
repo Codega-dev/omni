@@ -1,0 +1,20 @@
+# Comms plugin: sends and receives email, files inbound replies as external
+# ticket comments, and mails comment mentions. Attachment upload/download goes
+# through the Files resource.
+
+# missing grants added by mci perms check -fix
+read files
+write files
+# Inbound replies: the ticket's group (comment scope), the comment itself,
+# and the attachments linked to it.
+read tickets
+read ticketcomments
+write ticketcomments
+write ticketattachments
+# Mention mail and the conversation composer: the notice, the recipient and
+# the ticket owner.
+read notifications
+read users
+subscribe notifications
+# TODO(call.go:42): static pass could not resolve a GraphQL document or handler — verify permissions by hand
+# TODO(inloop.go:88): static pass could not resolve a GraphQL document or handler — verify permissions by hand

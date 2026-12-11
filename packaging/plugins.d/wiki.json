@@ -1,0 +1,5 @@
+{
+  "name": "wiki",
+  "package": "omni-wiki-plugin",
+  "unit": "omni-wiki-plugin.service"
+}

@@ -1,0 +1,138 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// errStaleToken is returned when a JWT's permission version no longer matches
+// the user's current one — the client should refresh.
+var errStaleToken = errors.New("auth: permission version stale; refresh token")
+
+// errWrongAudience is returned when a JWT carries an audience the request
+// does not accept: a token issued for one resource is not valid on another.
+var errWrongAudience = errors.New("auth: token audience not valid for this endpoint")
+
+// audienceKey carries the audience a request accepts.
+type audienceKey struct{}
+
+// WithAcceptedAudience returns a copy of ctx recording that a JWT whose
+// audience is resource is valid for the request. Without it, only a JWT with
+// no audience is.
+func WithAcceptedAudience(ctx context.Context, resource string) context.Context {
+	return context.WithValue(ctx, audienceKey{}, resource)
+}
+
+// acceptedAudience reads the audience WithAcceptedAudience stored, or "".
+func acceptedAudience(ctx context.Context) string {
+	a, _ := ctx.Value(audienceKey{}).(string)
+	return a
+}
+
+// VersionLookup returns a user's current permission_version — one indexed
+// database read. The middleware compares it to the version embedded in a JWT,
+// so a token goes stale the moment the user's roles change.
+type VersionLookup func(ctx context.Context, userID string) (int, error)
+
+// APIKeyLookup resolves a presented API key to its user, or an error if no
+// active key matches.
+type APIKeyLookup func(ctx context.Context, key string) (User, error)
+
+// Authenticator authenticates requests from the Authorization header. A token
+// shaped like a JWT — two dots — is verified as one; anything else is treated
+// as an API key.
+//
+// **invariant:** Middleware calls the next handler only for a request whose
+// credential verified; every other request gets 401.
+type Authenticator struct {
+	issuer  *Issuer
+	version VersionLookup
+	apiKey  APIKeyLookup
+}
+
+// NewAuthenticator wires an Authenticator. version and apiKey are injected, so
+// the package needs no database of its own.
+func NewAuthenticator(issuer *Issuer, version VersionLookup, apiKey APIKeyLookup) *Authenticator {
+	return &Authenticator{issuer: issuer, version: version, apiKey: apiKey}
+}
+
+// Middleware authenticates each request and attaches the resolved user to its
+// context before calling next.
+//
+// **invariant:** a JWT with an audience passes only where the request context
+// accepts exactly that audience; Middleware accepts none.
+func (a *Authenticator) Middleware(next http.Handler) http.Handler {
+	return a.middleware("", next)
+}
+
+// MiddlewareFor is Middleware for the endpoint whose resource identifier is
+// resource: it additionally admits a JWT whose audience is exactly resource,
+// and carries that acceptance in the request context so a second
+// authentication further in (the MCP schema gate) agrees. An empty resource
+// behaves as Middleware.
+func (a *Authenticator) MiddlewareFor(resource string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler { return a.middleware(resource, next) }
+}
+
+func (a *Authenticator) middleware(resource string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := bearerToken(r)
+		if !ok {
+			http.Error(w, "auth: missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		ctx := r.Context()
+		if resource != "" {
+			ctx = WithAcceptedAudience(ctx, resource)
+		}
+		user, err := a.authenticate(ctx, token)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithUser(ctx, user)))
+	})
+}
+
+// authenticate verifies a credential and returns its user.
+func (a *Authenticator) authenticate(ctx context.Context, token string) (User, error) {
+	if strings.Count(token, ".") == 2 {
+		user, err := a.issuer.Verify(token)
+		if err != nil {
+			return User{}, err
+		}
+		if user.Audience != "" && user.Audience != acceptedAudience(ctx) {
+			return User{}, errWrongAudience
+		}
+		current, err := a.version(ctx, user.ID)
+		if err != nil {
+			return User{}, fmt.Errorf("auth: permission version lookup: %w", err)
+		}
+		if current != user.PermissionVersion {
+			return User{}, errStaleToken
+		}
+		return user, nil
+	}
+	return a.apiKey(ctx, token)
+}
+
+// Authenticate verifies a credential and returns its resolved User. It is the
+// same check Middleware runs, exposed for handlers outside the middleware chain
+// (e.g. schema endpoints) that need identity without the full HTTP wrapper.
+func (a *Authenticator) Authenticate(ctx context.Context, token string) (User, error) {
+	return a.authenticate(ctx, token)
+}
+
+// bearerToken extracts the token from an "Authorization: Bearer <token>"
+// header.
+func bearerToken(r *http.Request) (string, bool) {
+	const prefix = "Bearer "
+	h := r.Header.Get("Authorization")
+	if len(h) <= len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(h[len(prefix):]), true
+}

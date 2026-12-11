@@ -1,0 +1,16 @@
+# Search role templates: instantiated per group when the operator
+# enables the module for it. Searchers query; curators own the index.
+
+[search_user]
+invoke search.query
+invoke search.get
+invoke search.symbol
+invoke search.summarize
+invoke search.repo.list
+invoke search.source.list
+invoke search.find
+invoke search.read
+invoke search.symbols
+
+[search_admin]
+invoke search.*

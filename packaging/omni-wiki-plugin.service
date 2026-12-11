@@ -1,0 +1,51 @@
+[Unit]
+Description=Omni wiki plugin
+Documentation=https://github.com/techcyte/garnish
+After=network-online.target omni.service
+Wants=network-online.target
+# No start limit: systemd's default start limit (five starts in ten seconds)
+# would strand this plugin across a slow server restart, so restarts stay
+# unbounded here.
+StartLimitIntervalSec=0
+# The SDK reconnects on its own when omni restarts and bootstrap retries
+# transient refusals, so Restart= covers crashes only.
+
+[Service]
+Type=simple
+User=omni-wiki
+Group=omni-wiki
+
+ExecStart=/usr/bin/omni-wiki-plugin
+# --- resource budget (4 GB appliance) ---
+# Renders and serves wiki documents; like the git plugin, its footprint
+# tracks the largest document in flight rather than the corpus.
+#
+# MemoryHigh throttles and reclaims; MemoryMax kills. The gap between them
+# is the room the kernel has to pull usage back down before anything dies.
+Slice=omni.slice
+MemoryAccounting=yes
+MemoryHigh=384M
+MemoryMax=512M
+# GOMEMLIMIT is a soft ceiling on the Go heap: the collector works harder
+# as it approaches rather than letting the heap grow into MemoryMax.
+# Set below MemoryHigh so Go reacts before the cgroup does.
+Environment=GOMEMLIMIT=320MiB
+Restart=on-failure
+RestartSec=5s
+
+StateDirectory=omni-wiki
+StateDirectoryMode=0750
+
+# Writable so plugins-page saves persist (secrets never land here — see configschema.go).
+ReadWritePaths=/etc/omni/wiki-plugin.ini
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+# Static unit: started by omni-provision.service when the plugins roster enables
+# it, never enabled directly (so it cannot auto-start ahead of the provisioner).

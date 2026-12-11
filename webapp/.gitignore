@@ -1,0 +1,8 @@
+# The web app artifacts are build outputs from the garnish TinyGo build
+# (scripts/build-webapp.sh in the garnish repo), not source. Ignore them here;
+# they are dropped in before `rpmbuild` and shipped to /usr/share/omni/webapp.
+*.wasm
+*.wasm.br
+*.br
+*.js
+index.html

@@ -1,0 +1,28 @@
+[Unit]
+Description=Omni backup agent (GFS pg_dump to Backblaze B2)
+Documentation=https://github.com/techcyte/garnish
+After=postgresql-18.service network-online.target
+Wants=network-online.target
+# Ordering: restore completes (READY=1 sent) before any omni service starts.
+Before=omni.service omni-git-plugin.service omni-wiki-plugin.service omni-search-plugin.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Runs as root to write restored files to arbitrary paths (e.g. /etc/omni-git/)
+# and to invoke pg_dump / psql as the postgres peer-auth user.
+User=root
+ExecStart=/usr/bin/omni-backup
+Restart=on-failure
+RestartSec=5s
+
+# Non-secret config comes from /etc/omni/backup.ini (ini-authoritative). The
+# B2 secrets are read by the daemon itself from its secrets file,
+# /etc/omni/backup.env (root, mode 0600) — never from the environment, so
+# the unit carries no EnvironmentFile.
+
+# Guard: if READY is not sent within 90 s something went wrong.
+TimeoutStartSec=90
+
+# Static unit: started by omni-provision.service as the restore step, never
+# enabled. Provision waits for its READY (restore complete) before the server.

@@ -1,0 +1,12 @@
+# Git role templates: instantiated per group when the operator enables
+# the module for it. Readers browse and inspect; writers change the repo.
+
+[git_reader]
+invoke git.read
+invoke git.readdir
+invoke git.log
+invoke git.show
+invoke git.views.describe
+
+[git_writer]
+invoke git.*

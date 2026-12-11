@@ -1,0 +1,100 @@
+# Plugin view files are glimmer files
+
+A plugin's UI is not JSON. It is one `<kind>.glimmer.go` file per kind it
+renders, checked in beside the plugin under `cards/` (repeatable
+pure-composition units) or `pages/` (full views) — the same Build +
+Data format garnish designs, editable in the garnish designer as normal.
+Plugin shape: at most one `pages/` file (read and placed by the main
+widget), any number of `cards/`, no painted widgets — plugins compose
+catalog widgets only. This page exists because every new model gets it
+wrong and reaches for JSON; read it before
+touching `plugin/views.go`, `plugins/*/views.go`, or any file under
+`plugins/*/cards/` or `plugins/*/pages/`.
+
+## The one insight
+
+Compilable Go is configuration. Garnish never compiles or executes a
+served view file. It parses it:
+
+- development: the designer opens the file through the filesystem and
+  parses with `goread.Parse` (see `garnish/app/models/goread/goread.go`
+  — `go/ast` walk of the strictly-shaped `Build()` method, plus
+  `datasetio.Parse` for `models.Dataset` vars);
+- runtime: the plugin reads the same file from disk, sends the bytes over
+  `"<name>.views.describe"` (`plugin.View.Source`), and garnish parses
+  with `goread.ParseSource` — the in-memory variant that exists exactly
+  for bytes already in hand.
+
+The parsed document mounts through the shared GlimmerView renderer.
+Unknown widgets degrade to notes, unknown commands are no-ops, unknown
+tables fail closed at fetch. Nothing executes — not in the designer, not
+at runtime. That is what makes serving Go safe.
+
+## The two paths
+
+| | Development | Runtime |
+|---|---|---|
+| Where | garnish + plugin files on one machine | operator GUI, possibly wasm with no filesystem |
+| How | folder loader reads `cards/` and `pages/` directly (`ViewDirs`: one dir per plugin — omni, mci, any roster plugin garnish is made aware of) | garnish calls `"<name>.views.describe"`; plugin `ReadFile`s and returns `source` |
+| Parse | `goread.Parse(path)` | `goread.ParseSource(name, bytes)` |
+| Edit | designer rewrites `Build()` in place, preserves the rest | read-only; edits happen on disk, refresh picks them up |
+
+Folder docs win per plugin over surveyed ones, so a local edit always
+overrides what the plugin serves.
+
+## File rules
+
+- `//go:build ignore` at the top. The plugin binary is headless
+  (own Go module, SDK only, no Ebiten) and must never compile view
+  files. Only garnish links glimmer and materializes them.
+- Layout in `Build()` — the only method the designer rewrites. Imports
+  must resolve in garnish (glimmer + garnish packages); they never
+  resolve in the plugin, and that is fine because the plugin only parses
+  with the stdlib (`plugin.ValidateGoSource`) and serves bytes.
+- Wires are `Subscribe` calls whose closure is exactly one receiver call
+  (`reload.SubscribeClicked(func() { status.refresh() })`) — the only
+  shape `goread` models, so the only shape that survives a designer save.
+  The callee is a stub method beside `Build` (parsed, never executed);
+  empty closures are dropped on save, so never write one. No `bindData`:
+  served views have no fetchable datasets yet, and `gowrite` only emits
+  the `// Data` call when datasets exist — a hand-written one would be
+  stripped on the first save.
+- Data half: fetchable datasets stay `models.Dataset` vars (parsed by
+  `datasetio.Parse`). What garnish files don't cover — push-only record
+  scopes (`Table ""`: the host pushes the registration row, the view
+  never fetches) and controller command wires (`SenderID/Signal/Command`)
+  — lives in a `Bindings` const in the same file: JSON inside Go,
+  decoded after the AST parse, validated against the parsed tree.
+  Keep `Bindings` SenderIDs in sync with the Subscribe calls by
+  convention (the designer edits one, a human edits the other — unifying
+  them is open work).
+  `plugins/search/cards/search.glimmer.go` is the worked example.
+- The receiver unwraps at serve time: `goread` roots the tree at the
+  hand-written type (a stand-in the live designer resolves through the
+  owning package — absent here), so `views.DocFromGoSource` wraps
+  children in a synthetic `<kind>-root` Container carrying the receiver's
+  props. The served tree is real widgets all the way down.
+- Gate: `mci symcheck --glimmer <file>` must report `ok` (Build grammar,
+  constructor resolution, member existence, canonical naming per
+  `mci/docs/kb/plugins/mci/glimmer-naming.md`). `glimmer-roundtrip` must not drop
+  statements — drift shared with checked-in garnish pages (comment or
+  ordering canonicalization) is acceptable, drops are not.
+- Constructors must name the garnish catalog (`inputs.NewLabel`,
+  `inputs.NewButton`, `inputs.NewContainer`, `editors.NewEditor`, …).
+  An unknown constructor fails the designer loudly (re-run the widget
+  generator) and degrades to a note at runtime — never a blank or panic.
+
+## Wire shape
+
+`plugin.ServeViewsDescribe` emits `{views: [{kind, view, source}]}` — one
+entry per `<kind>.glimmer.go` file.
+
+## What not to do
+
+- Do not execute view source anywhere: no `go run`, no yaegi, no
+  `plugin.Open`. Parse with `go/ast`, materialize with GlimmerView.
+- Do not import glimmer or garnish from a plugin binary. If the SDK
+  (`example.com/omni/plugin`) is missing something views need, add a
+  minimal stdlib-only helper there — the same rule as any SDK gap.
+- Do not invent a second view format. One file, two transports
+  (filesystem in dev, reverse-RPC at runtime), one parser family.

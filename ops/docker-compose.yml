@@ -1,0 +1,306 @@
+# Compose stack for the omni server: this file IS the plugin roster.
+#
+# One process per systemd unit is one process per container: `Restart=on-failure`
+# is `restart: unless-stopped`, `After=` is `depends_on`, a sysusers entry is
+# the container `user:`, and the roster drop-in directory is the same
+# directory inside the image (/usr/share/omni/plugins.d). The appliance
+# (RPM + systemd) never uses this file — see docs/kb/deployment.md.
+#
+# Layout: postgres (TimescaleDB) + omni (the server) + one service per
+# packaging/plugins.d/<name>.json drop-in, named after the drop-in. The
+# image (ops/Dockerfile) carries every binary; each service just picks its
+# own (`command: omni-<x>-plugin`). The ears model files and the search
+# model are NOT in the image: they mount as volumes (ears-models,
+# search-models). There is no converger and no dnf path here: adding a
+# plugin is adding a service (and a uid row in ops/Dockerfile).
+#
+# The ONE rule a self-hoster must keep: the `user:` of each plugin service
+# matches the uid table at the top of ops/Dockerfile (10000 for omni-app,
+# then 10001… in plugins.d name order). The image's /etc/passwd maps those
+# uids back to the plugin users, which is what lets the server's
+# peer-checked bootstrap socket (SO_PEERCRED + peerOSUser, checked by
+# bootstrapNameAllowed) hand each plugin its key. A wrong uid reads as a
+# foreign user and bootstrap is refused.
+#
+# Secrets: create ops/omni.env next to this file (never committed — see
+# ops/README.md) holding JWT_SECRET, PGPASSWORD when the
+# postgres role needs one, OAuth / storage / LLM secrets. Every service
+# loads it via env_file.
+#
+# First boot:
+#   docker build -f ops/Dockerfile -t omni:compose .
+#   docker compose -f ops/docker-compose.yml up -d --build
+#
+# Tools profile (postgres-atlas, migrator): kept for the atlas parity tests
+# (gen/migration/parity_test.go plans against ATLAS_DEV_URL when the atlas
+# binary is present). Not started by a plain `up`; run explicitly with
+# `docker compose -f ops/docker-compose.yml --profile tools ...`.
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: omni
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d omni"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  omni:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10000"
+    command: omni
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      BIND_ADDR: "0.0.0.0"
+    ports:
+      - "8080:8080"
+    volumes:
+      - run-omni:/run/omni
+      - omni-state:/var/lib/omni
+
+  accounting:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10001"
+    command: omni-accounting-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - accounting-state:/var/lib/omni-accounting
+
+  auth:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10002"
+    command: omni-auth-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - auth-state:/var/lib/omni-auth
+
+  comms:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10003"
+    command: omni-comms-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - comms-state:/var/lib/omni-comms
+
+  chat:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10009"
+    command: omni-chat-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - chat-state:/var/lib/omni-chat
+
+  ears:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10004"
+    command: omni-ears-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+      LD_LIBRARY_PATH: /usr/lib/omni-ears
+    volumes:
+      - run-omni:/run/omni
+      - ears-state:/var/lib/omni-ears
+      - ears-models:/usr/lib/omni-ears/models
+
+  git:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10005"
+    command: omni-git-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+      HOME: /var/cache/omni-git
+    working_dir: /var/cache/omni-git
+    volumes:
+      - run-omni:/run/omni
+      - git-cache:/var/cache/omni-git
+
+  relay:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10006"
+    command: omni-relay-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - relay-state:/var/lib/omni-relay
+
+  search:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10007"
+    command: omni-search-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+      LD_LIBRARY_PATH: /usr/lib/omni-search
+      MALLOC_ARENA_MAX: "2"
+    volumes:
+      - run-omni:/run/omni
+      - search-state:/var/lib/omni-search
+      - search-models:/usr/lib/omni-search/models
+
+  wiki:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10008"
+    command: omni-wiki-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - wiki-state:/var/lib/omni-wiki
+
+  # Disposable "dev" Postgres for the atlas-parity tests
+  # (gen/migration/parity_test.go diffs the native migrator against
+  # `atlas schema apply` when the atlas binary is present). No volume —
+  # the tests wipe the schema between runs anyway, so keeping the data
+  # ephemeral matches their expectations.
+  postgres-atlas:
+    image: postgres:16
+    profiles: ["tools"]
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: codegen_atlas_dev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d codegen_atlas_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  # One-shot migrator for the parity tests. Not started by
+  # `docker compose up`; invoked explicitly with
+  # `docker compose run --rm migrator ...`. Shares the module bind-mount
+  # and cache so results land where the dev server picks them up.
+  migrator:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile.dev
+    profiles: ["tools"]
+    working_dir: /work
+    volumes:
+      - ..:/work
+      - codegen-gocache:/go/pkg/mod
+      - codegen-buildcache:/root/.cache/go-build
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/codegen?sslmode=disable
+      # Kept for the atlas-parity tests (gen/migration/parity_test.go),
+      # which plan against this disposable database when the atlas
+      # binary is present. The migrator itself is fully native and
+      # never shells out to atlas.
+      ATLAS_DEV_URL: postgres://postgres:postgres@postgres-atlas:5432/codegen_atlas_dev?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-atlas:
+        condition: service_healthy
+    entrypoint: ["go", "run", "./cmd/migrate"]
+    # No default args; invoked as `docker compose run --rm migrator apply /work/schema`.
+
+volumes:
+  pgdata:
+  run-omni:
+  omni-state:
+  accounting-state:
+  auth-state:
+  comms-state:
+  chat-state:
+  ears-state:
+  ears-models:
+  git-cache:
+  relay-state:
+  search-state:
+  search-models:
+  wiki-state:
+  codegen-gocache:
+  codegen-buildcache:

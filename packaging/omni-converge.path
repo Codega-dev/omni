@@ -1,0 +1,12 @@
+[Unit]
+Description=Converge plugins when the server requests it (plugins page toggle)
+
+[Path]
+# Written by the (unprivileged) server on every enable/disable — see
+# convergeTriggerPath in cmd/omni. The directory is the server's
+# writable state dir (tmpfiles.d), so no extra permissions are needed.
+PathModified=/var/lib/omni/converge-requested
+Unit=omni-converge.service
+
+[Install]
+WantedBy=omni.target

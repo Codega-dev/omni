@@ -1,0 +1,15 @@
+# Auth plugin: resolves verified identities to core Users rows through the
+# public GraphQL API, and delivers OTP codes via the comms plugin.
+# The identity-table writes are the known case: the auth plugin links and
+# enrolls users, so its writes anchor at the root group like any caller.
+read users
+read oauthidentities
+read memberships
+read signuprules
+read groups
+write users
+write oauthidentities
+write memberships
+delete memberships
+read groupmappings
+invoke handler:comms.send

@@ -1,0 +1,164 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// scopeDB answers writeScope's lookups from fixed tables.
+type scopeDB struct {
+	groupPath   map[string]*string    // groups.id -> path
+	memberGroup map[string]string     // memberships.id -> group_id
+	roles       map[string][2]*string // grouproles.id -> (name, group_id)
+	permRole    map[string]string     // rolepermissions.id -> group_role_id
+}
+
+func strp(s string) *string { return &s }
+
+func (d *scopeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	key := ""
+	if len(args) > 0 {
+		key = args[0].(string)
+	}
+	scan := func(f func(dest ...any) error) pgx.Row { return fakeRow{scan: f} }
+	switch {
+	case strings.Contains(sql, "path::text FROM groups"):
+		return scan(func(dest ...any) error {
+			p, ok := d.groupPath[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = p
+			return nil
+		})
+	case strings.Contains(sql, "FROM memberships"):
+		return scan(func(dest ...any) error {
+			g, ok := d.memberGroup[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = strp(g)
+			return nil
+		})
+	case strings.Contains(sql, "SELECT name, group_id::text FROM grouproles"):
+		return scan(func(dest ...any) error {
+			r, ok := d.roles[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string), *dest[1].(**string) = r[0], r[1]
+			return nil
+		})
+	case strings.Contains(sql, "group_id::text FROM grouproles"):
+		return scan(func(dest ...any) error {
+			r, ok := d.roles[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = r[1]
+			return nil
+		})
+	case strings.Contains(sql, "FROM rolepermissions"):
+		return scan(func(dest ...any) error {
+			r, ok := d.permRole[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = strp(r)
+			return nil
+		})
+	}
+	return scan(func(...any) error { return pgx.ErrNoRows })
+}
+
+func testScope() writeScope {
+	return writeScope{db: &scopeDB{
+		groupPath: map[string]*string{
+			"g-root": strp("system"), "g-acme": strp("system.acme"),
+			"g-team": strp("system.acme.team"), "g-other": strp("system.other"),
+			"g-unplaced": nil,
+		},
+		memberGroup: map[string]string{"m-1": "g-team"},
+		roles: map[string][2]*string{
+			"r-admin":  {strp("system_admin"), strp("g-root")},
+			"r-editor": {strp("editor"), strp("g-acme")},
+		},
+		permRole: map[string]string{"p-1": "r-editor"},
+	}}
+}
+
+func TestWriteScopeTargetPaths(t *testing.T) {
+	s := testScope()
+	ctx := context.Background()
+	cases := []struct {
+		why    string
+		table  string
+		id     any
+		values map[string]any
+		want   []string
+	}{
+		{"an API key for anyone is a root decision", "apikeys", nil, map[string]any{"user_id": "u"}, []string{"system"}},
+		{"changing a user's email is a root decision", "users", "u-1", map[string]any{"email": "x@y"}, []string{"system"}},
+		{"a membership anchors at its group", "memberships", nil, map[string]any{"group_id": "g-team"}, []string{"system.acme.team"}},
+		{"moving a membership needs both groups", "memberships", "m-1", map[string]any{"group_id": "g-other"}, []string{"system.acme.team", "system.other"}},
+		{"deleting a membership needs its group", "memberships", "m-1", nil, []string{"system.acme.team"}},
+		{"a global signup rule is a root decision", "signuprules", nil, map[string]any{"domain": "*"}, []string{"system"}},
+		{"a role permission anchors at its role's group", "rolepermissions", "p-1", nil, []string{"system.acme"}},
+		{"a membership in an unplaced group anchors at the root", "memberships", nil, map[string]any{"group_id": "g-unplaced"}, []string{"system"}},
+		{"placing a group needs its new parent", "groups", "g-unplaced", map[string]any{"path": "system.acme.new"}, []string{"system.acme"}},
+		{"re-parenting a group needs both places", "groups", "g-team", map[string]any{"path": "system.other.team"}, []string{"system.acme.team", "system.other"}},
+		{"a new top-level tree is a root decision", "groups", nil, map[string]any{"path": "neworg"}, []string{"system"}},
+		{"an unplaced new group is not anchored yet", "groups", nil, map[string]any{"name": "x"}, nil},
+		{"ordinary tables are not anchored", "tickets", nil, map[string]any{}, nil},
+	}
+	for _, c := range cases {
+		got, err := s.TargetPaths(ctx, c.table, c.id, c.values)
+		if err != nil {
+			t.Errorf("%s: %v", c.why, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: paths = %v, want %v", c.why, got, c.want)
+		}
+	}
+}
+
+// Regression: the operator gate matched the role by name, so a subgroup
+// admin could create a "system_admin" role in their own group and pass it.
+func TestWriteScopeReservesSystemAdminRole(t *testing.T) {
+	s := testScope()
+	ctx := context.Background()
+	if _, err := s.TargetPaths(ctx, "grouproles", nil, map[string]any{"name": "system_admin", "group_id": "g-acme"}); err == nil {
+		t.Error("a system_admin role outside the root group must be refused")
+	}
+	if _, err := s.TargetPaths(ctx, "grouproles", "r-editor", map[string]any{"name": "system_admin"}); err == nil {
+		t.Error("renaming a subgroup role to system_admin must be refused")
+	}
+	if _, err := s.TargetPaths(ctx, "grouproles", "r-admin", map[string]any{"group_id": "g-acme"}); err == nil {
+		t.Error("moving the system_admin role out of the root group must be refused")
+	}
+	if _, err := s.TargetPaths(ctx, "grouproles", nil, map[string]any{"name": "system_admin", "group_id": "g-root"}); err != nil {
+		t.Errorf("system_admin in the root group: %v", err)
+	}
+}
+
+// Plugins authorize through the same TargetPaths as humans: identity tables
+// anchor at the root group for every caller, so the auth plugin's writes
+// need a root-held grant like anyone else.
+func TestWriteScopeAnchorsIdentityTablesForEveryCaller(t *testing.T) {
+	s := testScope()
+	ctx := context.Background()
+	for _, table := range []string{"users", "apikeys", "oauthidentities", "plugins", "auditevents"} {
+		paths, err := s.TargetPaths(ctx, table, nil, map[string]any{})
+		if err != nil {
+			t.Fatalf("%s: %v", table, err)
+		}
+		if len(paths) != 1 || paths[0] != rootGroupPath {
+			t.Errorf("%s paths = %v, want [system]", table, paths)
+		}
+	}
+}

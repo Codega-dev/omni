@@ -1,0 +1,63 @@
+[Unit]
+Description=Omni GraphQL Server
+Documentation=https://github.com/techcyte/garnish/tree/main/codegen
+After=network-online.target postgresql-18.service
+Wants=network-online.target postgresql-18.service
+# No start limit: systemd's default start limit (five starts in ten seconds)
+# would strand the server across a slow restart (self-migrate, slow Postgres),
+# so restarts stay unbounded here.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=omni-app
+Group=omni-app
+# Secrets are not loaded into the environment: the server reads
+# /etc/omni/secrets.env (omni-app, mode 0600, rendered by `omni provision`)
+# itself at startup.
+ExecStart=/usr/bin/omni
+# --- resource budget (4 GB appliance) ---
+# The server proxies plugin traffic and serves GraphQL; it holds no corpus.
+# Measured at 32 MB resident with the full stack connected, so this is more
+# than an order of magnitude of headroom — sized to catch a leak, not to
+# constrain normal work.
+#
+# MemoryHigh throttles and reclaims; MemoryMax kills. The gap between them
+# is the room the kernel has to pull usage back down before anything dies.
+Slice=omni.slice
+MemoryAccounting=yes
+MemoryHigh=512M
+MemoryMax=768M
+# GOMEMLIMIT is a soft ceiling on the Go heap: the collector works harder
+# as it approaches rather than letting the heap grow into MemoryMax.
+# Set below MemoryHigh so Go reacts before the cgroup does.
+Environment=GOMEMLIMIT=448MiB
+Restart=on-failure
+RestartSec=2s
+
+# Logs go to journald via stdout; no writable /var/log entry needed.
+NoNewPrivileges=true
+# Allow binding to privileged port 443 without running as root.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# Schema DSL (seed; DB is authoritative after first boot) and config are read-only.
+# The TLS cert and key arrive as systemd credentials (LoadCredential in the
+# omni.service.d/tls.conf drop-in `omni provision` writes), so the server
+# needs no access to /etc/letsencrypt, whose key stays root-only.
+# /var/lib/omni-backup holds state.json the server reads for /health/backup.
+ReadOnlyPaths=/usr/share/omni /etc/omni /var/lib/omni-backup
+# Generated IR and state written by the server. /run/omni-backup is the
+# on-demand backup socket directory the migrator dials (see OMNI_BACKUP_SOCK).
+ReadWritePaths=/var/lib/omni /run/omni-backup
+# /run/omni holds the peer-checked plugin bootstrap socket: plugins ask it
+# for their key and the kernel tells the server which system user asked
+# (cmd/omni/bootstrapsock.go). Without this directory the server falls back
+# to loopback bootstrap, which any local process can use.
+RuntimeDirectory=omni
+RuntimeDirectoryMode=0755
+
+# Static unit: started by omni-provision.service, never enabled. This keeps it
+# from auto-starting at boot ahead of the restore/migrate that provision gates.

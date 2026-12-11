@@ -1,0 +1,251 @@
+// Package gitrepo is the git-operations layer behind the git plugin.
+// It wraps the `git` CLI (via os/exec) rather than a pure-Go library
+// because the plugin's model is built on real `git worktree`s — one
+// checked-out directory per draft — which lets reads be a plain
+// os.ReadFile and which the pure-Go libraries don't support well.
+//
+// **invariant:** the main worktree (mainDir) is only ever
+// fast-forwarded from origin; the plugin never commits to it directly.
+// Edits go to draft worktrees, each on a branch under DraftPrefix.
+package gitrepo
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// Config configures a Repo. URL + Dir are required.
+type Config struct {
+	// URL is the git remote the plugin clones and pulls from.
+	URL string
+	// Dir is the local root. The main checkout lives at Dir/main and
+	// draft worktrees at Dir/worktrees/<id>.
+	Dir string
+	// DraftPrefix namespaces draft branches in origin so they're
+	// distinguishable from branches created elsewhere. Default
+	// "garnish-draft".
+	DraftPrefix string
+	// SSHCommand, when set, becomes git's core.sshCommand for every
+	// invocation. git itself prefers a GIT_SSH_COMMAND in the environment
+	// over core.sshCommand, so an operator's own value always wins and the
+	// plugin never reads or overwrites it.
+	SSHCommand string
+}
+
+// Repo is a cloned git repository with a main worktree plus zero or
+// more draft worktrees. All methods are safe for concurrent use; a
+// single mutex serialises git operations (the working trees are shared
+// state and git itself isn't reentrant on one repo).
+type Repo struct {
+	mainDir       string
+	worktreeRoot  string
+	draftPrefix   string
+	defaultBranch string
+
+	mu sync.Mutex
+}
+
+// Worktree describes one draft checkout.
+type Worktree struct {
+	ID     string `json:"id"`
+	Branch string `json:"branch"`
+	Path   string `json:"path"`
+}
+
+// WriteResult is returned from Write: the worktree the content landed
+// in (possibly newly created) and the resulting commit SHA.
+type WriteResult struct {
+	Worktree string `json:"worktree"`
+	Commit   string `json:"commit"`
+}
+
+// MergeResult is returned from Merge. On success Merged is true and
+// Commit holds the merge commit; on conflict Conflict is true and Files
+// lists the conflicted paths (the merge is aborted, leaving main clean).
+type MergeResult struct {
+	Merged   bool     `json:"merged"`
+	Commit   string   `json:"commit,omitempty"`
+	Conflict bool     `json:"conflict,omitempty"`
+	Files    []string `json:"files,omitempty"`
+}
+
+// Open clones the repo if Dir/main doesn't exist yet, then returns a
+// ready Repo. Cloning is the slow path (network + checkout); callers
+// should treat Open as the plugin's warm-up.
+func Open(cfg Config) (*Repo, error) {
+	if cfg.URL == "" {
+		return nil, fmt.Errorf("gitrepo: URL is required")
+	}
+	if cfg.Dir == "" {
+		return nil, fmt.Errorf("gitrepo: Dir is required")
+	}
+	prefix := cfg.DraftPrefix
+	if prefix == "" {
+		prefix = "garnish-draft"
+	}
+	sshCommand.Store(cfg.SSHCommand)
+	mainDir := filepath.Join(cfg.Dir, "main")
+	r := &Repo{
+		mainDir:      mainDir,
+		worktreeRoot: filepath.Join(cfg.Dir, "worktrees"),
+		draftPrefix:  prefix,
+	}
+	if _, err := os.Stat(filepath.Join(mainDir, ".git")); err != nil {
+		if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
+			return nil, fmt.Errorf("gitrepo: mkdir %s: %w", cfg.Dir, err)
+		}
+		// core.autocrlf=false so checked-out bytes match the repo
+		// exactly — a content-serving plugin must not rewrite line
+		// endings. Set it during clone so the initial checkout obeys it.
+		if _, err := run("", "clone", "--depth", "1", "-c", "core.autocrlf=false", cfg.URL, mainDir); err != nil {
+			return nil, fmt.Errorf("gitrepo: clone: %w", err)
+		}
+	}
+	// Belt-and-suspenders for a pre-existing clone; worktrees inherit
+	// this from the shared repo config.
+	_, _ = run(mainDir, "config", "core.autocrlf", "false")
+	branch, err := run(mainDir, "symbolic-ref", "--short", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("gitrepo: detect default branch: %w", err)
+	}
+	r.defaultBranch = strings.TrimSpace(branch)
+	if err := os.MkdirAll(r.worktreeRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("gitrepo: mkdir worktrees: %w", err)
+	}
+	return r, nil
+}
+
+// DefaultBranch is the branch the main worktree tracks.
+func (r *Repo) DefaultBranch() string { return r.defaultBranch }
+
+// Pull fast-forwards the main worktree from origin and reports whether the
+// default branch actually advanced. Assume many editors: this should run on a
+// timer. A non-fast-forward (someone rewrote history on the default branch)
+// returns an error rather than silently resetting.
+func (r *Repo) Pull() (changed bool, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	before, _ := run(r.mainDir, "rev-parse", "HEAD")
+	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+		return false, fmt.Errorf("gitrepo: fetch: %w", err)
+	}
+	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
+		return false, fmt.Errorf("gitrepo: ff main: %w", err)
+	}
+	after, _ := run(r.mainDir, "rev-parse", "HEAD")
+	return strings.TrimSpace(before) != strings.TrimSpace(after), nil
+}
+
+// dirFor resolves a worktree id to its on-disk directory. Empty id or
+// the default-branch name means the main worktree.
+func (r *Repo) dirFor(worktree string) string {
+	if worktree == "" || worktree == r.defaultBranch {
+		return r.mainDir
+	}
+	return filepath.Join(r.worktreeRoot, worktree)
+}
+
+// sshCommand is the Config.SSHCommand of the most recently opened Repo,
+// applied by run and runAuthored as core.sshCommand.
+var sshCommand atomic.Value
+
+// sshConfig returns the -c override carrying the configured ssh command.
+func sshConfig() []string {
+	if v, _ := sshCommand.Load().(string); v != "" {
+		return []string{"-c", "core.sshCommand=" + v}
+	}
+	return nil
+}
+
+// run executes `git [-C dir] args...` and returns trimmed stdout. On a
+// non-zero exit the error carries the combined output so callers can
+// surface git's own message.
+func run(dir string, args ...string) (string, error) {
+	full := args
+	if dir != "" {
+		full = append([]string{"-C", dir}, args...)
+	}
+	cmd := exec.Command("git", append(sshConfig(), full...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("git %s: %v: %s",
+			strings.Join(redactArgs(args), " "), err, RedactURL(strings.TrimSpace(errb.String())))
+	}
+	return out.String(), nil
+}
+
+// runAuthored runs a git command with commit author identity injected
+// via -c overrides, so commits carry the requesting user rather than
+// the plugin's machine identity.
+func runAuthored(dir, name, email string, args ...string) (string, error) {
+	if name == "" {
+		name = "garnish"
+	}
+	if email == "" {
+		email = "garnish@localhost"
+	}
+	pre := append(sshConfig(), "-C", dir,
+		"-c", "user.name="+name,
+		"-c", "user.email="+email)
+	cmd := exec.Command("git", append(pre, args...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("git %s: %v: %s",
+			strings.Join(redactArgs(args), " "), err, RedactURL(strings.TrimSpace(errb.String())))
+	}
+	return out.String(), nil
+}
+
+// sortedStrings returns a sorted copy — small helper for deterministic
+// worktree listings.
+func sortedStrings(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
+}
+
+// RedactURL removes a password from a URL's userinfo so a credentialed
+// remote — https://user:token@host/… — cannot leak through logs or error
+// messages. URLs without a password (git@host:repo, ssh://git@host/…,
+// https://host/…) are returned unchanged. It scans for the first
+// scheme://…@ occurrence, which covers a remote URL embedded anywhere in
+// free-form git stderr.
+func RedactURL(s string) string {
+	i := strings.Index(s, "://")
+	if i < 0 {
+		return s // scp-style git@host:path, or not a URL
+	}
+	rest := s[i+3:]
+	at := strings.IndexByte(rest, '@')
+	if at < 0 {
+		return s
+	}
+	userinfo := rest[:at]
+	c := strings.IndexByte(userinfo, ':')
+	if c < 0 {
+		return s // userinfo is a bare username (e.g. ssh://git@host) — not a secret
+	}
+	return s[:i+3] + userinfo[:c] + ":***@" + rest[at+1:]
+}
+
+// redactArgs maps RedactURL over a command's args so a credentialed URL in
+// the argv (notably the clone target) can't leak into an error. Non-URL
+// args pass through untouched.
+func redactArgs(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = RedactURL(a)
+	}
+	return out
+}

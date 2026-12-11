@@ -1,0 +1,252 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// rootGroupPath is the ltree path of the "system" group bootstrap seeds
+// (gen/bootstrap). Membership there is the root of trust: its grants reach
+// every group (resolvePermissionsSQL), and the operator gate requires it.
+const rootGroupPath = "system"
+
+// identityTables decide who someone is and what they may do. Writes to them
+// are row-anchored for every caller (TargetPaths); plugins authorize like
+// humans, through the engine — there is no plugin bypass.
+var identityTables = map[string]bool{
+	"users": true, "apikeys": true, "oauthidentities": true,
+	"memberships": true, "grouproles": true, "rolepermissions": true,
+	"signuprules": true, "groups": true, "plans": true,
+	"plugins": true, "auditevents": true,
+}
+
+// rootAnchoredTables have no group of their own, so a write to them needs a
+// grant in the root group. Writing any of them is enough to become someone
+// else: an email change, an API key, or an OAuth link for any user.
+var rootAnchoredTables = map[string]bool{
+	"users": true, "apikeys": true, "oauthidentities": true,
+	"plans": true, "plugins": true, "auditevents": true,
+}
+
+// reservedRoleName is the operator role. The schema gate grants it only in
+// the root group, and a role of that name elsewhere is refused outright so
+// it can never look like an operator grant.
+const reservedRoleName = "system_admin"
+
+// writeScope implements engine.WriteScope over Postgres.
+//
+// **invariant:** a write to an identity table is authorized at the
+// group it lands in (or the root group for unanchored tables), never merely
+// by a grant held somewhere. Plugins authorize like humans.
+//
+// Both gates read the tree the same way: the permission resolver walks
+// up (a grant held on an ancestor group reaches the anchored target —
+// e.g. a grant on acme authorizes a write anchored at acme.sales)
+// while the row-visibility resolver (groupResolver in main.go) expands
+// down (a membership in acme makes acme.sales rows visible). No change
+// was needed here for the subtree rule: writes were already anchored
+// at the row's group with ancestor grants applying, and visibility now
+// agrees with that instead of requiring an exact membership match.
+type writeScope struct {
+	db interface {
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	}
+}
+
+func (s writeScope) TargetPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
+	switch {
+	case rootAnchoredTables[table]:
+		return []string{rootGroupPath}, nil
+	case table == "memberships" || table == "signuprules" || table == "accessrequests":
+		// AccessRequests anchors at the row's group like Memberships:
+		// the anchor's group_id routes the request, so a Sales admin
+		// sees Sales requests and a root admin sees system requests.
+		// Table arrives lower-cased (the engine lower-cases before the
+		// call); the view answers the anchor lookup either way.
+		return s.groupColumnPaths(ctx, table, id, values)
+	case table == "grouproles":
+		if err := s.checkReservedRole(ctx, id, values); err != nil {
+			return nil, err
+		}
+		if err := rejectServerColumns(values); err != nil {
+			return nil, err
+		}
+		return s.groupColumnPaths(ctx, table, id, values)
+	case table == "rolepermissions":
+		return s.rolePermissionPaths(ctx, id, values)
+	case table == "groups":
+		return s.groupPaths(ctx, id, values)
+	}
+	return nil, nil
+}
+
+// groupColumnPaths anchors a row by its group_id: the existing row's group
+// on update or delete, and the requested group when the write sets one. A
+// NULL group (a global signup rule) anchors at the root.
+func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
+	var groups []*string
+	if id != nil {
+		// table comes from the fixed switch above, never from a request.
+		var g *string
+		if err := s.db.QueryRow(ctx,
+			fmt.Sprintf(`SELECT group_id::text FROM %s WHERE id = $1::uuid`, table),
+			fmt.Sprint(id)).Scan(&g); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("anchor %s write: %w", table, err)
+		}
+		groups = append(groups, g)
+	}
+	if v, ok := values["group_id"]; ok {
+		groups = append(groups, stringOrNil(v))
+	} else if id == nil {
+		groups = append(groups, nil) // created with no group: global
+	}
+	return s.pathsOf(ctx, groups)
+}
+
+// rolePermissionPaths anchors a permission at the group its role lives in.
+func (s writeScope) rolePermissionPaths(ctx context.Context, id any, values map[string]any) ([]string, error) {
+	var roles []*string
+	if id != nil {
+		var r *string
+		if err := s.db.QueryRow(ctx,
+			`SELECT group_role_id::text FROM rolepermissions WHERE id = $1::uuid`,
+			fmt.Sprint(id)).Scan(&r); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("anchor rolepermissions write: %w", err)
+		}
+		roles = append(roles, r)
+	}
+	if v, ok := values["group_role_id"]; ok {
+		roles = append(roles, stringOrNil(v))
+	}
+	var groups []*string
+	for _, r := range roles {
+		if r == nil {
+			groups = append(groups, nil)
+			continue
+		}
+		var g *string
+		if err := s.db.QueryRow(ctx,
+			`SELECT group_id::text FROM grouproles WHERE id = $1::uuid`, *r).Scan(&g); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("anchor rolepermissions write: %w", err)
+		}
+		groups = append(groups, g)
+	}
+	return s.pathsOf(ctx, groups)
+}
+
+// groupPaths anchors a group by where it sits now and where it is going: an
+// update or delete needs a grant covering the group itself, and setting a
+// path needs one covering the new parent. A group with no path yet (garnish
+// creates first and places second) is anchored only once it is placed.
+func (s writeScope) groupPaths(ctx context.Context, id any, values map[string]any) ([]string, error) {
+	var paths []string
+	if id != nil {
+		var cur *string
+		if err := s.db.QueryRow(ctx,
+			`SELECT path::text FROM groups WHERE id = $1::uuid`, fmt.Sprint(id)).Scan(&cur); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("anchor groups write: %w", err)
+		}
+		if cur != nil && *cur != "" {
+			paths = append(paths, *cur)
+		}
+	}
+	if p := stringOrNil(values["path"]); p != nil && *p != "" {
+		paths = append(paths, parentPath(*p))
+	}
+	return paths, nil
+}
+
+// rejectServerColumns refuses a client write that sets the GroupRoles
+// columns only the server writes: template (the "<plugin>/<name>" tag
+// the module-enable sync stamps) and origin (the AccessRequests ticket
+// that created an exception role). Both are display and sync metadata;
+// the engine ignores them, and forging them would fake a template's
+// provenance or an exception's ticket. The server writes them through
+// SQL underneath GraphQL, which never passes this gate.
+func rejectServerColumns(values map[string]any) error {
+	for _, col := range []string{"template", "origin"} {
+		if v, ok := values[col]; ok && v != nil && fmt.Sprint(v) != "" {
+			return fmt.Errorf("grouproles: %s is server-written and cannot be set by clients", col)
+		}
+	}
+	return nil
+}
+
+// checkReservedRole refuses a system_admin role outside the root group.
+func (s writeScope) checkReservedRole(ctx context.Context, id any, values map[string]any) error {
+	name, group := stringOrNil(values["name"]), stringOrNil(values["group_id"])
+	if id != nil && (name == nil || group == nil) {
+		var curName, curGroup *string
+		if err := s.db.QueryRow(ctx,
+			`SELECT name, group_id::text FROM grouproles WHERE id = $1::uuid`,
+			fmt.Sprint(id)).Scan(&curName, &curGroup); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check grouproles write: %w", err)
+		}
+		if name == nil {
+			name = curName
+		}
+		if group == nil {
+			group = curGroup
+		}
+	}
+	if name == nil || *name != reservedRoleName {
+		return nil
+	}
+	paths, err := s.pathsOf(ctx, []*string{group})
+	if err != nil {
+		return err
+	}
+	if len(paths) != 1 || paths[0] != rootGroupPath {
+		return fmt.Errorf("the %s role exists only in the root group", reservedRoleName)
+	}
+	return nil
+}
+
+// pathsOf resolves group ids to their paths. A nil id, or a group with no
+// path, anchors at the root: neither has a place in the tree a subgroup
+// grant could cover.
+func (s writeScope) pathsOf(ctx context.Context, groups []*string) ([]string, error) {
+	var paths []string
+	for _, g := range groups {
+		if g == nil || *g == "" {
+			paths = append(paths, rootGroupPath)
+			continue
+		}
+		var p *string
+		if err := s.db.QueryRow(ctx,
+			`SELECT path::text FROM groups WHERE id = $1::uuid`, *g).Scan(&p); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("unknown group %s", *g)
+			}
+			return nil, fmt.Errorf("resolve group path: %w", err)
+		}
+		if p == nil || *p == "" {
+			paths = append(paths, rootGroupPath)
+			continue
+		}
+		paths = append(paths, *p)
+	}
+	return paths, nil
+}
+
+// parentPath is the ltree parent of p; a top-level path's parent is the
+// root group, since only the root may create a new tree.
+func parentPath(p string) string {
+	i := strings.LastIndex(p, ".")
+	if i < 0 {
+		return rootGroupPath
+	}
+	return p[:i]
+}
+
+func stringOrNil(v any) *string {
+	if v == nil {
+		return nil
+	}
+	s := fmt.Sprint(v)
+	return &s
+}

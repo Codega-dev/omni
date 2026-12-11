@@ -1,0 +1,46 @@
+[Unit]
+Description=Omni accounting (money loop) plugin
+Documentation=https://github.com/techcyte/garnish
+After=network-online.target omni.service
+Wants=network-online.target
+# No start limit: systemd's default start limit (five starts in ten seconds)
+# would strand this plugin across a slow server restart, so restarts stay
+# unbounded here.
+StartLimitIntervalSec=0
+# The SDK reconnects on its own when omni restarts and bootstrap retries
+# transient refusals, so Restart= covers crashes only; the hard dependency
+# is on network reachability, not on omni being up first.
+# Remove the next line if running plugin and server on separate hosts.
+After=omni.service
+
+[Service]
+Type=simple
+User=omni-accounting
+Group=omni-accounting
+
+ExecStart=/usr/bin/omni-accounting-plugin
+Restart=on-failure
+# Exponential-ish back-off: fast on transient errors, slow if the server is
+# legitimately down so we don't spin needlessly. A missing base currency is
+# NOT a restart loop - the plugin registers as needs-configuration and stays
+# up, so the operator sees the reason instead of a crash cycle.
+RestartSec=5s
+
+StateDirectory=omni-accounting
+StateDirectoryMode=0750
+
+# Config is read-only from the plugin's perspective.
+# Writable so plugins-page saves persist (secrets never land here — see configschema.go).
+ReadWritePaths=/etc/omni/accounting-plugin.ini
+
+# Standard hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+# Static unit: started by omni-provision.service when the plugins roster enables
+# it, never enabled directly (so it cannot auto-start ahead of the provisioner).

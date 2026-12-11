@@ -1,0 +1,350 @@
+package main
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"example.com/omni/internal/auth"
+)
+
+const (
+	// oauthContinuePath is where sign-in returns the browser: the consent page.
+	oauthContinuePath = "/oauth/continue"
+	// oauthSessionTokenType asks the email sign-in to leave its session in the
+	// consent cookie rather than show it.
+	oauthSessionTokenType = "oauth_session"
+
+	// oauthSessionCookie holds the session JWT sign-in just issued, for the
+	// consent page only. oauthPendingCookie holds the sealed pending
+	// authorization. Both are HttpOnly, Secure and scoped to /oauth/.
+	oauthSessionCookie = "omni_oauth_session"
+	oauthPendingCookie = "omni_oauth_pending"
+
+	// oauthPendingTTL bounds how long a person has to sign in and decide.
+	oauthPendingTTL = 10 * time.Minute
+)
+
+// oauthPending is the authorization request after validation, sealed into
+// oauthPendingCookie across the sign-in round trip. Nonce is echoed by the
+// consent form so a cross-site POST cannot decide for the person.
+type oauthPending struct {
+	ClientID    string `json:"c"`
+	RedirectURI string `json:"r"`
+	Challenge   string `json:"p"`
+	State       string `json:"s"`
+	Resource    string `json:"u"`
+	Nonce       string `json:"n"`
+	Expires     int64  `json:"e"`
+}
+
+// httpsOrigin reports whether the public origin (OAUTH_REDIRECT_BASE) is
+// served over TLS. The flow cookies are Secure exactly then: a browser drops
+// a Secure cookie on a plain-http origin, so a development server on
+// http://localhost could never finish a sign-in.
+func httpsOrigin(origin string) bool { return strings.HasPrefix(origin, "https://") }
+
+// setOAuthCookie sets one of the flow's short-lived cookies; secure is
+// httpsOrigin of the public origin.
+func setOAuthCookie(w http.ResponseWriter, name, value string, ttl time.Duration, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/oauth/", MaxAge: int(ttl.Seconds()),
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearOAuthCookie(w http.ResponseWriter, name string, secure bool) {
+	http.SetCookie(w, &http.Cookie{Name: name, Path: "/oauth/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+}
+
+// setOAuthSession leaves the session JWT sign-in minted for /oauth/continue.
+func setOAuthSession(w http.ResponseWriter, token string, secure bool) {
+	setOAuthCookie(w, oauthSessionCookie, token, oauthPendingTTL, secure)
+}
+
+// oauthRedirectMatch reports whether got is one of the registered redirect
+// URIs: an exact match, or for a loopback http URI the same scheme, host and
+// path on any port (RFC 8252 §7.3).
+func oauthRedirectMatch(registered []string, got string) bool {
+	g, err := url.Parse(got)
+	if err != nil || g.Fragment != "" || g.User != nil {
+		return false
+	}
+	for _, reg := range registered {
+		if reg == got {
+			return true
+		}
+		r, err := url.Parse(reg)
+		if err != nil || r.Scheme != "http" || !loopbackHost(r.Hostname()) {
+			continue
+		}
+		if g.Scheme == "http" && g.Hostname() == r.Hostname() && g.Path == r.Path && g.RawQuery == r.RawQuery {
+			return true
+		}
+	}
+	return false
+}
+
+// authorize serves GET /oauth/authorize. It validates the whole request
+// before anyone signs in: an unknown client or unregistered redirect gets
+// an error page (never a redirect — there is nobody safe to send the
+// browser to), any other fault redirects to the registered URI with an
+// RFC 6749 error. A valid request is sealed and the browser is sent to
+// sign in.
+func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	client, err := o.store.client(r.Context(), q.Get("client_id"))
+	if err != nil {
+		if errors.Is(err, errOAuthNoClient) {
+			oauthPage(w, http.StatusBadRequest, "Unknown client", "This application is not registered with omni. Start again from the application.")
+			return
+		}
+		o.log.Error("oauth: client lookup failed", "err", err)
+		oauthPage(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
+		return
+	}
+	redirectURI, state := q.Get("redirect_uri"), q.Get("state")
+	if !oauthRedirectMatch(client.RedirectURIs, redirectURI) {
+		oauthPage(w, http.StatusBadRequest, "Redirect not registered", "The application asked to return to an address it did not register.")
+		return
+	}
+	refuse := func(code, desc string) {
+		oauthRedirect(w, r, redirectURI, url.Values{"error": {code}, "error_description": {desc}}, state)
+	}
+	switch {
+	case q.Get("response_type") != "code":
+		refuse("unsupported_response_type", `response_type must be "code"`)
+		return
+	case q.Get("code_challenge") == "":
+		refuse("invalid_request", "code_challenge is required (PKCE)")
+		return
+	case q.Get("code_challenge_method") != "S256":
+		refuse("invalid_request", `code_challenge_method must be "S256"`)
+		return
+	case state == "":
+		refuse("invalid_request", "state is required")
+		return
+	case q.Get("resource") != o.resource():
+		refuse("invalid_target", "resource must be "+o.resource())
+		return
+	}
+	payload, _ := json.Marshal(oauthPending{
+		ClientID: client.ClientID, RedirectURI: redirectURI, Challenge: q.Get("code_challenge"),
+		State: state, Resource: q.Get("resource"), Nonce: oauthRandom(18),
+		Expires: time.Now().Add(oauthPendingTTL).Unix(),
+	})
+	setOAuthCookie(w, oauthPendingCookie, o.oidc.sealBytes(payload), oauthPendingTTL, httpsOrigin(o.origin))
+	o.signIn(w, r, client.Name)
+}
+
+// signInPage is the chooser shown when more than one way to sign in exists.
+type signInPage struct {
+	Client string
+	Links  []signInLink
+	Email  bool
+}
+
+type signInLink struct{ Label, URL string }
+
+// signIn hands the browser to the login: straight to the one SSO connection
+// when that is all there is, else a chooser listing the connections and, when
+// email sign-in is on, an email form.
+func (o *oauthServer) signIn(w http.ResponseWriter, r *http.Request, clientName string) {
+	page := signInPage{Client: clientName}
+	for _, c := range o.oidc.listConnections(r.Context()) {
+		switch c.Login {
+		case "oidc":
+			page.Links = append(page.Links, signInLink{Label: c.DisplayName, URL: "/auth/" + url.PathEscape(c.Name) + "/login?redirect=" + url.QueryEscape(oauthContinuePath)})
+		case "email":
+			page.Email = true
+		}
+	}
+	switch {
+	case len(page.Links) == 0 && !page.Email:
+		oauthPage(w, http.StatusServiceUnavailable, "No way to sign in", "No sign-in method is enabled on this server.")
+	case len(page.Links) == 1 && !page.Email:
+		http.Redirect(w, r, page.Links[0].URL, http.StatusFound)
+	default:
+		oauthHeaders(w)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = signInTemplate.Execute(w, page)
+	}
+}
+
+// sessionUser is the signed-in human behind the consent request's session
+// cookie, verified exactly as a bearer token is.
+func (o *oauthServer) sessionUser(r *http.Request) (auth.User, bool) {
+	c, err := r.Cookie(oauthSessionCookie)
+	if err != nil || o.authenticate == nil {
+		return auth.User{}, false
+	}
+	u, err := o.authenticate(r.Context(), c.Value)
+	if err != nil || u.Kind != "human" || u.ID == "" {
+		return auth.User{}, false
+	}
+	return u, true
+}
+
+// pendingFrom opens the sealed pending authorization.
+func (o *oauthServer) pendingFrom(r *http.Request) (oauthPending, bool) {
+	c, err := r.Cookie(oauthPendingCookie)
+	if err != nil {
+		return oauthPending{}, false
+	}
+	raw, ok := o.oidc.openBytes(c.Value)
+	if !ok {
+		return oauthPending{}, false
+	}
+	var p oauthPending
+	if json.Unmarshal(raw, &p) != nil || time.Now().Unix() > p.Expires || p.Nonce == "" {
+		return oauthPending{}, false
+	}
+	return p, true
+}
+
+// continueFlow serves /oauth/continue. GET shows the consent page naming
+// the client and the person; POST carries the decision. Allow mints a
+// single-use code bound to the PKCE challenge, redirect and resource;
+// decline redirects with access_denied.
+//
+// **invariant:** a code is minted only for a POST that carries the sealed
+// pending authorization, its nonce, and a verified human session — and the
+// pending authorization is spent by it.
+func (o *oauthServer) continueFlow(w http.ResponseWriter, r *http.Request) {
+	pending, ok := o.pendingFrom(r)
+	if !ok {
+		oauthPage(w, http.StatusBadRequest, "Sign-in expired", "This sign-in is no longer valid. Start again from the application.")
+		return
+	}
+	user, ok := o.sessionUser(r)
+	if !ok {
+		oauthPage(w, http.StatusUnauthorized, "Not signed in", "Sign-in did not complete. Start again from the application.")
+		return
+	}
+	client, err := o.store.client(r.Context(), pending.ClientID)
+	if err != nil {
+		oauthPage(w, http.StatusBadRequest, "Unknown client", "This application is no longer registered. Start again from the application.")
+		return
+	}
+	email, err := o.store.userEmail(r.Context(), user.ID)
+	if err != nil {
+		o.log.Error("oauth: user lookup failed", "err", err)
+		oauthPage(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
+		return
+	}
+	if r.Method == http.MethodGet {
+		oauthHeaders(w)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = consentTemplate.Execute(w, map[string]string{"Client": client.Name, "Email": email, "Nonce": pending.Nonce})
+		return
+	}
+	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostFormValue("nonce")), []byte(pending.Nonce)) != 1 {
+		oauthPage(w, http.StatusBadRequest, "Request not recognised", "Start again from the application.")
+		return
+	}
+	// The pending authorization is single-use however this ends.
+	clearOAuthCookie(w, oauthPendingCookie, httpsOrigin(o.origin))
+	clearOAuthCookie(w, oauthSessionCookie, httpsOrigin(o.origin))
+	if r.PostFormValue("decision") != "allow" {
+		auditAdmin(r.Context(), o.auditDB, o.log, adminAuditEvent{Action: "oauth.authorize", ResourceType: "oauthgrants", Result: "denied", Message: "client: " + client.Name + " declined", Source: "auth", RequestIP: r.RemoteAddr, ActorID: user.ID, ActorKind: user.Kind})
+		oauthRedirect(w, r, pending.RedirectURI, url.Values{"error": {"access_denied"}}, pending.State)
+		return
+	}
+	code := oauthRandom(32)
+	err = o.store.insertCode(r.Context(), oauthGrant{
+		ClientID: client.ClientID, UserID: user.ID, CodeHash: auth.HashAPIKey(code),
+		RefreshHash:   auth.HashAPIKey(oauthRandom(32)), // placeholder until the code is redeemed
+		CodeChallenge: pending.Challenge, RedirectURI: pending.RedirectURI, Resource: pending.Resource,
+	})
+	if err != nil {
+		o.log.Error("oauth: mint code failed", "err", err)
+		oauthRedirect(w, r, pending.RedirectURI, url.Values{"error": {"server_error"}}, pending.State)
+		return
+	}
+	auditAdmin(r.Context(), o.auditDB, o.log, adminAuditEvent{Action: "oauth.authorize", ResourceType: "oauthgrants", Message: "client: " + client.Name, Source: "auth", RequestIP: r.RemoteAddr, ActorID: user.ID, ActorKind: user.Kind})
+	oauthRedirect(w, r, pending.RedirectURI, url.Values{"code": {code}}, pending.State)
+}
+
+// oauthRedirect sends the browser to the client's redirect URI with params
+// (and state) added to its query.
+func oauthRedirect(w http.ResponseWriter, r *http.Request, redirectURI string, params url.Values, state string) {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		oauthPage(w, http.StatusBadRequest, "Redirect not registered", "The application asked to return to an invalid address.")
+		return
+	}
+	q := u.Query()
+	for k, v := range params {
+		q[k] = v
+	}
+	if state != "" {
+		q.Set("state", state)
+	}
+	u.RawQuery = q.Encode()
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+}
+
+// oauthHeaders keeps the flow's pages out of frames and caches.
+func oauthHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
+// oauthPage renders a plain message page for faults with no safe redirect.
+func oauthPage(w http.ResponseWriter, status int, title, message string) {
+	oauthHeaders(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = messageTemplate.Execute(w, map[string]string{"Title": title, "Message": message})
+}
+
+const oauthPageHead = `<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>omni</title></head>
+<body style="font-family:system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem">`
+
+var messageTemplate = template.Must(template.New("message").Parse(oauthPageHead + `
+<h1>{{.Title}}</h1><p>{{.Message}}</p></body></html>`))
+
+var consentTemplate = template.Must(template.New("consent").Parse(oauthPageHead + `
+<h1>Allow access?</h1>
+<p>Allow <strong>{{.Client}}</strong> to act as <strong>{{.Email}}</strong> on omni?</p>
+<p>It will be able to do whatever you can, until you revoke it.</p>
+<form method="post" action="/oauth/continue">
+<input type="hidden" name="nonce" value="{{.Nonce}}">
+<button type="submit" name="decision" value="allow">Allow</button>
+<button type="submit" name="decision" value="deny">Decline</button>
+</form></body></html>`))
+
+var signInTemplate = template.Must(template.New("signin").Parse(oauthPageHead + `
+<h1>Sign in to omni</h1>
+<p>to connect <strong>{{.Client}}</strong></p>
+{{range .Links}}<p><a href="{{.URL}}">Continue with {{.Label}}</a></p>{{end}}
+{{if .Email}}
+<form id="email" onsubmit="return false">
+<p><label>Email <input id="addr" type="email" required></label> <button id="send">Send code</button></p>
+<p id="codebox" hidden><label>Code <input id="code" autocomplete="one-time-code"></label> <button id="verify">Sign in</button></p>
+<p id="msg"></p>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+$("send").onclick = async () => {
+  const r = await post("/auth/email/start", {email: $("addr").value});
+  $("msg").textContent = r.ok ? "Check your email for a code." : "Could not send a code.";
+  if (r.ok) $("codebox").hidden = false;
+};
+$("verify").onclick = async () => {
+  const r = await post("/auth/email/complete", {email: $("addr").value, code: $("code").value, token_type: "oauth_session"});
+  if (r.ok) { location.href = (await r.json()).redirect; } else { $("msg").textContent = "That code did not work."; }
+};
+</script>
+{{end}}
+</body></html>`))

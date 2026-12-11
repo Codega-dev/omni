@@ -1,0 +1,5 @@
+# Ears role templates: instantiated per group when the operator enables
+# the module for it.
+
+[ears_user]
+invoke transcribe

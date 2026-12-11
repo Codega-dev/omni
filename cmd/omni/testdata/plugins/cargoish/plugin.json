@@ -1,0 +1,4 @@
+{"name": "ears",
+ "dev": {"build": ["cargo", "build", "--release"],
+         "run":   "target/release/omni-ears-plugin",
+         "watch": ["src", "Cargo.toml"]}}

@@ -1,0 +1,5 @@
+{
+  "name": "git",
+  "package": "omni-git-plugin",
+  "unit": "omni-git-plugin.service"
+}

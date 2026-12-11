@@ -1,0 +1,91 @@
+package main
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// webappHandler serves the static single-page web app (the garnish designer
+// compiled to WebAssembly: index.html + the .wasm module + wasm_exec.js) out of dir.
+// It is mounted at the mux's "/" catch-all, so it answers any request a more
+// specific API route (/query, /auth/, /files/, …) did not claim.
+//
+// Two things the stock http.FileServer gets wrong for a wasm app are fixed
+// here:
+//
+//   - .wasm must be served as application/wasm, or the browser's
+//     WebAssembly.instantiateStreaming rejects the response. Linux hosts
+//     frequently lack a .wasm entry in /etc/mime.types, so we set it
+//     explicitly rather than trusting mime.TypeByExtension.
+//   - The wasm module and wasm_exec.js are content-hashed by the build, but
+//     index.html is not; we send no-cache for index.html so a redeploy is
+//     picked up immediately, and long-lived immutable caching for the
+//     fingerprinted assets.
+//
+// HTML pages also carry a Content-Security-Policy (webappcsp.go). apiOrigin
+// is the server's public origin, which the app calls for its API.
+func webappHandler(dir, apiOrigin string) http.Handler {
+	fs := http.FileServer(http.Dir(dir))
+	index := &webappPolicy{path: filepath.Join(dir, "index.html"), apiOrigin: apiOrigin}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Security headers for the app surface:
+		//   - nosniff: don't let a browser MIME-sniff a response into something
+		//     executable.
+		//   - no-referrer: never emit a Referer — defence in depth so a URL (and
+		//     anything ever briefly in it, like an SSO token) can't leak to a
+		//     third party the page contacts.
+		//   - DENY framing: the designer is never meant to be embedded, so this
+		//     blocks click-jacking.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		// The SPA's only document is index.html, served for "/" and by name.
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			if policy := index.get(); policy != "" {
+				w.Header().Set("Content-Security-Policy", policy)
+			}
+		}
+
+		ext := strings.ToLower(filepath.Ext(r.URL.Path))
+		switch ext {
+		case ".wasm":
+			w.Header().Set("Content-Type", "application/wasm")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case ".js":
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		default:
+			// index.html and the SPA shell: never cache, so a redeploy is live
+			// on the next reload.
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+
+		// Precompressed Brotli: the wasm is large (~56 MiB raw → ~9 MiB Brotli),
+		// so we ship a <file>.br alongside it (built once by build-webapp.sh, not
+		// per request — on-the-fly brotli of a body this size costs minutes of
+		// CPU). When the client accepts br and the sibling exists, serve it with
+		// Content-Encoding: br and the original Content-Type; the browser's
+		// WebAssembly.instantiateStreaming transparently decompresses it.
+		if br := dir + filepath.FromSlash(r.URL.Path) + ".br"; ext == ".wasm" &&
+			acceptsBrotli(r) && fileExists(br) {
+			w.Header().Set("Content-Encoding", "br")
+			w.Header().Add("Vary", "Accept-Encoding")
+			// Content-Type (application/wasm) was set above; http.ServeFile
+			// honours a pre-set Content-Type instead of sniffing the .br file.
+			http.ServeFile(w, r, br)
+			return
+		}
+		fs.ServeHTTP(w, r)
+	})
+}
+
+// acceptsBrotli reports whether the request's Accept-Encoding lists br.
+func acceptsBrotli(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept-Encoding"), "br")
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}

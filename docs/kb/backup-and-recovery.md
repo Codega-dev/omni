@@ -1,0 +1,213 @@
+# Backup & recovery
+
+omni backs itself up. The backup agent ships in the same RPM as the server, runs as a
+systemd service alongside it, and pushes compressed database dumps to Backblaze B2 on a
+schedule — plus it restores automatically when a fresh box comes up empty. That last
+part is what makes the appliance deployment safe to replace: roll a new droplet from
+the golden image, swing the reserved IP, and the agent pulls the latest dump back in
+before the server starts serving.
+
+## Strategy
+
+- **Tool:** `omni-backup`, a Go daemon in this repo (`cmd/omni-backup`). It talks to
+  the **Backblaze B2 native API** directly over HTTP — not WAL-G, not WAL archiving.
+- **Method:** logical dumps. `pg_dump -Fc --compress=zstd:3` of the whole database.
+- **Binaries:** `pg_dump`, `psql` and `pg_restore` resolve from
+  `/usr/pgsql-18/bin` (PGDG PostgreSQL 18) when present, else from `$PATH`.
+  A dump from an older client against the 18 server fails, so the PGDG client
+  is required on the box (the `omni-backup` RPM requires `postgresql18`).
+- **Store:** a B2 bucket, keyed `<prefix>/db/<tier>/<UTC timestamp>.dump`.
+- **Schedule:** a GFS (grandfather-father-son) rotation across five tiers, so you keep
+  fine-grained recent backups and coarse long-term ones without unbounded storage.
+- **Restore:** on startup the agent finds the newest dump across all tiers and, if it
+  is newer than what the box last restored, drops and recreates the database from it
+  before the server starts.
+
+The agent is `Type=notify` and ordered `Before=omni.service`: it signals `READY=1`
+only after the startup restore check completes, so the server never serves against a
+half-restored database.
+
+> **Encryption.** Dumps are compressed (`zstd:3`) but **not** client-side encrypted by
+> the agent — confidentiality rests on B2 bucket access controls and whatever
+> server-side encryption the bucket enforces. Treat the `B2_BACKUP_*` credentials as
+> the keys to the entire database and scope them to the backup bucket only.
+
+## Retention tiers
+
+The agent runs a one-minute ticker and, for each tier that's due, takes a dump,
+uploads it (skipping the upload when the dump's hash is unchanged), and prunes that
+tier past its window:
+
+| Tier | Taken every | Kept for |
+|---|---|---|
+| `5min` | 5 minutes | 1 hour |
+| `hourly` | 1 hour | 1 day |
+| `daily` | 1 day | 30 days |
+| `monthly` | 1 month | 1 year |
+| `yearly` | 1 year | forever |
+
+With the `5min` tier, the worst-case data loss (recovery-point objective) is roughly
+five minutes.
+
+## Pre-migration backups
+
+Schema migrations take their own backup first. The agent listens on a
+localhost-only unix socket (`BACKUP_SOCK` in `backup.ini`, default
+`/run/omni-backup/omni-backup.sock`, mode `0770` so the migrator's group can
+reach it) with two routes:
+
+The socket lives inside `/run/omni-backup/` (created from boot by tmpfiles)
+rather than as a single file: the directory exists from boot, survives agent
+restarts without a stale file bind-mount, and lets `omni.service` allow the
+directory instead of racing the bind.
+
+- `POST /backup` — takes a full `pg_dump -Fc` immediately and records
+  it as the covering backup: `{key, hash, at, uploaded}`. When the
+  dump is byte-identical to the last recorded pre-migration backup
+  nothing is re-uploaded and the existing key is returned — identical
+  content needs no duplicate bytes, and the response still names the
+  exact artifact covering the migration.
+- `GET /health` — daemon state (`lastBackupAt`, `preMigration`) for
+  diagnostics. (The server's `GET /health/backup` remains the
+  monitoring signal.)
+
+Artifacts live under `<prefix>/db/pre-migration/<UTC timestamp>.dump`
+— out of the GFS tiers' way — kept 30 days and pruned on each
+triggered backup. Undated objects are never pruned. The state records
+`preMigration: {key, hash, at}`, and every backup-authorized apply
+(see [Schema management](schema-management.md)) writes that key
+alongside the schema version, so each applied schema names the
+restore point that undoes it.
+
+The daemon also records `lastBackupKey` / `lastBackupHash` per tier
+on every upload. That pair is what lets a migration *cite* an
+already-fresh tier backup instead of taking a new dump: anything
+with a known key newer than the RPO needs no new bytes. State files
+from before this tracking carry times but no keys; readers treat a
+keyless backup as "unknown" and fall through to a triggered dump
+rather than citing blind — the first post-upgrade backup mints keys
+and the fast path engages from then on.
+
+Concurrency is a mutex shared with the ticker loop: a trigger
+arriving mid-tier-backup waits, and vice versa. State writes are
+tmp-file + rename, so a crash can never leave a half-written
+`state.json` behind. Every backup this daemon takes is a full dump —
+there is no incremental path — so the pre-migration guarantee is
+structural: the only question is *which* full backup covers a given
+migration, and the recorded key answers it.
+
+## Configuration
+
+The agent is configured by `/etc/omni/backup.ini` (non-secret config, ships
+with the RPM) plus a secrets file (`/etc/omni/backup.env`, root-owned `0600`; `.env` in
+development) for the two B2 secrets, which the agent reads itself — never from
+its environment. See [Configuration](configuration.md) for the full table.
+
+| Name | Meaning | Default |
+|---|---|---|
+| `B2_BACKUP_KEY_ID` | B2 key ID | **required** |
+| `B2_BACKUP_APPLICATION_KEY` | B2 application key | **required** |
+| `B2_BACKUP_BUCKET` | B2 bucket (config in `backup.ini`) | `codega-backup` |
+| `B2_PREFIX` (`B2_BACKUP_PREFIX` legacy) | key prefix within the bucket | `backups` (per-customer droplets use `backups/<domain>`) |
+| `PGHOST` / `PGUSER` / `PGDATABASE` | dump target | `/var/run/postgresql` / `postgres` / `omni` |
+| `PATHS_DIR` | directory of `*.conf` path-lists to back up alongside the DB | `/etc/omni-backup/paths.d` |
+| `STATE_FILE` | local backup/restore state (`0644`, `0750 root:omni-app` parent so `omni.service` can read it) | `/var/lib/omni-backup/state.json` |
+
+Per-customer isolation: every droplet scopes `B2_PREFIX = backups/<domain>`
+(`deploy.sh` writes it; `omni provision` rewrites an unscoped `backups` via
+`ensureBackupIni`), so DB dumps, pre-migration dumps, audit archives, and
+backed-up paths never collide in `codega-backup`. The backup socket is
+`root:omni-app` `0660` so `omni.service` can dial it; an unchanged tier still
+records `LastBackupAt` so `/health/backup` reports `200` on a freshly
+restored database, and the agent runs one tick immediately after `READY=1`.
+
+## Backing up files alongside the database
+
+Some on-disk state isn't in Postgres — SSH deploy keys, plugin configs. The agent
+also backs up arbitrary file paths. Drop a `*.conf` file in `PATHS_DIR` listing one
+absolute path per line; the agent uploads each whose mtime changed to
+`<prefix>/paths/<path>`, and restores them on startup. For example:
+
+```sh
+echo /etc/omni-git/id_ed25519 > /etc/omni-backup/paths.d/git-keys.conf
+```
+
+is how an SSH deploy key survives a droplet replacement.
+
+## Monitoring
+
+The agent persists its progress to `state.json` (`STATE_FILE`, default
+`/var/lib/omni-backup/state.json`), recording `lastBackupAt` per GFS tier — the
+authoritative record of when each tier last succeeded. The server reads that same
+file (the two processes share it on disk), so monitoring reflects the dumps actually
+being taken.
+
+**`GET /health/backup`** reads `state.json` and reports whether a fresh dump has
+landed: `200` when the newest dump across all tiers is within **15 minutes** (three
+missed 5-minute cycles — a genuine stall, not jitter), `503` when stale, never run,
+or the state is unreadable. It's the signal `deploy.sh`/`create-vm.sh` poll and the
+one to alert on; a `503`, or a climbing `ageSeconds`, means dumps have stalled.
+
+```json
+{ "healthy": true, "lastBackupAt": "2026-06-20T14:00:31Z",
+  "lastBackupTier": "5min", "ageSeconds": 22 }
+```
+
+Because the endpoint reads the daemon's own state rather than Postgres WAL state, a
+green `/health/backup` means a recent *dump* exists — not merely that WAL archiving
+is alive.
+
+## Recovery
+
+### Replacing a box (the normal case)
+
+This is automatic and is the whole point of the design. Roll a per-customer
+droplet from the golden image (`CUSTOMER=acme deploy.sh` writes the
+domain-scoped `backup.ini`); on first boot the agent authorizes against B2,
+finds the newest dump under `backups/<domain>/db/`, and — since the new box
+has restored nothing — downloads it and performs the restore (terminate
+connections → `DROP DATABASE` → `CREATE DATABASE <db> OWNER "omni-app"` →
+`ltree` + `timescaledb` + `timescaledb_pre_restore()` → `pg_restore --no-owner
+--no-acl` → `timescaledb_post_restore()` → `GRANT ALL ON SCHEMA public TO
+"omni-app"`) before signalling the server to start. The deploy script then
+swings the per-customer reserved IP. No manual step.
+
+### Restoring to a point in time
+
+Logical dumps restore to the moment each was *taken*, not to an arbitrary instant —
+the granularity is the tier interval (down to ~5 minutes for recent data). To recover
+to just before a bad change, restore the dump from the appropriate tier whose
+timestamp precedes it:
+
+1. List the dumps in B2 under `<prefix>/db/<tier>/` and pick the one just before the
+   incident.
+2. Download it and `pg_restore -d <db> --no-owner --no-acl` into a target database —
+   a scratch database on a spare name if you only need a few rows.
+3. For a full rollback, restore over `omni` (drop/create/restore, as the agent does);
+   for a partial recovery, `pg_dump`/`COPY` the wanted rows out of the scratch
+   database and apply them to the live one by hand. Do **not** overwrite the live
+   database to recover a single row.
+
+### Verifying restorability
+
+The strongest guarantee that backups are good is that the deploy path restores from
+them on every box replacement: the agent's startup restore (`Type=notify`, before
+`omni.service`) re-creates the database from the newest dump and only signals `READY=1`
+if that succeeds — so a corrupt or unreadable dump fails the deploy loudly, before the
+server ever serves. Treat a failed `omni-backup` unit, a `503` from `/health/backup`
+(which now reflects real dump freshness), or a deploy that won't come up as an
+incident.
+
+---
+
+> **Note — legacy WAL-G toolchain.** An earlier, alternate backup approach using
+> WAL-G + WAL archiving + PITR lives in `scripts/backup.sh`, `restore.sh`, and
+> `verify-recovery.sh` (and the older `docs/backup-recovery.md`). It targets the old
+> `codegen` database and `/etc/codegen/wal-g.env`, and is **not** wired into the
+> current systemd/RPM deployment. The production system is the `omni-backup` agent
+> described above. Prefer it; the WAL-G scripts are kept for reference only.
+
+## See also
+
+- [Deployment](deployment.md) — the systemd units and the deploy flow.
+- [Configuration](configuration.md) — the `B2_BACKUP_*` and `PG*` knobs.

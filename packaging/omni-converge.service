@@ -1,0 +1,13 @@
+[Unit]
+Description=Omni plugin converger (start enabled units, stop disabled ones)
+Documentation=file:/usr/share/doc/omni/plugins.md
+After=omni.service
+Wants=omni.service
+
+[Service]
+Type=oneshot
+# Root is required: this step manages plugin units (systemctl) the same
+# way omni-provision does — omni.service itself stays unprivileged and
+# only drops the trigger file this unit's .path watches.
+User=root
+ExecStart=/usr/bin/omni converge-plugins

@@ -1,0 +1,3 @@
+# Accounting plugin: owns its fragment tables (journalentries,
+# customerinvoices, vendorbills, expensereports), granted by schema approval.
+# It needs nothing else, so it declares nothing.

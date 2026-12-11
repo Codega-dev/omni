@@ -1,0 +1,36 @@
+# Accounting role templates: instantiated per group when the operator
+# enables the module for it (POST /plugins/enable {"id": "accounting",
+# "group_id": ...}). Each section becomes a GroupRoles row named as given
+# with template "accounting/<name>". Invoke lines name handlers the way
+# callers invoke them; "invoke <prefix>.*" expands to the announced
+# handlers under that prefix at instantiation and on re-sync.
+
+[accounting_user]
+read customerinvoices
+write customerinvoices
+read journalentries
+read vendorbills
+read expensereports
+write expensereports
+invoke ar.invoices.create
+invoke ar.invoices.get
+invoke expenses.submit
+invoke ledger.trialBalance
+invoke reconcile.run
+
+[accounting_admin]
+read customerinvoices
+write customerinvoices
+delete customerinvoices
+read journalentries
+write journalentries
+read vendorbills
+write vendorbills
+read expensereports
+write expensereports
+invoke ledger.*
+invoke ar.*
+invoke ap.*
+invoke fx.*
+invoke expenses.*
+invoke reconcile.*

@@ -1,0 +1,5 @@
+{
+  "name": "search",
+  "package": "omni-search-plugin",
+  "unit": "omni-search-plugin.service"
+}

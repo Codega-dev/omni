@@ -1,0 +1,54 @@
+[Unit]
+Description=Omni git file plugin
+Documentation=https://github.com/techcyte/garnish/tree/main/omni/plugins/git
+After=omni.service network-online.target
+Wants=omni.service network-online.target
+# No start limit: systemd's default start limit (five starts in ten seconds)
+# would strand this plugin across a slow server restart, so restarts stay
+# unbounded here.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=omni-git
+Group=omni-git
+ExecStart=/usr/bin/omni-git-plugin
+# --- resource budget (4 GB appliance) ---
+# Reads repository trees and streams blobs; memory scales with the largest
+# single file it is asked for, not with repository size.
+#
+# MemoryHigh throttles and reclaims; MemoryMax kills. The gap between them
+# is the room the kernel has to pull usage back down before anything dies.
+Slice=omni.slice
+MemoryAccounting=yes
+MemoryHigh=384M
+MemoryMax=512M
+# GOMEMLIMIT is a soft ceiling on the Go heap: the collector works harder
+# as it approaches rather than letting the heap grow into MemoryMax.
+# Set below MemoryHigh so Go reacts before the cgroup does.
+Environment=GOMEMLIMIT=320MiB
+# The SDK reconnects on its own when the server is away and bootstrap retries
+# transient refusals until the server answers, so Restart= covers crashes only.
+# Same policy covers a server restart underneath it.
+Restart=on-failure
+RestartSec=2s
+
+# The plugin clones the repo and manages worktrees — needs a writable cache dir.
+# CacheDirectory creates /var/cache/omni-git (0700, owned by the service user).
+# git wants a writable HOME; point it at the cache dir.
+CacheDirectory=omni-git
+CacheDirectoryMode=0700
+WorkingDirectory=/var/cache/omni-git
+Environment=HOME=/var/cache/omni-git
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/omni
+# Writable so plugins-page saves persist (no secrets in git config — SSH key is a file).
+ReadWritePaths=/etc/omni/git-plugin.ini
+ReadWritePaths=/var/cache/omni-git
+
+# Static unit: started by omni-provision.service when the plugins roster enables
+# it, never enabled directly (so it cannot auto-start ahead of the provisioner).

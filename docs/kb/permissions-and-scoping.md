@@ -1,0 +1,530 @@
+# Permissions & scoping
+
+This is the security-critical page. omni's access control is **default-deny**:
+nothing is permitted until a rule, a membership, or a grant says so, and an
+unauthenticated request sees nothing. There are three layers, enforced at
+different points in the request:
+
+1. **The permission engine** — RBAC + ABAC: may this user perform this *action*
+   on this *resource type* at all? A coarse table-level gate.
+2. **`@scoped` enforcement** — multi-tenant row isolation: of the rows in a table,
+   which belong to the caller's groups?
+3. **FileAcls** — file- and folder-level grants for the storage subsystem.
+
+All three are wired through the engine's [hooks](hooks-and-lifecycle.md), so
+there is no resolver path that forgets to check.
+
+> This page supersedes the older `docs/permission-model.md`.
+
+## Where each layer is enforced
+
+| Layer | Phase(s) | What it checks |
+|---|---|---|
+| Permission engine | `before_*` on **every** table (wildcard) | `(user, action, resource type)` against role rules |
+| `@scoped` | `before_list`, `after_read`, `before_create`, `before_update`, `before_delete` | row `group_id` ∈ caller's **Visible** set (Direct memberships expanded to their subtrees) |
+| FileAcls | resolver-level (`effectivePermission` query) | principal-matched grant level on a file/folder |
+
+The permission hook is registered on the wildcard table `"*"`, so it dispatches
+**before** the table-specific scoping hooks within a phase (see
+[Hooks & lifecycle](hooks-and-lifecycle.md) for the ordering rule). The mapping
+from engine phase to permission action: list/read → `read`, create/update →
+`write`, delete → `delete`, subscribe → `subscribe`.
+
+---
+
+## The permission engine (RBAC + ABAC)
+
+The model is **RBAC** — roles defined within a hierarchy of groups — with an
+**ABAC** layer of per-rule conditions. The DSL defines the *structure*; the
+**database defines the policy** — which roles exist, what they grant, and under
+what conditions are rows an admin changes at runtime, with no redeploy. The
+engine (`internal/permissions/`) is hand-written, not generated: there is exactly
+one implementation, it is security-critical, and the DSL cannot usefully describe
+it.
+
+### The data model
+
+Five tables carry the policy. They are ordinary DSL tables — the generator treats
+them no differently — but the engine and the bootstrap assume this shape.
+
+| Table | Holds |
+|---|---|
+| `Users` | accounts (humans and plugins); `permission_version` for cache invalidation |
+| `Groups` | the org hierarchy, stored as a Postgres `ltree` `path` |
+| `GroupRoles` | a named role *defined within a group* (e.g. "admin" of group X) |
+| `RolePermissions` | one rule: `resource`, `action`, `effect`, optional `conditions` |
+| `Memberships` | a user holds a group-role in a group (user × group × group-role); `origin` says who granted it |
+
+Groups nest arbitrarily. `ltree` makes "is X an ancestor of Y" a single indexed
+operator (`@>`), so a role granted on a parent group can apply to every
+descendant.
+
+`Memberships.origin` is null when a person granted it (UI, AccessRequest,
+CLI) and `connection:<name>` when that connection's SCIM sync manages it.
+The rule a sync lives by: it removes only what it created. A sweep
+deletes managed rows no mapping implies anymore and never touches a row
+with a null origin or another connection's origin (see
+[Auth & identity](auth-and-identity.md) "Provisioning (SCIM push)").
+
+### Resources and actions
+
+A **resource** is a lower-cased table name (`invoices`, `users`, …) — for
+handler invocation, `handler:<name>` (the lower-cased handler name) — or one
+of two pseudo-resources, which are not tables and are only ever asked about
+with `write` at a group's path: `schema`, for schema-fragment writes (see
+[Schema management](schema-management.md#group-fragments): a role granted
+`write` on `schema` in a group may alter that group's fragment and every
+descendant's), and `sharedfilters`, for curating shared saved tree filters
+(a role granted `write` on `sharedfilters` in a group may change, unshare or
+hand on the filters shared with that group and every descendant; see
+[Saved tree filters](#saved-tree-filters)). An **action** is `read`, `write`, `delete`, `subscribe`,
+`invoke`, `transition`, `assign`, or `change_owner`. A rule reads as
+"*effect* the *action* on *resource*, when *conditions* hold."
+
+The operation a request performs maps to one of those actions:
+
+| Operation | Action |
+|---|---|
+| list query, single-row read, FK/relation read | `read` |
+| `createX` (and its bulk form) | `write` |
+| `updateX` (and its bulk form) | `write` plus whichever ticket actions its changed columns require (see below); non-ticket tables just `write` |
+| `deleteX` | `delete` |
+| subscription | `subscribe` |
+| `POST /plugin/<handler>` (by any caller) | `invoke` on `handler:<name>` |
+| `publish` on a `granted` or `scoped` channel | `write` on `channel:<declared name>` |
+| `events(types: [<channel>])` on a `granted` or `scoped` channel | `subscribe` on `channel:<declared name>` |
+| ticket state change (`state_id`) | `transition` on the ticket's resource |
+| ticket reassignment (`assignee_id`) | `assign` on the ticket's resource |
+| ticket owner change (`owner_user_id`) | `change_owner` on the ticket's resource |
+
+A channel is declared by a `channel` block in the schema; its declared name —
+pattern included, so `channel:chat.*` covers every room — is the resource. An
+`open` channel skips the engine (any authenticated caller), and an undeclared
+channel is refused outright. See
+[Subscriptions & events](subscriptions-and-events.md#ephemeral-pubsub-publish-without-a-row).
+
+Create and update are **not** distinguished — except on tickets, where an
+update additionally requires the baked-in ticket actions for the anchor
+columns it actually changes. Only `delete`, `subscribe`, `invoke`, and the
+three ticket actions get their own actions. A plugin holds a
+role like anyone else: at registration the server ensures a `plugin:<name>`
+role in the root group and binds the plugin's `Users` row to it, so the
+plugin authorizes through the engine — reads, writes, subscriptions, and
+handler invocations alike. There is no per-user grant and no plugin bypass.
+
+### Ticket actions
+
+Three permission actions are baked into the ticket primitive for every
+kind, typed and templated alike: `transition` (changing `state_id`),
+`assign` (changing `assignee_id`), and `change_owner` (changing
+`owner_user_id`). They authorize on the same resource a write of that
+ticket uses — the kind's lower-cased name (`transition bugs`,
+`assign tasks`) — so a role can move tickets without editing them, or
+edit them without moving them. On an update the engine checks which
+anchor columns the patch actually changes (a value equal to the stored
+value is not a change): each of the three columns changed requires its
+action, any other column changed requires `write`, and a patch changing
+only `state_id` needs `transition` and not `write`. Creates stay
+`write` only. A denial is audited like every other denial; a denied
+state move also lands in `TicketLog` with status `denied`.
+
+`transition` is **necessary and no longer sufficient**. It is the coarse
+gate and is checked first; after it the server applies the workflow's move
+rules — same workflow, an edge exists, the edge's `roles` admit the caller,
+its guard passes, no trap state — which narrow `transition` and never grant
+it. A named entry in an edge's `roles` is held with the same reach as a
+permission grant: a membership in the ticket's group, an ancestor of it, or
+the root `system` group. See [Tickets](tickets.md#transitions) and
+[Mutations](mutations.md#moving-a-ticket).
+
+Existing installs were grandfathered once, at the upgrade that introduced
+the actions: the first boot copied every `write` rule on a ticket
+resource (the anchor `tickets` and every ticket kind in the merged
+schema, plugin-fragment kinds included) into `transition`, `assign` and
+`change_owner` rules for the same role, resource, effect and conditions,
+so no state move stopped. The copy runs only while no rule anywhere holds
+a ticket action, so later boots never re-widen a role an admin narrowed
+(`grandfatherTicketActions`, `cmd/omni/ticketactions.go`). From then on
+the actions arrive with the vocabulary: bootstrap seeds `system_admin`
+with them on core ticket kinds, and approving a plugin's schema fragment
+grants the three on each `ticket` block it declares to `plugin:<name>`
+and to `system_admin`, alongside the four table actions (a group
+fragment's apply does the same for the applying role). Revocation of a
+dropped kind removes them with the table actions.
+
+### Resolution
+
+For a request `(user, resource, action)` the engine
+(`internal/permissions/engine.go`):
+
+1. **Checks its cache**, keyed by `(user, permission_version, resource, action,
+   target path)`. The path is part of the key because the resolver filters by it.
+   Each `Users` row carries a `permission_version` integer; bumping it on any
+   membership or role change invalidates that user's cache entries naturally. The
+   *rule set* is cached; the *decision* is recomputed every call, because it can
+   depend on the resource instance.
+2. **On a miss, runs the resolver** — the ltree-walking query that joins
+   `Memberships → GroupRoles → RolePermissions`, keeps every membership whose
+   group is an ancestor of (or equal to) the target group, and returns each rule's
+   `effect`, `conditions`, and `depth` (ltree level). An empty target path means
+   the resource is unscoped: the hierarchy filter is skipped and all of the user's
+   rules contribute.
+
+   **A grant always reaches the subtree.** Granted on a group, a role's rules
+   apply to that group and every descendant; there is no per-role opt-out. To
+   hold power at a parent without reaching its children, define the role on a
+   sibling group or on each child instead. (An `inheritable` flag on
+   `GroupRoles` once existed; it was never enforced and was removed.)
+3. **Applies precedence — deny wins.** Any applicable `deny` (unconditional, or
+   conditional with its condition satisfied) denies outright. Otherwise an
+   applicable `allow` allows. Rules are evaluated deepest-group-first for
+   deterministic, depth-sensitive ordering, but depth never overrides a deny.
+4. **Evaluates conditions (ABAC)** for any conditional rule, against the request's
+   resource instance — same deny-wins precedence. A conditional rule with **no
+   resource instance** supplied simply does not apply.
+5. **Defaults to deny** when nothing matched.
+
+The engine's two invariants: *Authorize is default-deny — true only when an
+applicable allow is found and no applicable deny is*; and *an explicit deny always
+outranks an allow, regardless of group depth or rule order.*
+
+### ABAC conditions
+
+A `RolePermissions.conditions` value is a JSON boolean tree of comparisons
+(`internal/permissions/abac.go`):
+
+```json
+{
+  "operator": "and",
+  "rules": [
+    {"attribute": "resource.amount", "op": "lte", "value": 50000},
+    {"attribute": "resource.owner_id", "op": "eq", "value": "{{user.id}}"}
+  ]
+}
+```
+
+- **Combinators:** `operator` is `and` or `or`.
+- **Operators:** `eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `between`, `in`, `nin`.
+- **Attribute namespaces:** `user.*`, `resource.*`, `env.*`.
+- **Placeholders:** a `"{{user.id}}"` / `"{{resource.X}}"` value resolves against
+  the same attributes at evaluation time.
+- **Missing attributes are false, never errors:** a condition on `resource.x`
+  simply does not hold when `x` is absent.
+
+### No bypass: operators are checked like everyone
+
+There is no master key. An operator is a person who holds `system_admin`
+in the root `system` group, checked by this same engine — workflow edges,
+group scoping, and personal tables all apply to an operator like anyone
+else (see [Auth & identity](auth-and-identity.md)).
+
+### The bootstrap
+
+A fresh database has no policy, so nothing is permitted. The binary self-bootstraps
+on every boot (`generated/bootstrap`, idempotent), seeding:
+
+- a root **`system`** group (its `ltree` path is `system`);
+- a **`system_admin`** role in that group;
+- the `system_admin` role granted an `allow` rule for `read`, `write`, `delete`,
+  and `subscribe` on every policy/core table, plus `write` on the
+  `sharedfilters` pseudo-resource (a curator of every group's shared saved
+  tree filters).
+
+> **Verify before relying on this:** the seeded resource list in
+> `generated/bootstrap/bootstrap.go` is a fixed slice
+> (`apikeys, attachments, grouproles, groups, memberships, persons,
+> rolepermissions, signuprules, users`) — it does **not** cover every table in an
+> arbitrary schema, and the current bootstrap does **not** create a default admin
+> *user* or membership (the older permission-model doc claimed it did). A real
+> deployment grants a human the `system_admin` role via a membership out of band
+> (e.g. the `apikey` / `signup-rule` CLI paths or direct seeding).
+
+### Group-anchored writes
+
+Reads and subscribes authorize with an **empty target path**, so a grant held in
+any group reaches them; row-level isolation for reads comes from the `@scoped`
+layer below. Writes to the tables that decide identity and authority are anchored
+instead (`writeScope` in `cmd/omni/writescope.go`, installed as the engine's
+`WriteScope`):
+
+- **Memberships, GroupRoles, SignupRules** anchor at the row's group, and
+  **RolePermissions** at its role's group. Moving a row needs a grant covering
+  both its old and its new group. A NULL group (a global signup rule) or an
+  unplaced group anchors at the root.
+- **AccessRequests** anchor at the row's group like Memberships: the anchor's
+  `group_id` routes the request, so a Sales admin sees Sales requests and a
+  root admin sees the plugin requests filed in `system`.
+- **Groups** anchor at the group itself and, when a write sets a path, at the new
+  parent. A new top-level tree is a root decision.
+- **Users, ApiKeys, OAuthIdentities, Plans, Plugins, AuditEvents** have no group of
+  their own and need a grant in the **root** group: writing any of them is enough
+  to take over an account.
+
+A grant reaches a target when it is held in that group or an ancestor, or in the
+root `system` group, which reaches every tree. A role named `system_admin` exists
+only in the root group: creating, renaming, or moving one elsewhere is refused, and
+the operator gate (`hasSystemAdmin`) requires that role in the root group. The
+`template` and `origin` columns on `GroupRoles` are server-written only — the
+module-enable sync stamps the first, approvals stamp the second, and a client
+write that sets either is refused.
+
+### Role templates, enable-for-group, and access requests
+
+Roles stay the only grant unit: users request **roles**, never permissions.
+A plugin that ships tenant-facing pages declares its tenant roles once, as
+`roles.txt` beside `permissions.txt` (see [Plugins](plugins.md)), and each
+tenant instantiates them by enabling the module for its group
+(`POST /plugins/enable {"id", "group_id"}`, gated by the ordinary write
+scope above). Re-enabling syncs to the current template without touching
+memberships.
+
+After signup, access changes through **AccessRequests** tickets
+(`requested → approved | denied`, converged by the server). Approval is the
+transition, and it carries the admin's chosen payload. Only a signed-in person
+decides one (`POST /accessrequests/approve|deny`): a plugin key, a service
+account, the operator token and a delegated token are all refused, so no
+plugin can approve a request (its own included) and every decision names the
+person who made it. The refusal is itself a `denied` trail row.
+
+- `membership` — a role request becomes one `Memberships` row. The only
+  mode valid for a role request.
+- `extend_role` — a grants request folds into an existing role in that
+  group; the missing `RolePermissions` rows are added. The result reports
+  how many members the role has ("adds write on invoices to Editor, held
+  by 12 users"), and the ticket's approval comment records it.
+- `new_role` — a grants request answered with an **exception**: a
+  `GroupRoles` row named `request:<ticket short id>` with `origin` = the
+  ticket, the rules, and one membership. Exceptions are visible by
+  `origin IS NOT NULL` for later folding. A plugin request (always a
+  grants request on `plugin:<name>`) approves only as `extend_role` onto
+  that role.
+
+Denied writes nothing. Every approval and denial lands in the audit trail,
+and every grant change bumps the principal's `permission_version`. A
+request for a role that carries `deny` rules gets a warning comment on
+the ticket naming them, so the approval screen says what else an approval
+changes.
+
+The grouping rule: **a subgroup is for rows with a different owner; a role
+is for the same rows with different access.** Reaching for a subgroup when
+the rows have the same owner splits visibility for no isolation gain —
+define a role in the group instead.
+
+### Record mode
+
+A server config key `plugin_permissions = enforce | record` in the ini
+(default `enforce`) switches plugin-denial handling. Under `record`, a plugin
+denial is logged and audited as `permission.observed` — naming the plugin, the
+resource, and the action — and the request proceeds. This exists for the mci
+checker's dynamic pass and for migrating a deployment; it is never the default.
+
+---
+
+## `@scoped` default-deny scoping
+
+A table marked `@scoped` is closed by default. A nested inverse list is
+scoped as the child table's own list: it returns only the children the
+caller may list directly. The same holds for `@personal` tables.
+`RegisterScopedHooks`
+(`internal/engine/scoped_hooks.go`) installs enforcement on every `@scoped` table,
+driven by a `GroupResolver` that returns the caller's `GroupSet` — the **Direct**
+memberships plus the **Visible** set (Direct expanded downward to the whole
+subtree beneath each, deduplicated; an unauthenticated caller gets empty
+sets, and a plugin caller gets every group in both). A membership in a group
+reaches every child group beneath it; exact membership is never required.
+
+`GroupSet` also carries **Ancestors**: every group strictly above each Direct
+group, deduplicated (every group for a plugin caller, empty
+for an unauthenticated one). `groupResolver` fills all three from one query.
+`Ancestors` is used only where something offered at a group reaches the
+groups beneath it — a [saved tree filter](#saved-tree-filters) shared at
+`acme` reaches a member of `acme.sales` — and **`@scoped` enforcement never
+reads it**: a membership still sees neither its parent's nor its sibling's
+rows. The five `@scoped` enforcement points:
+
+- **`before_list`** — injects the caller's **Visible** set as
+  `ListOptions.GroupScope`, restricting the SQL to rows whose `group_id` is in
+  the set. **No membership ⇒ no rows.** A `nil` scope means "unscoped"; an empty
+  (non-nil) scope means "no access" — the two are distinct.
+- **`after_read`** — drops any row whose `group_id` is outside the caller's
+  **Visible** set. This is what gates **single-row paths** (get-by-id, FK joins)
+  that never went through the list SQL filter. It also fires on each list row,
+  where it is a redundant no-op (the list SQL already filtered).
+- **`before_create`** — rejects an inbound `group_id` outside the caller's
+  **Visible** set. If **no** `group_id` is supplied and the caller holds
+  **exactly one Direct** membership, that group is auto-filled (keyed on Direct,
+  not Visible, so a parent-group admin stays a single-group caller); a
+  multi-group caller must specify, and a no-group caller is blocked. The
+  create input keeps `group_id` optional so a create that omits it reaches
+  this fill instead of failing GraphQL validation.
+- **`before_update`** — if the update carries a `group_id`, rejects one outside the
+  caller's **Visible** set (this guards row *moves*). An update that doesn't touch
+  `group_id` passes here; the subsequent `after_read` gates visibility, keeping
+  the path single-pass.
+- **`before_delete`** — intentionally a no-op at this seam: resolving row existence
+  here would leak whether a row outside the caller's groups exists. A row the
+  caller can't see is indistinguishable from one that doesn't exist.
+
+Parent and link-endpoint readability: creating or moving a ticket under a parent
+requires the caller can read the parent; both ends of a `TicketLinks` row must be
+readable by the caller. Failures report "not found" so existence does not leak
+across groups. Parent visibility on create and reparent is checked only for `@scoped` hierarchies; a hierarchy table without a `group_id` column has no membership to check.
+
+### The two gates read the tree in opposite directions
+
+Gate 1 (permission grants) walks **up**; gate 2 (row visibility) expands **down**.
+Both agree that every grant reaches the whole subtree beneath its group:
+
+```
+                    system
+                   /      \
+                acme      globex
+               /    \
+        acme.sales  acme.support
+
+gate 1 (grants walk UP to the anchor):
+  write anchored at acme.sales ──needs──▶ grant in acme.sales OR acme OR system
+                                            (mg.path @> target)
+
+gate 2 (visibility expands DOWN from the membership):
+  membership in acme ──sees──▶ acme, acme.sales, acme.support
+                                never globex, never system itself
+```
+
+So a role granted on `acme` authorizes a write anchored at `acme.sales`, and the
+same membership makes `acme.sales` rows visible — no placeholder membership in
+every subgroup needed. A membership in a leaf (`acme.sales` alone) sees neither
+its parent nor its siblings. The tenant boundary is untouched: expansion is
+downward only, and `system.globex` is never a descendant of `system.acme`.
+
+> A subtle but load-bearing detail: a row's `group_id` comes back from pgx as a
+> `[16]byte`, not a string, so the comparison normalizes it to a canonical UUID
+> string (`groupIDString`). Get this wrong and every scoped read silently rejects.
+
+Scoping is **inert unless wired**: without a `GroupResolver` passed to
+`engine.New` (`Config.Groups`), `@scoped` tables behave like unscoped ones at the
+engine boundary — `group_id` is never auto-filled and reads aren't isolated. The
+binary always wires one (`groupResolver` in `cmd/omni/main.go`).
+
+---
+
+## `Personal` tables
+
+A table marked `@personal(recipient_id)` is closed by recipient. Every row
+belongs to one user, and the server — never a page filter — enforces it.
+`RegisterPersonalHooks` (`internal/engine/personal_hooks.go`) installs
+enforcement on every `@personal` table, driven by `auth.UserFromContext`.
+A plugin caller is unrestricted (the same bypass the
+scoped hooks use for the all-groups case). The enforcement points:
+
+- **`before_list`** — injects the caller's id as
+  `ListOptions.OwnerScope{Column, UserID}`, restricting the SQL and the
+  stub to rows whose column equals the caller. **No user ⇒ no rows** (an
+  empty result, like an empty group set), never an error that leaks the
+  table's existence. A `nil` scope means "unscoped"; a non-nil scope with
+  an empty `UserID` means "no access".
+- **`after_read`** — drops any row whose column is not the caller's id, as
+  if absent. This gates single-row paths (get-by-id, FK joins) that never
+  went through the list SQL filter.
+- **`before_create`** — a human caller's row gets the column set to the
+  caller's id; a supplied different value is rejected. `scope` is forced
+  to `'user'` for a human caller when the table carries a `scope` column.
+- **`before_update` / `before_delete`** — the column is immutable, and the
+  row must be the caller's (the engine's read-before-write path plus
+  `after_read` already refuse another user's row; the explicit check stops
+  a direct storage path from bypassing it).
+
+Subscriptions obey the same boundary: an event for a `@personal` table is
+delivered only when the event's row carries the subscriber's id in the
+column; when the event carries no row, the resolver reads the row by id
+with the subscriber's context and drops the event when that read returns
+nothing. A human caller can never list, read, update or delete another
+user's row, and never receives another user's row on events. See
+[Notifications](notifications.md) for the table that uses this.
+
+---
+
+## `TicketComments` audience filter
+
+On top of `@scoped`, ticket comments carry a second row filter: the audience.
+`RegisterCommentVisibility` (`internal/engine/comment_visibility.go`) applies
+it to every read path the way `@personal` does. A `group`-audience comment is
+visible only to a caller whose resolved groups contain `audience_group_id` —
+that is, a `Memberships` row in that group or in any ancestor of it, since a
+membership reaches the whole subtree — and always to its own author. An
+`external` comment is visible to anyone who can read the ticket. A plugin
+caller is unrestricted.
+
+- **`before_list`** — ANDs `audience = 'external' OR audience_group_id IN
+  (visible groups) OR author_id = caller` onto the query (lists, aggregates,
+  grouped counts).
+- **`after_read`** — drops a hidden row as if absent: by-id reads, relation
+  traversal (`parent`, an attachment's `comment`, a mention's `comment`) and
+  prefetch. A sibling-group member sees neither the row nor its id.
+- **Subscriptions** — the event gate re-reads the comment with the subscriber's
+  context and drops the event when the row is hidden from them.
+
+A group comment with no `audience_group_id` is visible only to its author, so
+the boot backfill (see [Tickets](tickets.md#comments)) stamps legacy rows.
+
+---
+
+## Saved tree filters
+
+`SavedTreeFilters` is not `@scoped`: a filter is private to its author
+(`shared_group_id` null) or shared with a group. `RegisterSavedFilterHooks`
+(`internal/engine/saved_filters.go`) applies the row rule on every read path
+the way the comment audience filter does — `before_list` ANDs
+`owner_user_id = caller OR shared_group_id IN (Visible ∪ Ancestors)` onto the
+query, `after_read` drops a hidden row as `savedtreefilters: not found`, and
+the subscription gate delivers an event to whoever may see the row before
+or after the change. So a
+shared filter reaches members of its group, of every group beneath it and of
+every group above it (the direction grants travel, not the direction `@scoped`
+rows are visible). No identity sees nothing; a plugin caller is
+unrestricted.
+
+Writes sit on top of the table gate: a private filter is changed only by its
+author; a shared one by its author or a **curator** of its group — a caller
+the engine allows `write` on `sharedfilters` at that group's path. A curator
+who is not the author may only unshare. Each person's default filter is a
+`@personal` pointer (`SavedTreeFilterDefaults`). See
+[Saved tree filters](saved-tree-filters.md) for the whole rule set, the
+curator grant and the grants an ordinary role needs.
+
+---
+
+## FileAcls — file & folder grants
+
+The storage subsystem layers a second grant model on top of `@scoped` (the `Files`
+table is itself `@scoped` by group). A **`FileAcls`** row grants a **principal** a
+**level** on a specific file or on a folder (and, transitively, its whole subtree):
+
+- **principal:** `user:<uuid>` | `group:<uuid>` | `*` (everyone)
+- **level:** `manager` | `edit` | `comment` | `view`
+- **target:** either a `file_id` (file-level grant) or a `folder_id`
+  (folder-level grant, applying to that folder and **all descendant folders** via
+  `ltree`).
+
+The caller's **effective level** on a file is computed by the
+`effectivePermission` GraphQL query (`cmd/omni/main.go`): it takes the **maximum**
+across all matching ACL rows — direct file grants plus grants on any ancestor
+folder — where the principal matches the caller directly (`user:<me>`), via the
+wildcard (`*`), or via any of the caller's group memberships (`group:<g>`). The
+file's **owner** (`Files.owner_user_id`) sits implicitly **above `manager`**. The
+query returns one of `owner` | `manager` | `edit` | `comment` | `view` | `none`.
+
+> Be precise about what this is: `effectivePermission` is a **resolver that
+> reports** the caller's level, intended to drive client UI (what controls to
+> show). The row-visibility guarantee for `Files` is still carried by the
+> `@scoped` hook layer described above; FileAcls expresses finer
+> manager/edit/comment/view intent on top of that group scope.
+
+## See also
+
+- [Hooks & lifecycle](hooks-and-lifecycle.md) — the phases and ordering these
+  checks run in.
+- [Auth & identity](auth-and-identity.md) — how the caller's identity and groups
+  are established.
+- [Philosophy](philosophy.md) — *default-deny and multi-tenant by design*.
+</content>

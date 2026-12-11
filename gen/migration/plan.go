@@ -1,0 +1,192 @@
+package migration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"example.com/omni/gen/ir"
+	"github.com/jackc/pgx/v5"
+)
+
+// PlanOptions controls Plan and Migrate behaviour.
+type PlanOptions struct {
+	// AllowDestructive lets ops with Op.Destructive() == true into
+	// the returned plan. Default false — Plan returns a
+	// DestructiveError on the first destructive op, leaving the
+	// caller to opt in explicitly via cmd-line flag or config.
+	//
+	// Destructive ops include: DropTable, DropColumn,
+	// AlterColumnType, AlterColumnNullable (when adding NOT NULL),
+	// DropIndex, DropForeignKey, DropCheck, DropPrimaryKey, plus
+	// AddColumn that produces a NOT NULL column without a default.
+	AllowDestructive bool
+}
+
+// DestructiveError is returned by Plan when the diff contains an op
+// classified as destructive and AllowDestructive is false. The error
+// carries the first offending op so callers can render a useful
+// message ("refusing to drop column X").
+type DestructiveError struct {
+	Op Op
+	// All carries every destructive op the plan would have emitted,
+	// in order. Useful for dry-run output ("here's what would happen
+	// if you passed --allow-destructive").
+	All []Op
+}
+
+func (e *DestructiveError) Error() string {
+	return fmt.Sprintf(
+		"refusing destructive op: %s (re-run with --allow-destructive to permit; %d destructive op(s) total)",
+		e.Op.Description(), len(e.All),
+	)
+}
+
+// IsDestructiveError reports whether err is (or wraps) a
+// DestructiveError.
+func IsDestructiveError(err error) bool {
+	var de *DestructiveError
+	return errors.As(err, &de)
+}
+
+// rowCounter is the read-only slice of a connection that
+// filterSettledRenames uses: one SELECT count(*) per standing rename,
+// in DSL order. The counts observe the live schema on the same conn
+// (or tx) Plan already holds — before the plan's DDL runs — so a count
+// never sees a table the plan is about to create or alter.
+type rowCounter interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// countRenameRows runs rr.CountSQL() and reports the live row count
+// together with whether the count succeeded. Any error keeps the
+// rename uncounted — (0, false) — and never fails the plan: counting
+// is a display concern, not a correctness one, and a broken count
+// query must degrade to "rename shown without a row suffix", not to a
+// refused migration.
+func countRenameRows(ctx context.Context, conn rowCounter, rr RenameRows) (int64, bool) {
+	var n int64
+	if err := conn.QueryRow(ctx, rr.CountSQL()).Scan(&n); err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// feedsPrior reports whether prior's SET lands exactly where next's
+// WHERE looks: same table, and every assignment in next.Match has the
+// same column with the same value in prior.Set, with at least one such
+// match assignment. When true, a rename that executes prior first feeds
+// rows into next's WHERE clause — so next's live count can read zero
+// even though the chain would converge rows if the plan ran.
+func feedsPrior(prior, next RenameRows) bool {
+	if prior.Table != next.Table {
+		return false
+	}
+	fed := false
+	for _, m := range next.Match {
+		found := false
+		for _, s := range prior.Set {
+			if s.Column == m.Column && s.Value == m.Value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+		fed = true
+	}
+	return fed
+}
+
+// filterSettledRenames drops standing renames that would change zero
+// rows, in DSL order, forwarding in-order: a rename's effective count
+// is its live count plus the maximum Rows over earlier *kept* counted
+// renames that feed it (zero when none feeds). Maximum, not sum — a
+// row matching two feeders' set clauses once is one row, and each
+// rename's Rows is already its own live count.
+//
+// Invariants:
+//   - Read-only: the only conn call is CountSQL (a SELECT); the live
+//     schema is observed on the same conn Plan uses, before its DDL
+//     runs.
+//   - Never fail: a count query error leaves the rename uncounted
+//     (Counted stays false, no row suffix) and the plan goes on; when
+//     in doubt the step is shown.
+//   - Never hide uncounted: an uncounted rename is always kept, even
+//     when a counted prior feeds it — a missing count is not evidence
+//     the rows converged.
+//   - Chained renames survive: an `a to b` then `b to c` pair never
+//     loses the second rename when its live count is zero, because the
+//     first rename feeds it and its counted Rows carry forward.
+//   - Non-standing ops pass through untouched; only RenameRows with
+//     Standing() true are candidates.
+func filterSettledRenames(ctx context.Context, conn rowCounter, ops []Op) []Op {
+	kept := make([]Op, 0, len(ops))
+	var countedRenames []RenameRows
+	for _, op := range ops {
+		rr, ok := op.(RenameRows)
+		if !ok || !rr.Standing() {
+			kept = append(kept, op)
+			continue
+		}
+		live, counted := countRenameRows(ctx, conn, rr)
+		var effective int64 = live
+		for _, prior := range countedRenames {
+			if feedsPrior(prior, rr) && prior.Rows > effective {
+				effective = prior.Rows
+			}
+		}
+		if counted && effective == 0 {
+			// Settled: the owner reads no zero-row step.
+			continue
+		}
+		if counted {
+			rr.Rows = effective
+			rr.Counted = true
+		}
+		kept = append(kept, rr)
+		if counted {
+			countedRenames = append(countedRenames, rr)
+		}
+	}
+	return kept
+}
+
+// Plan builds the ordered ops needed to bring conn's current schema
+// in line with `schema`. It does NOT execute them — Apply does that.
+// Plan is safe to run as a dry-run preview.
+//
+// Column renames from the schema's `rename` blocks run first as a
+// pre-pass (ColumnRenameOps rewrites the introspected shape so Diff
+// sees no drop/add); DDL comes from Diff (drops → alters → creates,
+// per its ordering); row renames from the same blocks append after
+// all DDL in DSL declaration order, so widened constraints accept
+// the new values in the same transaction (see renames.go).
+//
+// When AllowDestructive is false, Plan inspects the ops for any
+// Op.Destructive() == true and returns DestructiveError carrying
+// the first one (and all of them in DestructiveError.All).
+func Plan(ctx context.Context, conn PGConn, schema ir.Schema, opts PlanOptions) ([]Op, error) {
+	current, err := Introspect(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("introspect: %w", err)
+	}
+	columnOps, rewritten := ColumnRenameOps(schema, current)
+	desired := BuildDesired(schema)
+	ops := append(columnOps, Diff(desired, rewritten)...)
+	ops = append(ops, RenameOps(schema)...)
+	ops = filterSettledRenames(ctx, conn, ops)
+	if !opts.AllowDestructive {
+		var destructive []Op
+		for _, op := range ops {
+			if op.Destructive() {
+				destructive = append(destructive, op)
+			}
+		}
+		if len(destructive) > 0 {
+			return ops, &DestructiveError{Op: destructive[0], All: destructive}
+		}
+	}
+	return ops, nil
+}

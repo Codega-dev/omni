@@ -1,0 +1,87 @@
+[Unit]
+Description=Omni semantic search plugin
+Documentation=https://github.com/techcyte/garnish
+After=network-online.target omni.service
+Wants=network-online.target
+# No start limit: systemd's default start limit (five starts in ten seconds)
+# would strand this plugin across a slow server restart, so restarts stay
+# unbounded here.
+StartLimitIntervalSec=0
+# The SDK reconnects on its own when omni restarts and bootstrap retries
+# transient refusals, so Restart= covers crashes only; the hard dependency
+# is on network reachability, not on omni being up first.
+
+[Service]
+Type=simple
+User=omni-search
+Group=omni-search
+
+# --- resource budget (4 GB appliance) ---
+# The heavy one: it loads a 215 MB ONNX model on first embed. Vectors live in
+# Postgres (pgvector), not in this process, so the corpus size does not
+# grow its footprint. Measured (before the vectors moved to Postgres) on a
+# 28k-chunk corpus:
+#
+#   156 MB   idle, model not yet loaded (nothing has needed an embedding)
+#   425 MB   idle, model loaded
+#   +6 MB    across twelve back-to-back queries — a query burst does not
+#            accumulate, because ONNX Runtime returns its scratch per call
+#   ~1.3 GB  peak during a full re-index of every source
+#
+# MemoryHigh sits just above that re-index peak: a normal sweep never
+# throttles, and a runaway meets back-pressure well before MemoryMax. If a
+# sweep on a much larger corpus does throttle, raise this and the slice
+# together — the slice is the real ceiling.
+Slice=omni.slice
+MemoryAccounting=yes
+MemoryHigh=1400M
+MemoryMax=1792M
+
+Environment=LD_LIBRARY_PATH=/usr/lib/omni-search
+
+# ONNX Runtime's own allocator is disabled in the embedder (see
+# internal/embed/onnx_cgo.go), which hands its scratch back to glibc — and
+# glibc parks freed blocks in per-thread arenas rather than returning them.
+# Measured on the embed loop, capping the arena count held steady RSS to
+# ~460 MB instead of ~780 MB. Two is enough for the thread counts here.
+Environment=MALLOC_ARENA_MAX=2
+
+# Soft ceiling on the Go heap only (ONNX Runtime's memory is native and not
+# subject to it). The live plugin settles around 220 MB of Go heap, so this is
+# roughly 3x headroom: high enough never to engage in normal operation, low
+# enough to make a runaway collapse into GC pressure instead of an OOM kill.
+# Set from the measured steady state, not an estimate — a GOMEMLIMIT below what
+# the process genuinely needs trades an OOM for a GC death spiral.
+Environment=GOMEMLIMIT=768MiB
+# PGPASSWORD for the database driver (pgx reads it from the environment
+# itself) is the one carve-out; the plugin reads every other secret from
+# this file directly.
+EnvironmentFile=-/etc/omni/search-plugin.secrets
+ExecStart=/usr/bin/omni-search-plugin
+Restart=on-failure
+# Exponential-ish back-off: fast on transient errors, slow if the server is
+# legitimately down so we don't spin needlessly.
+RestartSec=5s
+
+# StateDirectory creates /var/lib/omni-search (mode 0750, owned by service user)
+# and sets $STATE_DIRECTORY. The plugin keeps no index files there any more —
+# vectors live in Postgres — so the directory is just its service home.
+StateDirectory=omni-search
+StateDirectoryMode=0750
+
+# Model files and config are read-only from the plugin's perspective.
+ReadOnlyPaths=/usr/lib/omni-search
+# Writable so plugins-page saves persist (secrets never land here — see configschema.go).
+ReadWritePaths=/etc/omni/search-plugin.ini
+
+# Standard hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+# Static unit: started by omni-provision.service when the plugins roster enables
+# it, never enabled directly (so it cannot auto-start ahead of the provisioner).

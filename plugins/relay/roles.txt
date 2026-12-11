@@ -1,0 +1,11 @@
+# Relay role templates: instantiated per group when the operator enables
+# the module for it. Users run and watch jobs; schedulers own the timers.
+
+[relay_user]
+invoke relay.jobs.enqueue
+invoke relay.jobs.cancel
+invoke relay.jobs.list
+invoke relay.schedules.list
+
+[relay_admin]
+invoke relay.*

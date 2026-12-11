@@ -1,0 +1,37 @@
+# Dev-only image for the codegen server and migrator, and for the tools
+# profile of ops/docker-compose.yml. The runtime is
+# bind-mounted in (see ops/docker-compose.yml), so this image just
+# supplies a Go toolchain and atlas. For the self-hosting / evaluation
+# stack, see ops/Dockerfile + ops/README.md: that image bakes every binary
+# and is what the compose services run. The server reads the IR at
+# startup and runs queries against it directly — no compile-time
+# codegen for user tables.
+#
+# Base: Rocky Linux 9 — a free RHEL clone, the same family the prod
+# RPM will target. Keeping dev and prod on the same distro means the
+# atlas package installed here is the same package prod will get.
+FROM rockylinux:9
+
+# Go toolchain. The Rocky 9 AppStream's `golang` is older than the
+# codegen module's go.mod requires, so install upstream Go.
+ARG GO_VERSION=1.25.10
+RUN dnf install -y --setopt=install_weak_deps=False \
+        tar gzip ca-certificates gcc git \
+ && dnf clean all \
+ && rm -rf /var/cache/dnf \
+ && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
+      | tar -C /usr/local -xz
+ENV PATH=/usr/local/go/bin:/root/go/bin:$PATH
+ENV GOPATH=/root/go
+
+# atlas: download the community-edition binary directly from Ariga's
+# release CDN. This is the same artifact their `atlasgo.sh` installer
+# fetches. In prod the RPM build pulls atlas from Ariga's official
+# RHEL repo (https://release.ariga.io/atlas/atlas.repo) — same source
+# of truth, different delivery mechanism for the dev container.
+RUN curl -fsSL https://release.ariga.io/atlas/atlas-community-linux-amd64-latest \
+      -o /usr/local/bin/atlas \
+ && chmod +x /usr/local/bin/atlas \
+ && atlas version
+
+WORKDIR /work

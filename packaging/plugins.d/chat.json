@@ -1,0 +1,5 @@
+{
+  "name": "chat",
+  "package": "omni-chat-plugin",
+  "unit": "omni-chat-plugin.service"
+}

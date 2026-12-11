@@ -1,0 +1,10 @@
+[Unit]
+Description=Omni stack (server and plugins)
+Documentation=https://github.com/techcyte/garnish/tree/main/codegen/packaging
+# Single enable point for the appliance. Enabling this target pulls in ONLY the
+# provisioner, which brings up Postgres, restore, the server, and the plugin
+# roster imperatively and in order — so nothing else auto-starts at boot.
+Wants=omni-provision.service
+
+[Install]
+WantedBy=multi-user.target

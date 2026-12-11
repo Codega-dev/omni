@@ -1,0 +1,26 @@
+[Unit]
+Description=Omni server and plugins
+Documentation=https://github.com/techcyte/garnish
+Before=slices.target
+
+# Every omni unit joins this slice, so the cap below is on the WHOLE stack, not
+# on any one service. Per-unit MemoryHigh stops a single runaway; only a shared
+# slice stops the case the per-unit limits cannot see — the server, the search
+# plugin's index sweep, git and wiki all bursting at the same moment, each
+# individually within its own budget and collectively over the machine's.
+#
+# Sized for the 4 GB appliance VM. The ~800 MB left outside the slice is not
+# slack: it is the kernel, the page cache (a search sweep walks thousands of
+# files and fills it), postgres, and sshd — which must keep answering when the
+# stack misbehaves, or the box cannot be rescued.
+#
+# MemoryHigh is the working limit and MemoryMax the backstop, deliberately in
+# that order. Above MemoryHigh the kernel throttles allocation and reclaims
+# hard, which is what pulls a burst back down; the process slows rather than
+# dies. MemoryMax only fires if reclaim cannot keep up, and then it kills
+# inside the slice instead of letting the VM's OOM killer choose a victim
+# anywhere on the box.
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=2560M
+MemoryMax=3G

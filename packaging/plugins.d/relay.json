@@ -1,0 +1,5 @@
+{
+  "name": "relay",
+  "package": "omni-relay-plugin",
+  "unit": "omni-relay-plugin.service"
+}

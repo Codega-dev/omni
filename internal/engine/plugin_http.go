@@ -1,0 +1,249 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"example.com/omni/internal/auth"
+	"example.com/omni/internal/pluginproto"
+	"example.com/omni/internal/ratelimit"
+)
+
+// PluginHTTPHandler proxies client HTTP requests to whichever plugin
+// has registered a matching handler via the PluginRouter. Mount it
+// under "/plugin/" — the URL path after the prefix becomes the
+// handler name dispatched through router.Dispatch.
+//
+// Body is opaque: the handler reads the request body verbatim and
+// forwards it as the rpc.request payload; the plugin's rpc.response
+// body becomes the response body. Content-Type is fixed to
+// application/json since the wire protocol uses JSON.
+//
+// **invariant:** every successful Dispatch returns the plugin's body
+// untouched. Error status codes map: ErrNoHandler → 503, context
+// timeout → 504, plugin rpc.error → 502, all other errors → 500.
+// **invariant:** a handler named in Timeouts waits that long; every other
+// handler waits Timeout (DispatchTimeout when unset).
+type PluginHTTPHandler struct {
+	Router *PluginRouter
+	// Prefix is the URL prefix stripped before the path becomes the
+	// handler name. Defaults to "/plugin/".
+	Prefix string
+	// Timeout caps the round-trip wait. Zero falls back to
+	// DispatchTimeout.
+	Timeout time.Duration
+	// Timeouts overrides Timeout per handler name (the path after Prefix).
+	// Long LLM-backed handlers outlive the 30s default — review.ask runs a
+	// multi-round tool loop over the row, its shots, and its contract —
+	// so they name a longer budget here instead of 504ing mid-thought.
+	// Handlers absent from the map wait Timeout.
+	Timeouts map[string]time.Duration
+	// EnrichIdentity, when set, fills the email / group_ids fields of
+	// the identity the server vouches for. It receives the base
+	// identity already populated from the authenticated session
+	// (UserID + Kind) and returns the enriched copy. cmd/server wires
+	// one that looks the values up in the DB; tests may leave it nil
+	// (the envelope then carries just UserID + Kind). An error from
+	// the resolver is non-fatal — the base identity is forwarded.
+	EnrichIdentity func(ctx context.Context, base pluginproto.Identity) (pluginproto.Identity, error)
+
+	// EnrichQuota, when set, resolves the billing quotas for the user
+	// making the request: the user's own plan quota and their billing
+	// group's plan quota (see Groups.plan_id / Users.billing_group_id).
+	// cmd/server wires one that looks up the user's plan and sums
+	// current-period usage from the DB, per axis. Tests and callers
+	// without a billing integration may leave it nil — the unlimited
+	// sentinel is forwarded for both axes in that case. Errors are
+	// non-fatal: the returned quotas (sentinels on failure) are
+	// forwarded rather than failing the call.
+	EnrichQuota func(ctx context.Context, userID string, groupIDs []string) (userQuota, groupQuota pluginproto.Quota, err error)
+
+	// ServerOnlyPrefixes names handler-name prefixes the proxy never relays:
+	// those handlers answer only the server's own dispatches (the auth
+	// plugin's "auth." resolution trusts its body, so a client must not
+	// reach it). A matching name answers 404, as if no such handler existed.
+	ServerOnlyPrefixes []string
+
+	// Authorize, when non-nil, gates handler invocation: the proxy calls it
+	// as Authorize(ctx, "invoke", "handler:<name>") before relaying, for
+	// every caller. A non-nil error answers 403 naming the handler. Nil
+	// skips the check (tests, and callers that gate elsewhere).
+	Authorize func(ctx context.Context, action, resource string) error
+
+	// Delegate, when non-nil, mints the delegated caller token a relayed
+	// request carries (RPCRequestPayload.CallerToken). Call arranges it
+	// for every authorized call whose caller is delegable, and Dispatch
+	// calls it once with the identity of the plugin it picked; an error
+	// relays the call without a token. Nil sends no token (tests, and
+	// servers without an issuer).
+	Delegate func(ctx context.Context, caller auth.User, pluginIdentity string) (string, error)
+}
+
+// delegable reports whether u may be handed to a plugin as a delegated
+// token: an identified person or service account, never a plugin.
+func delegable(u auth.User) bool {
+	return u.ID != "" && (u.Kind == "human" || u.Kind == "service")
+}
+
+// serverOnly reports whether handler falls under a ServerOnlyPrefixes entry.
+func (h *PluginHTTPHandler) serverOnly(handler string) bool {
+	for _, p := range h.ServerOnlyPrefixes {
+		if strings.HasPrefix(handler, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// NewPluginHTTPHandler wraps a router with default config.
+func NewPluginHTTPHandler(router *PluginRouter) *PluginHTTPHandler {
+	return &PluginHTTPHandler{
+		Router:  router,
+		Prefix:  "/plugin/",
+		Timeout: DispatchTimeout,
+	}
+}
+
+// identityFor builds the verified identity for r. It is derived ONLY
+// from the authenticated session attached by the auth middleware —
+// never from the request body — so a client cannot spoof who it is.
+func (h *PluginHTTPHandler) identityFor(ctx context.Context) pluginproto.Identity {
+	id := pluginproto.Identity{}
+	if u, ok := auth.UserFromContext(ctx); ok {
+		id.UserID = u.ID
+		id.Kind = u.Kind
+	}
+	if h.EnrichIdentity != nil {
+		if enriched, err := h.EnrichIdentity(ctx, id); err == nil {
+			id = enriched
+		}
+	}
+	return id
+}
+
+// timeoutFor resolves the round-trip budget for handler: its Timeouts
+// entry when named, else Timeout, else DispatchTimeout.
+func (h *PluginHTTPHandler) timeoutFor(handler string) time.Duration {
+	if h.Timeouts != nil {
+		if d, ok := h.Timeouts[handler]; ok && d > 0 {
+			return d
+		}
+	}
+	if h.Timeout > 0 {
+		return h.Timeout
+	}
+	return DispatchTimeout
+}
+
+// ErrServerOnly is Call's refusal of a handler under ServerOnlyPrefixes.
+var ErrServerOnly = errors.New("plugin: handler is server-only")
+
+// ErrNotAuthorized is Call's refusal when Authorize rejects the caller.
+var ErrNotAuthorized = errors.New("plugin: not authorized to invoke handler")
+
+// Call relays one invocation of handler with the given body: the
+// server-only refusal, Authorize, identity and quota enrichment, the
+// per-handler timeout, and Dispatch. It is the one relay the HTTP proxy
+// and the MCP endpoint share. The wait on the plugin is excluded from the
+// caller's rate-limit charge; what the plugin does on this server as the
+// caller is charged by those requests themselves.
+//
+// **invariant:** errors are typed: ErrServerOnly, ErrNotAuthorized,
+// ErrNoHandler, context.DeadlineExceeded, *PluginRPCError (tested with
+// errors.Is / errors.As); anything else is a dispatch failure.
+func (h *PluginHTTPHandler) Call(ctx context.Context, handler string, body []byte) ([]byte, error) {
+	if h.serverOnly(handler) {
+		return nil, ErrServerOnly
+	}
+	if h.Authorize != nil {
+		if err := h.Authorize(ctx, "invoke", "handler:"+strings.ToLower(handler)); err != nil {
+			return nil, ErrNotAuthorized
+		}
+	}
+	if u, ok := auth.UserFromContext(ctx); ok && h.Delegate != nil && delegable(u) {
+		mctx := ctx
+		ctx = withDelegation(ctx, func(pluginIdentity string) (string, error) {
+			return h.Delegate(mctx, u, pluginIdentity)
+		})
+	}
+	cctx, cancel := context.WithTimeout(ctx, h.timeoutFor(handler))
+	defer cancel()
+	identity := h.identityFor(ctx)
+	userQuota := pluginproto.UnlimitedQuota()
+	groupQuota := pluginproto.UnlimitedQuota()
+	if h.EnrichQuota != nil && identity.UserID != "" {
+		// Fail-open and explicit: the resolver returns the unlimited
+		// sentinel for any axis it cannot resolve, and Call forwards
+		// whatever came back even when err != nil.
+		uq, gq, _ := h.EnrichQuota(ctx, identity.UserID, identity.GroupIDs)
+		userQuota, groupQuota = uq, gq
+	}
+	start := time.Now()
+	out, err := h.Router.Dispatch(cctx, handler, identity, userQuota, groupQuota, json.RawMessage(body))
+	ratelimit.Exclude(ctx, time.Since(start))
+	return out, err
+}
+
+// Budget is the round-trip wait Call grants handler.
+func (h *PluginHTTPHandler) Budget(handler string) time.Duration { return h.timeoutFor(handler) }
+
+func (h *PluginHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.Router == nil {
+		http.Error(w, "plugin router not configured", http.StatusInternalServerError)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "use POST", http.StatusMethodNotAllowed)
+		return
+	}
+	prefix := h.Prefix
+	if prefix == "" {
+		prefix = "/plugin/"
+	}
+	handler := strings.TrimPrefix(r.URL.Path, prefix)
+	if handler == "" || strings.ContainsAny(handler, "/?") {
+		http.Error(w, "missing or malformed handler name", http.StatusBadRequest)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	result, err := h.Call(r.Context(), handler, body)
+	switch {
+	case errors.Is(err, ErrServerOnly):
+		http.NotFound(w, r)
+		return
+	case errors.Is(err, ErrNotAuthorized):
+		http.Error(w, "not authorized to invoke "+handler, http.StatusForbidden)
+		return
+	case errors.Is(err, ErrNoHandler):
+		http.Error(w, "no plugin registered for "+handler, http.StatusServiceUnavailable)
+		return
+	case errors.Is(err, context.DeadlineExceeded):
+		http.Error(w, "plugin handler timed out", http.StatusGatewayTimeout)
+		return
+	case err != nil:
+		var rpcErr *PluginRPCError
+		if errors.As(err, &rpcErr) {
+			payload, _ := json.Marshal(map[string]string{
+				"code":    rpcErr.Code,
+				"message": rpcErr.Message,
+			})
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write(payload)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(result)
+}

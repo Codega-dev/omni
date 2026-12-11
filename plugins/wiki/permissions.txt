@@ -1,0 +1,23 @@
+# Wiki plugin: renders files through the git plugin and indexes them through
+# the search plugin. It owns no omni tables; drafts live in the git backend.
+subscribe files
+subscribe channel:git.changed
+invoke handler:git.readdir
+invoke handler:git.read
+invoke handler:git.write
+invoke handler:git.remove
+invoke handler:git.worktrees.list
+invoke handler:git.worktrees.create
+invoke handler:git.worktrees.merge
+invoke handler:git.worktrees.delete
+invoke handler:git.log
+invoke handler:git.show
+invoke handler:search.repo.register
+invoke handler:search.index
+invoke handler:search.delete
+
+# missing grants added by mci perms check -fix
+read files
+read folders
+# TODO(internal/backend/git.go:277): static pass could not resolve a GraphQL document or handler — verify permissions by hand
+# TODO(server.go:732): static pass could not resolve a GraphQL document or handler — verify permissions by hand

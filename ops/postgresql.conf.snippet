@@ -1,0 +1,15 @@
+# codegen — Postgres settings for continuous WAL archiving (Phase A16).
+#
+# Append these lines to postgresql.conf, or drop this file into the
+# include directory (conf.d/). A restart is required — these are not
+# reloadable. The archive_command runs `wal-g wal-push`, so the WAL-G
+# environment (see ops/wal-g.env.example) must be present in the Postgres
+# server process's environment.
+
+wal_level = replica                          # enough WAL detail for PITR
+archive_mode = on                            # hand finished WAL segments off
+archive_command = 'wal-g wal-push %p'        # ship each segment to Backblaze B2
+archive_timeout = 60                         # seconds — forces a segment at
+                                             # least once a minute; this is the
+                                             # recovery-point-objective floor
+max_wal_senders = 3                          # base backups stream via replication

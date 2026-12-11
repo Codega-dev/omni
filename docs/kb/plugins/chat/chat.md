@@ -1,0 +1,396 @@
+# plugins / chat
+
+Part of [plugin context pages](../index.md). The chat plugin owns the
+transcript and serves the model turn: the interactive loop runs in the
+client, and this plugin is what the loop calls for a model reply.
+
+## The shape of a turn
+
+A plugin call has a 30-second budget the plugin cannot raise, so
+`chat.turn.start` returns at once with `{ message_id }` and the work
+continues in the background: the worker streams the model reply and
+fills the assistant's `ChatMessages` row **in place** — `content` and
+`thinking` rewritten at most every 300 ms, one terminal update (`done`
+with the text, tool calls, token counts and cost, or `error` with the
+message) at the end. `chat.turn.stop` cancels the worker and leaves the
+row `stopped` with the text so far.
+
+Beside the row, the worker publishes stream deltas on
+`chat.<session_id>`: one chunk envelope per throttled tick, then a
+terminal envelope with the terminal write — including on `error`, so a
+subscriber never waits on a dead turn. A stopped turn publishes no
+terminal: the stop handler marks the row `stopped` itself and the
+cancelled worker writes nothing more.
+
+The chunk envelope is `{ stream_id, seq, delta, done: false }` and the
+terminal envelope is `{ stream_id, seq, done: true }`: `stream_id` is
+the `ChatMessages` id the turn fills, `seq` numbers the turn's
+envelopes from 1, and `delta` is the text the chunk adds since the
+previous envelope. Chunks share the row rewrites' throttle (at most one
+per ~300 ms tick that advances the text), so envelopes arrive ordered
+and each `delta` applies after the one before it. Every envelope is
+addressed to the session owner (publish `recipientID`), stamped
+server-side from the ownership the handler verified.
+
+The `ChatMessages` row is the transcript truth: the channel is live
+progress, and the client refetches the row on each event — channel or
+row — reconciling any missed delta when the terminal envelope (or the
+row's terminal status) lands. Both tables are `@personal(user_id)`, so
+omni delivers the row's events to its owner only.
+
+A plugin calls omni as itself and bypasses `@personal`. Every handler
+therefore checks that the session belongs to the caller and stamps
+`user_id` itself on every row it writes.
+
+## Tables
+
+`ChatSessions`, one row per conversation: owner (`user_id`),
+display `title`, the `model` the last turn used (written with the
+resolved model id at every turn start; a failed write is logged and
+does not fail the turn), and two nullable columns a client writes on
+its own sessions: `open_scope` (filterable; where a client has the
+session open as a tab, a client-chosen key such as
+`designer:myproject`; empty or null = not open) and `tab_order`
+(sortable; position among the open tabs of `open_scope`, ascending).
+
+`ChatMessages`, the transcript in `seq` order: owning `session_id` and
+`user_id`, `role` (`system` | `user` | `assistant` | `tool`), `status`
+(`streaming` | `done` | `error` | `stopped`), `content`, `thinking`,
+`tool_calls` (a JSON array on assistant rows),
+`tool_call_id` (on tool rows), `input_tokens`, `cached_input_tokens`
+(the part of `input_tokens` the provider served from its cache),
+`output_tokens`, `cost_cents`, `error`, and five nullable columns that
+say what a turn ran on and how it ended:
+
+- `model` — the model id this assistant row's turn ran on; written
+  when the row is created.
+- `tier` — `""` for the default seat, `strong` for the strong seat;
+  written with `model`.
+- `request_id` — `->ChatTurnRequests.id`; what was sent with this turn
+  besides the transcript.
+- `finish_reason` — the provider's finish reason for a finished
+  assistant row (`stop`, `tool_calls`, `length`, ...).
+- `outcome` — `ok` | `error` | `declined`; tool rows only, how the call
+  ended. Written by the client.
+
+`ChatMessages` also has a nullable `attachments` jsonb column: user
+rows only, the files sent with the message as a JSON array of
+`{file_id, name, mime}` (`file_id` is a `Files` row). The client
+writes it; the plugin only reads it (`ListSessionMessages` decodes it,
+and null or malformed JSON reads as no attachments).
+
+`ChatTurnRequests`, written only by the plugin: owner (`user_id`),
+`digest` (SHA-256 hex over the canonical form of the columns below),
+`system_prompt` (the configured system prompt as sent; empty when none
+was sent), `turn_system` (the turn's own system text as sent; empty
+when none was sent), `tools` (the tool definitions exactly as sent to
+the provider, in the order sent), `tools_digest` (SHA-256 hex over
+`tools` alone; empty when no tools were sent), `reasoning_effort` (the
+reasoning effort sent; empty when the field was not sent), and
+timestamps. `user_id`, `digest` and `tools_digest` are filterable. A
+client is granted nothing on it.
+
+All three tables are `@personal(user_id)`.
+
+## What a turn records
+
+Every turn writes down what it ran on and what it was given, so a
+stored turn can be replayed or kept as training material later.
+Nothing here changes what the model is sent or what a client sees.
+
+- **Which model and seat.** The assistant row carries `model` and
+  `tier` from the moment it is created, so a row that later fails, is
+  stopped or is interrupted by a restart still names its model. A
+  session's own `model` only holds the last one it used.
+- **What was sent besides the transcript.** The configured system
+  prompt, the turn's own system text, the tool definitions and the
+  reasoning effort go into one `ChatTurnRequests` row, and the
+  assistant row's `request_id` points at it. The row is stored once
+  per distinct request: a turn whose request equals an earlier one of
+  the same person reuses that person's row with the same `digest`.
+  The digest is SHA-256 over the JSON object with exactly the keys
+  `system_prompt`, `turn_system`, `tools`, `reasoning_effort`, in that
+  order (`tools` being the array as sent, `[]` when none); the
+  transcript, the model id, the endpoint and the key are not part of
+  it, and the endpoint, key and user agent are never stored. There is
+  no unique constraint: two rows with one digest (two turns racing) are
+  harmless, and readers group by `digest`. `tools_digest` tells rows
+  collected under one tool list from rows collected under another. If
+  the record cannot be found or written, the plugin logs it and the
+  turn runs anyway with `request_id` empty.
+- **How the model stopped.** A finished assistant row carries the
+  provider's `finish_reason`.
+- **How a tool call ended.** A tool row's `outcome` says whether the
+  tool succeeded, failed, or the person declined the call; the client
+  writes it with the row.
+- **The transcript itself** is the session's `ChatMessages` rows in
+  `seq` order.
+
+System prompts and tool definitions are stored in rows private to the
+person, like their messages: `ChatTurnRequests` is
+`@personal(user_id)`, and the same text sent by two people is two rows.
+
+## Handlers
+
+- `chat.models {}` — `{ default, models: [{id, label}], tiers, vision, vision_tiers }`: the
+  configured default, the `CHAT_MODELS` list offered to clients,
+  `tiers`, the configured tiers other than the default — `["strong"]`
+  when the strong seat is configured, `[]` (never null) otherwise —
+  plus `vision`, the configured `CHAT_VISION_MODELS` ids (never null),
+  and `vision_tiers`, the tiers whose seat's model takes images
+  (never null).
+- `chat.turn.start { session_id, model?, tier?, system?, tools? }` —
+  refuses `NOT_ALLOWED` unless the caller is a human who owns the
+  session, `RATE_LIMITED` while either AI quota is over,
+  `TIER_UNAVAILABLE` for an unknown tier or one not configured,
+  `MODEL_NOT_OFFERED` for a model that is neither the default nor in
+  `CHAT_MODELS` or a model sent together with a tier, and `BUSY` while
+  the session already has a `streaming` row. Otherwise inserts the
+  assistant row (`streaming`, one past the highest `seq`) and returns
+  `{ message_id }` without waiting for the model.
+- `chat.turn.stop { message_id }` — checks ownership, cancels the
+  worker, leaves the row `stopped`.
+
+At startup the plugin marks every row still `streaming` as `error`
+(`interrupted by a restart`), for turns the previous process orphaned.
+
+## Seats and tiers
+
+The plugin holds two seats, each with its own endpoint, model, session
+header, API key and input, cached-input and output prices; the user
+agent, system prompt and turn timeout are shared.
+
+- The **default seat** serves every turn with no `tier`: ordinary chat,
+  a small, fast model. On a developer machine that may be a local model
+  server with an OpenAI-compatible endpoint and no key.
+- The optional **strong seat** serves `tier: "strong"`. garnish's design
+  conversations (the designer's Chat tab and the Designs page's
+  new-design chat) ask for the strong tier instead of naming a model;
+  this plugin's configuration says which endpoint and model that is, so
+  a turn with a tier sends no `model`. The seat is configured only when
+  both `CHAT_STRONG_ENDPOINT` and `CHAT_STRONG_MODEL` are set. Both
+  empty is not a fault — the deployment has no strong tier, and
+  production installs leave it so. One without the other registers the
+  plugin as needs-configuration with a message naming the missing key.
+
+One function (`resolveSeat`) decides the seat for both `chat.models` and
+`chat.turn.start`, so the tiers a client is told and the turns the
+plugin accepts cannot drift.
+
+## Images
+
+`CHAT_VISION_MODELS` is the comma-separated list of model ids that take
+images: an id may be the default seat's model, the strong seat's model
+or any offered model. `chat.models` reports it as `vision` and the
+tiers whose seat's model takes images as `vision_tiers`.
+
+A user row's `attachments` with a MIME type starting with `image/` are
+read as the caller (`plugin.AsCaller`), so a file id the person who
+sent the turn cannot read is not read for them, and sent to the model
+as OpenAI `image_url` parts (at most 8 per row). Attachments with any
+other MIME type are ignored: the client puts a text file's content in
+the message text itself. Images are sent on user messages only, never
+on assistant, tool or system messages. Every image problem becomes a
+note appended to that row's text on its own line, and the turn still
+starts:
+
+- `[image <name> not sent: model <model> does not take images]`
+- `[image <name> not sent: more than 8 images]`
+- `[image <name> could not be read]`
+
+## Cached tokens and pricing
+
+A large model is only affordable with prompt caching. The request is
+already cache-friendly — a stable session header and an append-only
+transcript — and the plugin sends no provider-specific cache markers.
+The provider reads `usage.prompt_tokens_details.cached_tokens` (the
+OpenAI shape; zero when the detail object is absent) into
+`cached_input_tokens`; `input_tokens` stays the whole prompt count. A
+turn costs, at its seat's prices:
+
+```
+(input - cached) × input price + cached × cached-input price + output × output price
+```
+
+A zero cached-input price charges cached tokens at the input price, so
+an install that sets none records what it recorded before cached tokens
+were counted. A cached count above the input count is clamped to it.
+Zero input and output prices record no spend.
+
+## Spend
+
+A finished turn with a non-zero priced cost writes one `AiCalls` row
+(`user_id`, the server-vouched billing `group_id`), the same unit and
+mutation the [search plugin](../search/search.md) uses.
+
+## Configuration
+
+From `configs/chat-plugin.ini` (`/etc/omni/chat-plugin.ini` in
+production), hints in the search plugin's style; the secrets
+`CHAT_API_KEY` and `CHAT_STRONG_API_KEY` come from the secrets file,
+never the ini. Both keys are optional: a seat with an empty key sends
+no `Authorization` header.
+
+| Key | Meaning |
+|---|---|
+| `CHAT_PROVIDER` | model backend; only `openai` today |
+| `CHAT_ENDPOINT` | default seat's OpenAI-compatible base URL (default `https://opencode.ai/inference/go/openai/v1`) |
+| `CHAT_MODEL` | default model id |
+| `CHAT_MODELS` | `id=label` list offered to clients |
+| `CHAT_VISION_MODELS` | comma-separated model ids that take images; an image sent to a model not listed is replaced by a one-line note |
+| `CHAT_USER_AGENT` | User-Agent on model requests (default `omni-chat-plugin/<version>`) |
+| `CHAT_SESSION_HEADER` | default seat's header carrying the session id (empty sends none) |
+| `CHAT_SYSTEM_PROMPT` | system prompt prepended to every turn |
+| `CHAT_INPUT_PRICE_PER_MILLION`, `CHAT_OUTPUT_PRICE_PER_MILLION` | default seat's USD per million tokens; both zero records no spend |
+| `CHAT_CACHED_INPUT_PRICE_PER_MILLION` | default seat's USD per million cached prompt tokens; zero uses the input price |
+| `CHAT_REASONING_EFFORT` | default seat's `reasoning_effort`: `default` (shipped; sends no field) \| `none` \| `low` \| `medium` \| `high` |
+| `CHAT_STRONG_REASONING_EFFORT` | strong seat's `reasoning_effort`, same values |
+| `CHAT_STRONG_ENDPOINT`, `CHAT_STRONG_MODEL` | the strong seat; both empty (shipped) means no strong tier |
+| `CHAT_STRONG_SESSION_HEADER` | strong seat's session header (default `x-opencode-session`) |
+| `CHAT_STRONG_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_CACHED_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_OUTPUT_PRICE_PER_MILLION` | strong seat's prices, same rules |
+| `CHAT_TURN_TIMEOUT_SECS` | one turn's bound (default 600) |
+| `CHAT_API_KEY`, `CHAT_STRONG_API_KEY` | per-seat keys (secrets file only; optional) |
+
+A cleared endpoint or model, or a half-set strong seat, registers the
+plugin as needs-configuration instead of pretending to work. An empty
+key is not a fault. So is a reasoning effort outside the five values;
+the message names the key and lists them.
+
+The reasoning effort is fixed per seat by configuration; a client
+cannot set it per turn. With `default` the request body carries no
+`reasoning_effort` field. Any other value is sent as that top-level
+string on every turn of the seat. A server that does not know the field
+may refuse the request, so leave it at `default` unless the server
+documents it. Changing it needs a plugin restart.
+
+### Running a seat on a local model server
+
+For an operator who has ollama and wants the default seat on it. Every
+figure below was measured on 2026-11-21 with ollama 0.40.17 on a 16 GB
+card.
+
+- **Endpoint and key.** `CHAT_ENDPOINT` is the server's
+  OpenAI-compatible base URL (for ollama, `http://localhost:11434/v1`).
+  The seat needs no key, and `CHAT_SESSION_HEADER` can be left empty.
+- **The context window is the server's, not the plugin's.** The
+  OpenAI-compatible route cannot set a context length per request. The
+  server loads a model at its own default, and a request that needs a
+  different context length makes it unload and load the model again. On
+  the owner's machine a reload took between 100 and 230 seconds, and one
+  request waited five minutes and failed. The fix is on the server side:
+  give the seat a model name whose context length is fixed in the model
+  itself (for ollama, a derived model made from a Modelfile with
+  `FROM <model>` and `PARAMETER num_ctx <n>`), and name that model in
+  `CHAT_MODEL`.
+- **A first turn after the model was unloaded waits for the load.**
+  ollama unloads an idle model after its keep-alive time. Loading from a
+  spinning disk took 100 to 230 seconds for an 8 GB model; ollama's own
+  load timeout is five minutes by default. Either keep the model loaded
+  (the server's keep-alive setting) or keep the model files on a fast
+  disk. The plugin's turn timeout (`CHAT_TURN_TIMEOUT_SECS`, 600 by
+  default) must stay longer than a cold load.
+- **A desktop-app server is not a service.** ollama started by its
+  desktop application stops when the application is quit, applies its
+  own settings over the machine's (it set the default context length to
+  65536 over a machine setting of 16384), and updates and restarts
+  itself. For chat that must stay up, run the server as a service with
+  its settings written down.
+- **Thinking.** `gemma4:12b` thinks before it answers unless the request
+  says otherwise. One tool offered, the same request each time, through
+  `/v1/chat/completions`:
+
+  | request | time | reasoning text | tool call |
+  |---|---|---|---|
+  | no `reasoning_effort` field | 1.2 to 1.6 s | 260 to 340 characters | correct |
+  | `"reasoning_effort": "none"` | 0.4 s | none | correct |
+  | `"reasoning_effort": "low"` or `"high"` | 1.1 to 1.4 s | 260 to 340 characters | correct |
+
+  `CHAT_REASONING_EFFORT = none` is what made a simple turn three times
+  faster.
+- **Size and speed**, to judge a model before trying it: `gemma4:12b`
+  (4-bit) used 8.9 GB of the card at a 16,384 context and 9.6 GB at
+  65,536, and generated about 100 tokens a second on code and tool calls
+  and about 75 on prose.
+
+### Worked configuration: a local default seat, an OpenCode Go strong seat
+
+In the ini (`configs/chat-plugin.local.ini` in dev,
+`/etc/omni/chat-plugin.ini` in production); angle brackets are
+placeholders:
+
+```ini
+CHAT_ENDPOINT = http://127.0.0.1:<port>/v1
+CHAT_MODEL = <local-model-id>
+CHAT_MODELS =
+CHAT_SESSION_HEADER =
+CHAT_INPUT_PRICE_PER_MILLION = 0
+CHAT_OUTPUT_PRICE_PER_MILLION = 0
+
+CHAT_STRONG_ENDPOINT = https://opencode.ai/inference/go/openai/v1
+CHAT_STRONG_MODEL = <opencode-go-model-id>
+CHAT_STRONG_SESSION_HEADER = x-opencode-session
+CHAT_STRONG_INPUT_PRICE_PER_MILLION = <usd-per-million-input>
+CHAT_STRONG_CACHED_INPUT_PRICE_PER_MILLION = <usd-per-million-cached-input>
+CHAT_STRONG_OUTPUT_PRICE_PER_MILLION = <usd-per-million-output>
+```
+
+In the secrets file only:
+
+```ini
+CHAT_STRONG_API_KEY = <opencode-go-key>
+```
+
+The local default seat needs no `CHAT_API_KEY`.
+
+The model backend is generic: one OpenAI-style chat-completions wire
+shape (`stream: true`, bearer key when set, user agent, session header) behind
+a small provider interface. OpenCode Go's API is the default;
+OpenRouter and Gemini's compatible endpoint are config swaps.
+
+## Permissions manifest
+
+What this plugin may touch is declared in
+[`plugins/chat/permissions.txt`](../../../../plugins/chat/permissions.txt):
+the fragment's approval grants the plugin its own tables, and the
+manifest states the spend side (`write aicalls`) and the publish side
+(`write channel:chat.*`, the fragment's `chat.*` family) so the static
+check sees them. The [`roles.txt`](../../../../plugins/chat/roles.txt)
+template `[chat_user]` carries `invoke chat.models`,
+`invoke chat.turn.start`, `invoke chat.turn.stop`, read, write,
+delete and subscribe on `chatsessions` and `chatmessages`, and
+`subscribe channel:chat.*` for the stream deltas.
+
+## Operator steps
+
+1. Approve the fragment: `POST /schema/apply` with the plugin name as
+   the fragment, until the plugin stops reporting `needs-schema`.
+2. Approve the `write aicalls` manifest through the filed
+   AccessRequests ticket (`needs-permissions` until then).
+3. Enable the module for each group (`POST /plugins/enable`), which
+   instantiates `[chat_user]`.
+4. Provision the keys the seats need (`CHAT_API_KEY`,
+   `CHAT_STRONG_API_KEY`) in the plugin's secrets file; a seat on a
+   local model server needs none. A fragment change (such as the
+   nullable `cached_input_tokens` column, or the five nullable
+   `ChatMessages` columns and the `ChatTurnRequests` table of
+   [What a turn records](#what-a-turn-records)) is approved again in
+   step 1; a restart alone does not load it.
+
+## See also
+
+- [Plugins](../../plugins.md) — the plugin model, auth, and the request envelope.
+- [Permissions & scoping](../../permissions-and-scoping.md) — the `@personal` boundary the reply relies on.
+- [Subscriptions & events](../../subscriptions-and-events.md) — the row and stream-delta events the client refetches on.
+- [search](../search/search.md) — the quota check and spend pattern this plugin copies.
+- [git](../git/git.md) — the same envelope-identity discipline, for commit authorship.
+
+## Requirements
+
+```omni-table
+query: table
+table: requirements
+columns: [title, origin, coverageState]
+hierarchy: parentId
+insertDefaults: {"component": "plugins/chat"}
+filter: {"component": {"_in": ["plugins", "plugins/chat"]}}
+```

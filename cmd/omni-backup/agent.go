@@ -1,0 +1,113 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"time"
+
+	"example.com/omni/internal/b2"
+	"example.com/omni/platform"
+)
+
+func sdNotifyReady() {
+	sock := platform.NotifySocket()
+	if sock == "" {
+		return
+	}
+	addr := &net.UnixAddr{Name: sock, Net: "unixgram"}
+	conn, err := net.DialUnix("unixgram", nil, addr)
+	if err != nil {
+		log.Printf("sd_notify: %v", err)
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("READY=1\n")); err != nil {
+		log.Printf("sd_notify write: %v", err)
+	}
+}
+
+func runAgent() error {
+	client := b2.New(cfg.B2KeyID, cfg.B2AppKey, cfg.B2Bucket)
+	if err := client.Authorize(); err != nil {
+		return fmt.Errorf("b2 auth: %w", err)
+	}
+
+	st, err := loadState()
+	if err != nil {
+		return fmt.Errorf("load state: %w", err)
+	}
+
+	// Restore check must finish before signaling READY=1 so that omni.service
+	// and the plugin services start against a consistent database.
+	if err := restoreIfNeeded(client, st); err != nil {
+		log.Printf("restore: %v (continuing)", err)
+	}
+	if err := restorePaths(client); err != nil {
+		log.Printf("restore paths: %v (continuing)", err)
+	}
+	if err := saveState(st); err != nil {
+		log.Printf("save state: %v", err)
+	}
+
+	// Bind the on-demand socket before signaling READY=1 so that
+	// omni.service, ordered after that READY, never races the bind.
+	// A listen failure is non-fatal: the daemon still runs its schedule,
+	// and migrations fall back to explicit authorization.
+	ln, err := listenBackupSocket()
+	if err != nil {
+		log.Printf("backup socket: listen %s: %v (on-demand backups unavailable)", backupSockPath(), err)
+		ln = nil
+	}
+
+	sdNotifyReady()
+
+	if ln != nil {
+		go serveBackupSocket(ln, client, st)
+	}
+
+	runBackupPass := func(now time.Time) {
+		// Shared with the on-demand endpoint: one backup writer
+		// at a time, so a triggered pre-migration backup and a
+		// scheduled tier backup never interleave state.
+		backupMu.Lock()
+		defer backupMu.Unlock()
+		for _, t := range gfsTiers {
+			if !shouldRun(t, st.LastBackupAt[t.name], now) {
+				continue
+			}
+			if err := backupTier(client, st, t, now); err != nil {
+				log.Printf("backup/%s: %v", t.name, err)
+			}
+		}
+		// Cold audit months: detached trail partitions archive to B2
+		// (verified, then dropped locally) at most once a day. Same
+		// agent, same credentials, same state file as the DB tiers —
+		// the trail's retention lifecycle rides the backup strategy
+		// instead of growing a second one.
+		if auditArchiveDue(st.LastAuditArchive, now) {
+			if err := archiveAuditPartitions(client, st, now); err != nil {
+				log.Printf("audit-archive: %v", err)
+			} else {
+				st.LastAuditArchive = now.UTC().Format(time.RFC3339)
+			}
+		}
+		if err := backupPaths(client, st, now); err != nil {
+			log.Printf("backup paths: %v", err)
+		}
+		if err := saveState(st); err != nil {
+			log.Printf("save state: %v", err)
+		}
+	}
+
+	// One immediate pass so a new/replaced droplet records its first backup
+	// health timestamp instead of waiting 60s for the first tick.
+	runBackupPass(time.Now())
+
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		now := <-ticker.C
+		runBackupPass(now)
+	}
+}

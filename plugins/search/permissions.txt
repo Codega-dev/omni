@@ -1,0 +1,8 @@
+# Search plugin: mirrors ACLs and folders for principal-filtered retrieval,
+# and records LLM spend against the caller's quota.
+read fileacls
+read folders
+write aicalls
+subscribe fileacls
+# TODO(main.go:331): static pass could not resolve a GraphQL document or handler — verify permissions by hand
+# TODO(sources.go:451): static pass could not resolve a GraphQL document or handler — verify permissions by hand

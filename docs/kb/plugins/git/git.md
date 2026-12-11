@@ -1,0 +1,65 @@
+# plugins / git
+
+Part of [plugin context pages](../index.md). The git plugin is the
+git-backed file backend: it clones a repository, serves its files via real
+worktrees (so a read is a plain file read), and lets clients edit through
+draft worktrees that merge back into the default branch — all behind the
+server's reverse-RPC proxy, so clients only ever talk to the server.
+
+It is a conceptual superset of the file protocol: read / write / list /
+delete, plus worktree management (list / create / delete / merge). It
+registers `ModeExclusive` — it owns the repo, so a second registrant is
+rejected. Commit authorship comes from the server-vouched identity
+(`IdentityFromContext`), never the request body.
+
+## Handlers
+
+- `git.read { worktree?, path }` — file content as `content_b64`. An empty
+  worktree means the default branch.
+- `git.write { worktree?, path, content_b64, message }` — a write with no
+  worktree branches off the default branch and returns the new worktree id.
+- `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
+  `git.worktrees.delete { worktree }`, `git.worktrees.merge { worktree,
+  delete_after? }` — draft lifecycle. A merge conflict aborts (main stays
+  clean) and returns the conflicted files; resolution is out of band.
+
+File content is base64 in both directions, so any file type round-trips
+byte-exact. Draft branches push to origin under a configurable prefix
+(`garnish-draft/<id>` by default) so drafts survive a plugin restart
+without backing up the plugin's disk.
+
+## Cuts (v1)
+
+Conflicts fail rather than resolve. Drafts are public — no per-user scoping
+yet (identity is still recorded as commit author). No garbage collection of
+stale worktrees yet.
+
+## The search plugin reads through here
+
+The search plugin's git driver reaches file content via this plugin's
+handlers through the server proxy — no second clone, no deploy key. This
+is the concrete case of the composition the [wiki](../wiki/wiki.md) page also
+shows: plugins calling plugins, with the server authenticating every hop.
+
+## Permissions manifest
+
+What this plugin may touch is declared in
+[`plugins/git/permissions.txt`](../../../../plugins/git/permissions.txt):
+one `<action> <resource>` grant per line, announced at registration and recorded as `declared_permissions`, materialised when an operator approves the AccessRequests ticket the server files (see [Plugins](../../plugins.md) (Permissions)).
+
+## See also
+
+- [Plugins](../../plugins.md) — the plugin model, auth, and the request envelope.
+- [Files & storage](../../files-and-storage.md) — the other file backend.
+- [wiki](../wiki/wiki.md) — composes this plugin for its page bodies.
+
+## Requirements
+
+```omni-table
+query: table
+table: requirements
+columns: [title, origin, coverageState]
+hierarchy: parentId
+insertDefaults: {"component": "plugins/git"}
+filter: {"component": {"_in": ["plugins", "plugins/git"]}}
+```

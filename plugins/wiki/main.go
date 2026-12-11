@@ -1,0 +1,240 @@
+// Command wiki is the GLFM wiki plugin for the omni server. It reads markdown
+// files from the omni server's Files store or the git plugin (over HTTP),
+// derives the sidebar hierarchy from YAML front matter and directory
+// structure, and serves page content to garnish's wiki viewer.
+//
+// No database tables are used — all state is in-memory: fully built on startup,
+// then reloaded incrementally on backend change events (and on wiki.refresh),
+// re-downloading only the files that actually changed.
+//
+// Handlers:
+//
+//	wiki.tree           { draft? }                    -> { nodes: [PageNode] }
+//	wiki.page           { slug, draft? }              -> { title, body, path }
+//	wiki.refresh        {}                            -> { ok: true }
+//	wiki.save           { slug, body, draft?, message? } -> { draft }
+//	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
+//	wiki.draft.create   { name }                      -> { id, name }
+//	wiki.draft.publish  { draft }                     -> { ok: true }
+//	wiki.draft.discard  { draft }                     -> { ok: true }
+//	wiki.draft.pages    { draft }                     -> { pages: [slug] }
+//	wiki.draft.comments { draft }                     -> { comments: [...] }
+//	wiki.draft.comment  { draft, comment }            -> { ok: true }
+//	wiki.history        { slug, draft? }              -> { history: [{sha, date, message, diff}] }
+//
+// Card and page views (drafts, history) are <kind>.glimmer.go files
+// beside the plugin (pages/) — real glimmer files garnish designs and
+// parses — loaded directly by garnish's folder loader and served over
+// wiki.views.describe elsewhere.
+//
+// Saves and drafts require WIKI_BACKEND=git; on the server backend they
+// report an error. A save with no draft forks one off the default branch
+// and answers its id — the caller rides it for subsequent saves.
+//
+// Configuration comes from /etc/omni/wiki-plugin.ini (production) or
+// configs/wiki-plugin.ini (dev fallback), read directly — never from the
+// environment.
+//
+// Required:
+//
+//	OMNI_ENDPOINT   — omni server HTTP endpoint, e.g. http://localhost:8080/query
+//
+// There is no API key to manage: the plugin runs on the server's host and
+// gets an ephemeral key from the loopback-only /plugin/bootstrap endpoint
+// at startup.
+//
+// Backend selection (WIKI_BACKEND, default "git"):
+//
+//	git (default):
+//	  WIKI_GIT_WORKTREE   — git plugin worktree name; "" = default branch.
+//	  Reloads when the git plugin publishes "git.changed" (on a pull that
+//	  advances the branch).
+//	server:
+//	  reads .md files from the omni server's Files store (same files as the
+//	  garnish file editor); no extra config required. Reloads on the Files
+//	  table's filesEvents.
+//
+// Both backends are event-driven — the plugin never polls.
+//
+// Optional:
+//
+//	WIKI_SEARCH_REPO_ID  — repo_id for search plugin indexing (default: "-",
+//	                       which disables search indexing)
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni/plugin"
+)
+
+func main() {
+	repoAnchor = plugin.RepoDirFromArgs(os.Args[1:])
+
+	// Non-secret config first: ini file or hardcoded dev defaults.
+	// The environment is ignored for configured keys.
+	cfg, cfgReason := loadWikiConfig()
+
+	creds, err := plugin.Connect("wiki-plugin", plugin.ConnectConfigFrom(cfg.Endpoint, plugin.ReadSecrets(plugin.SecretsPaths("wiki-plugin", repoAnchor)...), os.Args[1:]))
+	if err != nil {
+		log.Fatalf("wiki plugin: credentials: %v", err)
+	}
+
+	p, err := plugin.New(creds)
+	if err != nil {
+		log.Fatalf("wiki plugin: %v", err)
+	}
+	p.Name = "wiki"
+	// Declared manifest (permissions.txt beside the binary or module root):
+	// what this plugin needs beyond its own fragment tables. Announced at
+	// registration and recorded on the Plugins row; an operator approves
+	// it through an AccessRequests ticket.
+	if grants, err := plugin.PermissionsFromDir(""); err != nil {
+		log.Printf("wiki plugin: permissions: %v", err)
+	} else {
+		p.Permissions = grants
+	}
+	// Role templates (roles.txt beside the binary or module root): the
+	// tenant roles instantiated per group when the operator enables the
+	// module for it. Announced at registration and recorded as
+	// declared_roles; never instantiated at root.
+	if roles, err := plugin.RolesFromDir(""); err != nil {
+		log.Printf("wiki plugin: roles: %v", err)
+	} else {
+		p.SetRoles(roles)
+	}
+	p.HandlerMode = plugin.ModeExclusive
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if derr := declareConfig(p, cfg); derr != nil {
+		// Missing schema ini (wrong working directory, undeployed
+		// file) never fixes itself — register dark with the reason.
+		log.Printf("wiki plugin: config schema: %v — registering as unconfigured", derr)
+		if err := p.RunUnconfigured(ctx, "config schema: %v", derr); err != nil && err != context.Canceled {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		return
+	}
+
+	// An unrecognised backend name is a typo in the config, not a
+	// transient fault — restarting will never resolve it, so register
+	// and say so rather than crash-looping where nobody can see it.
+	if cfgReason != "" {
+		log.Printf("wiki plugin: %s — registering as unconfigured", cfgReason)
+		if err := p.RunUnconfigured(ctx, "%s", cfgReason); err != nil && err != context.Canceled {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		return
+	}
+
+	// Build ContentSource
+	src, err := buildSource(creds, cfg)
+	if err != nil {
+		log.Fatalf("wiki plugin: %v", err)
+	}
+
+	// Optional search indexing; "-" disables it.
+	var sc *searchClient
+	searchRepoID := cfg.SearchRepoID
+	if searchRepoID != "-" {
+		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
+	}
+
+	srv := &server{src: src, searchClient: sc}
+	if cfg.Backend == "git" {
+		endpoint, apiKey := creds.Endpoint, creds.APIKey
+		srv.gitAt = func(worktree string) (draftStore, error) {
+			return backend.NewGitContentSource(endpoint, apiKey, worktree)
+		}
+	}
+
+	log.Printf("wiki plugin: loading pages ...")
+	if err := srv.reload(); err != nil {
+		log.Printf("wiki plugin: initial load: %v — serving waiting state until backend is ready", err)
+	} else {
+		log.Printf("wiki plugin: loaded %d pages", len(srv.pages))
+	}
+
+	p.Handle("wiki.tree", srv.tree)
+	p.Handle("wiki.page", srv.page)
+	p.Handle("wiki.refresh", srv.refresh)
+	p.Handle("wiki.save", srv.save)
+	p.Handle("wiki.drafts.list", srv.draftsList)
+	p.Handle("wiki.draft.create", srv.draftCreate)
+	p.Handle("wiki.draft.publish", srv.draftPublish)
+	p.Handle("wiki.draft.discard", srv.draftDiscard)
+	p.Handle("wiki.draft.pages", srv.draftPages)
+	p.Handle("wiki.draft.comments", srv.draftComments)
+	p.Handle("wiki.draft.comment", srv.draftComment)
+	p.Handle("wiki.history", srv.history)
+	p.Handle("wiki.views.describe", viewsDescribe)
+
+	// Refresh strategy by backend — both event-driven, neither polls. Reload
+	// is incremental, so an event only downloads the file that changed.
+	switch cfg.Backend {
+	case "git":
+		// The git plugin publishes gitChangedEvent when a pull advances the
+		// default branch.
+		p.OnEventTypes([]string{gitChangedEvent}, func(ctx context.Context, _ plugin.Event) error {
+			if err := srv.reload(); err != nil {
+				log.Printf("wiki plugin: reload on %s: %v", gitChangedEvent, err)
+			}
+			return nil
+		})
+	default:
+		// The server backend's content lives in the omni Files table, which
+		// emits filesEvents on every create/update/delete. A bulk upload fires
+		// one event per file; debounce so the burst coalesces into a single
+		// reload instead of one full List (and re-download of changed files)
+		// per file touched.
+		reloadDebounced := newDebouncer(750*time.Millisecond, func() {
+			if err := srv.reload(); err != nil {
+				log.Printf("wiki plugin: reload on filesEvents: %v", err)
+			}
+		})
+		p.OnEvent("filesEvents", nil, func(ctx context.Context, _ plugin.Event) error {
+			reloadDebounced.trigger()
+			return nil
+		})
+	}
+
+	// The backend may not be registered yet at startup (start order) or
+	// may be down: retry the initial load in the background with a capped
+	// backoff until the first success, then stop. Event-driven reloads
+	// count as the first success too, so the loop exits if one lands first.
+	if !srv.isLoaded() {
+		go srv.retryInitialLoad(ctx)
+	}
+
+	log.Printf("wiki plugin: connecting to %s", creds.Endpoint)
+	if err := p.Run(ctx); err != nil && err != context.Canceled {
+		log.Fatalf("wiki plugin: %v", err)
+	}
+}
+
+// gitChangedEvent is the ephemeral event the git plugin publishes when a pull
+// advances the default branch. Cross-plugin wire contract — keep in sync with
+// the git plugin's publisher.
+const gitChangedEvent = "git.changed"
+
+func buildSource(creds plugin.Credentials, cfg Config) (backend.ContentSource, error) {
+	switch cfg.Backend {
+	case "server":
+		return backend.NewServerContentSource(creds.Endpoint, creds.APIKey), nil
+	case "git":
+		return backend.NewGitContentSource(creds.Endpoint, creds.APIKey, cfg.GitWorktree)
+	default:
+		// main rejects an unknown backend before it gets here, and
+		// reports it as a configuration fault rather than exiting.
+		return nil, fmt.Errorf("unknown WIKI_BACKEND %q (server or git)", cfg.Backend)
+	}
+}

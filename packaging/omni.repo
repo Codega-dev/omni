@@ -1,0 +1,19 @@
+# omni dnf repo (open). Installed by the omni RPM to
+# /etc/yum.repos.d/omni.repo with mode 0644 — no credentials.
+#
+# The RPMs + repodata live in the public B2 bucket omni-rpms — no repo VM.
+# Layout in the bucket:
+#   el9/x86_64/*.rpm + repodata/    (Rocky 9)
+#   el10/x86_64/*.rpm + repodata/   (Rocky 10)
+#
+# No authentication: the bucket is public. RPMs are verified by GPG
+# (gpgcheck=1 with the shipped RPM-GPG-KEY-omni).
+#
+# $releasever stays literal — dnf expands it on the client.
+[omni]
+name=omni ($releasever)
+baseurl=https://s3.us-east-005.backblazeb2.com/omni-rpms/el$releasever/x86_64
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-omni
+skip_if_unavailable=0

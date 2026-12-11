@@ -1,0 +1,10 @@
+# Chat plugin: serves model turns over its own transcript tables and
+# reports priced turns against the caller's AI quota. Its fragment
+# (chat.dsl) declares ChatSessions and ChatMessages; approving the
+# fragment grants the plugin its own tables, and the manifest states the
+# spend side so the static check sees it.
+write aicalls
+# The worker publishes each turn's stream deltas on chat.<session_id>
+# (fragment channel family); the approval of the fragment grants the
+# publish, and the manifest states it so the static check sees it.
+write channel:chat.*

@@ -1,0 +1,5 @@
+{
+  "name": "comms",
+  "package": "omni-comms-plugin",
+  "unit": "omni-comms-plugin.service"
+}

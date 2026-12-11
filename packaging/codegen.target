@@ -1,0 +1,11 @@
+[Unit]
+Description=Garnish codegen stack (server and git plugin)
+Documentation=https://github.com/techcyte/garnish/tree/main/app/codegen/packaging
+# Single enable point for the appliance. Enabling this target pulls in
+# the server and the git plugin. Start ordering lives on the units
+# themselves (plugin After=omni.service).
+Wants=omni.service omni-git-plugin.service
+After=omni.service
+
+[Install]
+WantedBy=multi-user.target

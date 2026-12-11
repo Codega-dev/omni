@@ -1,0 +1,14 @@
+# Wiki role templates: instantiated per group when the operator enables
+# the module for it. Readers browse and follow history; editors publish.
+
+[wiki_reader]
+invoke wiki.tree
+invoke wiki.page
+invoke wiki.history
+invoke wiki.draft.pages
+invoke wiki.draft.comments
+invoke wiki.draft.comment
+invoke wiki.views.describe
+
+[wiki_editor]
+invoke wiki.*

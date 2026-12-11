@@ -1,0 +1,8 @@
+# Relay plugin: posts terminal-state comments to linked tickets and dispatches
+# due jobs to other plugins' handlers over /plugin/<handler>.
+write ticketcomments
+subscribe tickets
+# Job targets vary by operator configuration: each dispatched handler needs an
+# invoke grant on handler:<name>, approved alongside this manifest.
+# TODO(dispatch.go:51): static pass could not resolve a GraphQL document or handler — verify permissions by hand
+# TODO(events.go:105): static pass could not resolve a GraphQL document or handler — verify permissions by hand

@@ -1,0 +1,34 @@
+[Unit]
+Description=Omni appliance provisioner (one-shot: brings the stack up, then exits)
+Documentation=https://github.com/techcyte/garnish/tree/main/omni
+After=network-online.target cloud-init.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Root is required: this step installs plugin RPMs (dnf), manages units
+# (systemctl), writes /etc/omni and /etc/letsencrypt, and runs
+# postgresql-18-setup initdb for a bare box. It is the ONE privileged step — omni.service itself stays unprivileged.
+User=root
+
+# The single injected secret. The ~4 real secrets (B2 keys, OAuth client secret)
+# are pulled from Doppler at runtime; JWT/admin-token are generated and stored in
+# the DB. Replaces the ~18 values create-vm.sh used to bake into cloud-init.
+# It is a file, /etc/omni/doppler.token (root, mode 0600; cloud-init writes it
+# once), that `omni provision` reads itself — never an EnvironmentFile. No file
+# means a dev/no-Doppler box, which still boots.
+ExecStart=/usr/bin/omni provision
+RemainAfterExit=yes
+
+# READY=1 is sent once the SERVER is healthy — BEFORE plugin convergence — so a
+# slow plugin can never extend boot; only a from-backup restore (accepted as a
+# minutes story) can. The deadline bounds a genuinely stuck box.
+TimeoutStartSec=1200
+
+# NOT Restart=: this is a converge-once unit, not a daemon. systemd keeps the
+# *services* alive (each has its own Restart=/WatchdogSec=). Re-converging a
+# live box is an explicit `systemctl start omni-provision`.
+
+[Install]
+WantedBy=omni.target
