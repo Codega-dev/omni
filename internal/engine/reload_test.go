@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/graphql-go/graphql"
 
 	"example.com/omni/gen/ir"
 )
@@ -76,5 +79,74 @@ table Alphas {
 	}
 	if !hasQueryField(t, eng, "alphas") {
 		t.Fatalf("a failed Reload corrupted the live schema — alphas is gone")
+	}
+}
+
+func TestExtraMutationsMerged(t *testing.T) {
+	irSchema := parseSchema(t, `
+table Groups {
+  id uuid pk
+  name text
+}
+`)
+	eng, err := New(Config{
+		IR: irSchema,
+		ExtraMutations: graphql.Fields{
+			"extraPing": &graphql.Field{
+				Type: graphql.String,
+				Resolve: func(graphql.ResolveParams) (any, error) {
+					return "pong", nil
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	hasMutationField := func(name string) bool {
+		sc := eng.Schema()
+		_, ok := sc.MutationType().Fields()[name]
+		return ok
+	}
+
+	if !hasMutationField("extraPing") {
+		t.Fatalf("initial schema is missing the extraPing mutation field")
+	}
+	if !hasMutationField("createGroups") {
+		t.Fatalf("initial schema is missing the generated createGroups mutation field")
+	}
+
+	res := graphql.Do(graphql.Params{
+		Schema:        eng.Schema(),
+		Context:       operatorCtx(),
+		RequestString: `mutation { extraPing }`,
+	})
+	if len(res.Errors) > 0 {
+		t.Fatalf("extra mutation: %v", res.Errors)
+	}
+	data, _ := res.Data.(map[string]any)
+	if data["extraPing"] != "pong" {
+		t.Fatalf("extraPing returned %v, want pong; data=%+v", data["extraPing"], res.Data)
+	}
+
+	if err := eng.Reload(irSchema); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if !hasMutationField("extraPing") {
+		t.Fatalf("reloaded schema is missing the extraPing mutation field")
+	}
+
+	_, err = New(Config{
+		IR: irSchema,
+		ExtraMutations: graphql.Fields{
+			"createGroups": &graphql.Field{Type: graphql.String},
+		},
+	})
+	if err == nil {
+		t.Fatal("New accepted an extra mutation colliding with generated createGroups")
+	}
+	if !strings.Contains(err.Error(), "createGroups") {
+		t.Fatalf("collision error %q does not name createGroups", err.Error())
 	}
 }

@@ -77,6 +77,11 @@ type Config struct {
 	// hand-written resolvers that cannot be expressed in the DSL (e.g.
 	// multi-table joins, permission checks, aggregates).
 	ExtraQueries graphql.Fields
+	// ExtraMutations, when non-nil, are merged into the root Mutation type
+	// alongside the auto-generated table mutations. Use this for custom
+	// hand-written resolvers that cannot be expressed in the DSL (e.g.
+	// multi-table writes, permission checks, side effects).
+	ExtraMutations graphql.Fields
 	// Audit, when non-nil, enables the compliance-trail capture: the
 	// central AfterCreate/AfterUpdate/AfterDelete hooks on every table
 	// plus @audited-gated read capture, with the server as sole writer
@@ -218,7 +223,7 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	if err != nil {
 		return graphql.Schema{}, nil, fmt.Errorf("build file storages: %w", err)
 	}
-	schema, err := BuildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries)
+	schema, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
 	if err != nil {
 		return graphql.Schema{}, nil, fmt.Errorf("build schema: %w", err)
 	}
