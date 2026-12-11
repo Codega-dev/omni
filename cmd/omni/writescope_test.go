@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,13 +12,54 @@ import (
 
 // scopeDB answers writeScope's lookups from fixed tables.
 type scopeDB struct {
-	groupPath   map[string]*string    // groups.id -> path
-	memberGroup map[string]string     // memberships.id -> group_id
-	roles       map[string][2]*string // grouproles.id -> (name, group_id)
-	permRole    map[string]string     // rolepermissions.id -> group_role_id
+	groupPath     map[string]*string    // groups.id -> path
+	groupKind     map[string]string     // groups.id -> kind
+	groupKindP    map[string]*string    // groups.id -> kind (nullable)
+	personalGroups map[string]bool      // groups.id -> personal
+	personal      map[string]bool      // groups.id -> personal
+	personalGroup map[string]bool      // groups.id -> personal
+	isPersonal    map[string]bool      // groups.id -> personal
+	memberGroup   map[string]string     // memberships.id -> group_id
+	roles         map[string][2]*string // grouproles.id -> (name, group_id)
+	permRole      map[string]string     // rolepermissions.id -> group_role_id
 }
 
 func strp(s string) *string { return &s }
+
+func (d *scopeDB) groupKindOf(id string) string {
+	if d.groupKind != nil {
+		if k, ok := d.groupKind[id]; ok {
+			return k
+		}
+	}
+	if d.groupKindP != nil {
+		if k, ok := d.groupKindP[id]; ok && k != nil {
+			return *k
+		}
+	}
+	for _, m := range []map[string]bool{d.personalGroups, d.personal, d.personalGroup, d.isPersonal} {
+		if m != nil && m[id] {
+			return "personal"
+		}
+	}
+	return ""
+}
+
+func (d *scopeDB) isPersonalPathAncestor(path string) bool {
+	for id, p := range d.groupPath {
+		if p == nil {
+			continue
+		}
+		if d.groupKindOf(id) != "personal" {
+			continue
+		}
+		// ancestor or equal
+		if *p == path || strings.HasPrefix(path, *p+".") {
+			return true
+		}
+	}
+	return false
+}
 
 func (d *scopeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	key := ""
@@ -26,6 +68,41 @@ func (d *scopeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	}
 	scan := func(f func(dest ...any) error) pgx.Row { return fakeRow{scan: f} }
 	switch {
+	case strings.Contains(sql, "path::text") && strings.Contains(sql, "kind") && strings.Contains(sql, "FROM groups"):
+		return scan(func(dest ...any) error {
+			p, ok := d.groupPath[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = p
+			k := d.groupKindOf(key)
+			if k == "" {
+				return pgx.ErrNoRows
+			}
+			*dest[1].(**string) = strp(k)
+			return nil
+		})
+	case strings.Contains(sql, "kind = 'personal'") && strings.Contains(sql, "path @>"):
+		return scan(func(dest ...any) error {
+			if len(args) == 0 {
+				return pgx.ErrNoRows
+			}
+			target := fmt.Sprint(args[0])
+			if !d.isPersonalPathAncestor(target) {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(*int) = 1
+			return nil
+		})
+	case strings.Contains(sql, "kind") && strings.Contains(sql, "FROM groups") && strings.Contains(sql, "WHERE id"):
+		return scan(func(dest ...any) error {
+			k := d.groupKindOf(key)
+			if k == "" {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = strp(k)
+			return nil
+		})
 	case strings.Contains(sql, "path::text FROM groups"):
 		return scan(func(dest ...any) error {
 			p, ok := d.groupPath[key]
@@ -82,6 +159,7 @@ func testScope() writeScope {
 			"g-team": strp("system.acme.team"), "g-other": strp("system.other"),
 			"g-unplaced": nil,
 		},
+		groupKind: map[string]string{},
 		memberGroup: map[string]string{"m-1": "g-team"},
 		roles: map[string][2]*string{
 			"r-admin":  {strp("system_admin"), strp("g-root")},
@@ -159,6 +237,50 @@ func TestWriteScopeAnchorsIdentityTablesForEveryCaller(t *testing.T) {
 		}
 		if len(paths) != 1 || paths[0] != rootGroupPath {
 			t.Errorf("%s paths = %v, want [system]", table, paths)
+		}
+	}
+}
+
+func TestWriteScopePersonalClosure(t *testing.T) {
+	s := testScope()
+	sc := s.db.(*scopeDB)
+	sc.groupPath["g-personal"] = strp("system.acme.personal")
+	sc.groupKind["g-personal"] = "personal"
+	ctx := context.Background()
+
+	refused := []struct {
+		table  string
+		id     any
+		values map[string]any
+	}{
+		{"memberships", nil, map[string]any{"group_id": "g-personal"}},
+		{"memberships", "m-1", map[string]any{"group_id": "g-personal"}},
+		{"grouproles", nil, map[string]any{"name": "x", "group_id": "g-personal"}},
+		{"groups", nil, map[string]any{"path": "system.acme.personal.child"}},
+		{"groups", "g-team", map[string]any{"path": "system.acme.personal.team"}},
+		{"groups", "g-personal", map[string]any{"path": "system.other.x"}},
+		{"groups", nil, map[string]any{"kind": "personal"}},
+		{"groups", nil, map[string]any{"owner_user_id": "u-1"}},
+		{"groups", nil, map[string]any{"org_id": "g-acme"}},
+		{"users", "u-1", map[string]any{"billing_group_id": "g-personal"}},
+	}
+	for _, c := range refused {
+		if _, err := s.TargetPaths(ctx, c.table, c.id, c.values); err == nil {
+			t.Errorf("expected refusal: %s %v %v", c.table, c.id, c.values)
+		}
+	}
+
+	allowed := []struct {
+		table  string
+		id     any
+		values map[string]any
+	}{
+		{"groups", nil, map[string]any{"path": "system.acme.new"}},
+		{"users", "u-1", map[string]any{"billing_group_id": "g-acme"}},
+	}
+	for _, c := range allowed {
+		if _, err := s.TargetPaths(ctx, c.table, c.id, c.values); err != nil {
+			t.Errorf("unexpected refusal: %s %v %v: %v", c.table, c.id, c.values, err)
 		}
 	}
 }

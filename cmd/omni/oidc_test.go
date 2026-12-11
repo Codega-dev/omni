@@ -518,7 +518,7 @@ var fallbackDDL = []string{
 	`CREATE EXTENSION IF NOT EXISTS ltree`,
 	`CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL, kind text NOT NULL DEFAULT 'human', created_at timestamptz NOT NULL DEFAULT now())`,
 	`CREATE TABLE oauthidentities(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL REFERENCES users(id), provider text NOT NULL, subject text NOT NULL, email text, UNIQUE(provider, subject))`,
-	`CREATE TABLE groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), path ltree NOT NULL)`,
+	`CREATE TABLE groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), path ltree NOT NULL, kind text DEFAULT 'user', owner_user_id uuid, org_id uuid)`,
 	`CREATE TABLE signuprules(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), effect text NOT NULL, domain text NOT NULL, group_id uuid, role_id uuid)`,
 }
 

@@ -73,7 +73,7 @@ func TestSchemaEndpointsEnabled(t *testing.T) {
 var gateDDL = []string{
 	`CREATE EXTENSION IF NOT EXISTS ltree`,
 	`CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL, kind text NOT NULL DEFAULT 'human')`,
-	`CREATE TABLE groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), path ltree NOT NULL)`,
+	`CREATE TABLE groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), path ltree NOT NULL, kind text DEFAULT 'user', owner_user_id uuid, org_id uuid)`,
 	`CREATE TABLE grouproles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid NOT NULL, name text NOT NULL)`,
 	`CREATE TABLE memberships(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, group_id uuid NOT NULL, group_role_id uuid NOT NULL)`,
 }

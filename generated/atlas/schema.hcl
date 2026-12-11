@@ -781,6 +781,14 @@ table "groups" {
     null = true
     type = uuid
   }
+  column "owner_user_id" {
+    null = true
+    type = uuid
+  }
+  column "org_id" {
+    null = true
+    type = uuid
+  }
   column "created_at" {
     null = false
     type = timestamptz
@@ -802,6 +810,10 @@ table "groups" {
     unique  = true
     columns = [column.handle]
   }
+  index "groups_owner_user_id_org_id_key" {
+    unique  = true
+    columns = [column.owner_user_id, column.org_id]
+  }
   index "groups_name_idx" {
     columns = [column.name]
   }
@@ -811,6 +823,12 @@ table "groups" {
   index "groups_plan_id_idx" {
     columns = [column.plan_id]
   }
+  index "groups_owner_user_id_idx" {
+    columns = [column.owner_user_id]
+  }
+  index "groups_org_id_idx" {
+    columns = [column.org_id]
+  }
   index "groups_path_gist" {
     type    = GIST
     columns = [column.path]
@@ -818,6 +836,18 @@ table "groups" {
   foreign_key "groups_plan_id_fkey" {
     columns     = [column.plan_id]
     ref_columns = [table.plans.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "groups_owner_user_id_fkey" {
+    columns     = [column.owner_user_id]
+    ref_columns = [table.users.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "groups_org_id_fkey" {
+    columns     = [column.org_id]
+    ref_columns = [table.groups.column.id]
     on_update   = NO_ACTION
     on_delete   = NO_ACTION
   }

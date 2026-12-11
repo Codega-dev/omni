@@ -60,6 +60,13 @@ type writeScope struct {
 func (s writeScope) TargetPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
 	switch {
 	case rootAnchoredTables[table]:
+		if table == "users" {
+			if v, ok := values["billing_group_id"]; ok && v != nil {
+				if s.isPersonalGroup(ctx, fmt.Sprint(v)) {
+					return nil, fmt.Errorf("users: billing_group_id cannot name a personal group")
+				}
+			}
+		}
 		return []string{rootGroupPath}, nil
 	case table == "memberships" || table == "signuprules" || table == "accessrequests":
 		// AccessRequests anchors at the row's group like Memberships:
@@ -79,6 +86,29 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 	case table == "rolepermissions":
 		return s.rolePermissionPaths(ctx, id, values)
 	case table == "groups":
+		for _, col := range []string{"owner_user_id", "org_id"} {
+			if v, ok := values[col]; ok && v != nil && fmt.Sprint(v) != "" {
+				return nil, fmt.Errorf("groups: %s is server-written and cannot be set by clients", col)
+			}
+		}
+		if v, ok := values["kind"]; ok && v != nil && fmt.Sprint(v) == "personal" {
+			return nil, fmt.Errorf("groups: kind is server-written and cannot be set to personal by clients")
+		}
+		if id != nil {
+			var curKind *string
+			_ = s.db.QueryRow(ctx,
+				`SELECT kind FROM groups WHERE id = $1::uuid`, fmt.Sprint(id)).Scan(&curKind)
+			if curKind != nil && *curKind == "personal" {
+				if p := stringOrNil(values["path"]); p != nil {
+					return nil, fmt.Errorf("groups: a personal group cannot be moved")
+				}
+			}
+		}
+		if p := stringOrNil(values["path"]); p != nil && *p != "" {
+			if s.hasPersonalAncestor(ctx, *p) {
+				return nil, fmt.Errorf("groups: a group cannot be placed at or under a personal group")
+			}
+		}
 		return s.groupPaths(ctx, id, values)
 	}
 	return nil, nil
@@ -88,6 +118,23 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 // on update or delete, and the requested group when the write sets one. A
 // NULL group (a global signup rule) anchors at the root.
 func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
+	if table == "memberships" || table == "grouproles" {
+		if id != nil {
+			var g *string
+			if err := s.db.QueryRow(ctx,
+				fmt.Sprintf(`SELECT group_id::text FROM %s WHERE id = $1::uuid`, table),
+				fmt.Sprint(id)).Scan(&g); err == nil && g != nil && *g != "" {
+				if s.isPersonalGroup(ctx, *g) {
+					return nil, fmt.Errorf("%s: a personal group cannot hold memberships or roles", table)
+				}
+			}
+		}
+		if v, ok := values["group_id"]; ok && v != nil {
+			if s.isPersonalGroup(ctx, fmt.Sprint(v)) {
+				return nil, fmt.Errorf("%s: a personal group cannot hold memberships or roles", table)
+			}
+		}
+	}
 	var groups []*string
 	if id != nil {
 		// table comes from the fixed switch above, never from a request.
@@ -204,6 +251,33 @@ func (s writeScope) checkReservedRole(ctx context.Context, id any, values map[st
 		return fmt.Errorf("the %s role exists only in the root group", reservedRoleName)
 	}
 	return nil
+}
+
+
+// isPersonalGroup reports whether groupID names a personal group.
+func (s writeScope) isPersonalGroup(ctx context.Context, groupID string) bool {
+	if groupID == "" {
+		return false
+	}
+	var kind *string
+	if err := s.db.QueryRow(ctx,
+		`SELECT kind FROM groups WHERE id = $1::uuid`, groupID).Scan(&kind); err == nil {
+		return kind != nil && *kind == "personal"
+	}
+	return false
+}
+
+// hasPersonalAncestor reports whether path sits at or under any personal group.
+func (s writeScope) hasPersonalAncestor(ctx context.Context, path string) bool {
+	if path == "" {
+		return false
+	}
+	var one int
+	if err := s.db.QueryRow(ctx,
+		`SELECT 1 FROM groups WHERE kind = 'personal' AND path @> $1::ltree LIMIT 1`, path).Scan(&one); err == nil {
+		return true
+	}
+	return false
 }
 
 // pathsOf resolves group ids to their paths. A nil id, or a group with no

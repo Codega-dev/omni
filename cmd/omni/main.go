@@ -237,7 +237,14 @@ func resolveBillingGroupID(ctx context.Context, pool rowQuerier, userID string, 
 	if err := pool.QueryRow(ctx,
 		`SELECT billing_group_id::text FROM users WHERE id = $1`, userID).
 		Scan(&explicit); err == nil && explicit != nil && *explicit != "" {
-		return *explicit
+		// An explicit billing group that names a personal group is
+		// ignored: personal groups are never billing groups.
+		var kind *string
+		_ = pool.QueryRow(ctx,
+			`SELECT kind FROM groups WHERE id = $1::uuid`, *explicit).Scan(&kind)
+		if kind == nil || *kind != "personal" {
+			return *explicit
+		}
 	}
 	if len(directGroupIDs) == 1 {
 		return directGroupIDs[0]
@@ -378,6 +385,33 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		}
 		if visible == nil {
 			visible = []string{}
+		}
+		// A person's own personal groups are visible to them, but never
+		// Direct or Ancestors: billing derivation and the @scoped group_id
+		// auto-fill are therefore unchanged.
+		if u.Kind == "human" {
+			seen := map[string]bool{}
+			for _, g := range visible {
+				seen[g] = true
+			}
+			prows, err := pool.Query(ctx, `SELECT id::text FROM groups WHERE owner_user_id = $1`, u.ID)
+			if err != nil {
+				return engine.GroupSet{}, err
+			}
+			defer prows.Close()
+			for prows.Next() {
+				var gid string
+				if err := prows.Scan(&gid); err != nil {
+					return engine.GroupSet{}, err
+				}
+				if !seen[gid] {
+					seen[gid] = true
+					visible = append(visible, gid)
+				}
+			}
+			if err := prows.Err(); err != nil {
+				return engine.GroupSet{}, err
+			}
 		}
 		return engine.GroupSet{Direct: direct, Visible: visible, Ancestors: ancestors}, nil
 	}
@@ -722,6 +756,9 @@ func main() {
 			"savedTreeFilterAccess": engine.SavedTreeFilterAccessField(engine.NewPgxSource(pool), ir.Tables["Groups"], groupResolver(pool), permEngine),
 			"canPerform":            canPerformQuery(permEngine),
 			"ticketFunnel":          ticketFunnelQuery(engine.NewPgxSource(pool), permEngine, groupResolver(pool), ir.Tables["Tickets"]),
+		},
+		ExtraMutations: graphql.Fields{
+			"ensurePersonalGroup": ensurePersonalGroupField(pool),
 		},
 	})
 	if err != nil {
@@ -1269,7 +1306,14 @@ JOIN rolepermissions rp ON rp.group_role_id = gr.id
 WHERE m.user_id = $1
   AND rp.resource = $2
   AND rp.action = $3
-  AND ($4::text = '' OR mg.path @> $4::ltree OR mg.path = 'system'::ltree)
+  AND ($4::text = '' OR mg.path @> $4::ltree OR mg.path = 'system'::ltree
+       OR ($4::text <> '' AND EXISTS (
+             SELECT 1 FROM groups pg
+             JOIN groups org ON org.id = pg.org_id
+             WHERE pg.owner_user_id = $1::uuid
+               AND pg.kind = 'personal'
+               AND pg.path @> $4::ltree
+               AND org.path @> mg.path)))
 ORDER BY depth DESC
 `
 
@@ -1287,7 +1331,13 @@ JOIN grouproles gr ON gr.id = m.group_role_id
 JOIN groups mg     ON mg.id = m.group_id
 WHERE m.user_id = $1
   AND gr.name = ANY($2::text[])
-  AND (mg.path @> $3::ltree OR mg.path = 'system'::ltree)
+  AND (mg.path @> $3::ltree OR mg.path = 'system'::ltree OR EXISTS (
+        SELECT 1 FROM groups pg
+        JOIN groups org ON org.id = pg.org_id
+        WHERE pg.owner_user_id = $1::uuid
+          AND pg.kind = 'personal'
+          AND pg.path @> $3::ltree
+          AND org.path @> mg.path))
 `
 
 // resolveRoleHolders returns the RoleHolderFunc the ticket-move hook

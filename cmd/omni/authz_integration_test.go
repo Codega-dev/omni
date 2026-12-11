@@ -30,7 +30,7 @@ CREATE EXTENSION IF NOT EXISTS ltree;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text UNIQUE, kind text DEFAULT 'human', permission_version int DEFAULT 0, created_at timestamptz DEFAULT now());
 CREATE TABLE oauthidentities(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, provider text, subject text, email text, created_at timestamptz DEFAULT now(), UNIQUE(provider, subject));
-CREATE TABLE groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text, kind text DEFAULT 'user', path ltree UNIQUE);
+CREATE TABLE groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text, kind text DEFAULT 'user', path ltree UNIQUE, owner_user_id uuid, org_id uuid);
 CREATE TABLE grouproles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, name text, template text, origin uuid);
 CREATE TABLE rolepermissions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_role_id uuid, resource text, action text, effect text, conditions jsonb);
 CREATE TABLE memberships(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, group_id uuid, group_role_id uuid);

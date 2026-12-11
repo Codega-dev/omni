@@ -56,12 +56,15 @@ table QueryUsage {
 table Groups {
   id          uuid     pk  default(gen_random_uuid())
   name        text         filter
-  kind        text         filter  default('user')      "system = seeded by bootstrap; user = created at runtime"
+  kind        text         filter  default('user')      "system = seeded by bootstrap; user = created at runtime; personal = one person's own group (ensurePersonalGroup)"
   path        ltree        unique  sort                 "Auto-managed, do not set manually"
   handle      text     ?   unique  filter               "The group's namespace for the tables it declares: lowercase letters and digits, starts with a letter, 2-24 characters; the first set is always allowed, after which it is fixed while the group has a fragment"
   plan_id     uuid     ?   ->Plans.id                  "Billing plan; null = inherit (unlimited)"
+  owner_user_id uuid ? ->Users.id filter               "the person a personal group belongs to; null on every other group"
+  org_id     uuid ? ->Groups.id filter                "the org a personal group sits directly under; null otherwise"
 
   @timestamps
+  @unique(owner_user_id, org_id)
 }
 
 table GroupRoles {
