@@ -91,6 +91,7 @@ func (m mentionSync) sync(ctx context.Context, row map[string]any) error {
 			if err := m.ds.Delete(ctx, m.mentions, r["id"]); err != nil {
 				return fmt.Errorf("comment mentions: remove row: %w", err)
 			}
+			maybePublishEvent(ctx, m.ds, m.mentions, "deleted", r)
 			continue
 		}
 		have[uid] = true
