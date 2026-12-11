@@ -80,9 +80,41 @@ func TestProjection_TicketKind(t *testing.T) {
 	}
 	ctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human"})
 
-	_ = gqlSchema
-	_ = ctx
-	_ = src
+	t.Run("narrow", func(t *testing.T) {
+		got := runProjectionTicketQuery(t, gqlSchema, ctx, `{ designs { id stateId } }`)
+		cols := lastListDesignsCols(t, src)
+		for _, col := range []string{"id", "state_id", "group_id", "owner_user_id", "parent_id"} {
+			if !ticketColsContain(cols, col) {
+				t.Errorf("list Designs cols = %v, missing %q", cols, col)
+			}
+		}
+		for _, col := range []string{"description", "data", "title", "kind"} {
+			if ticketColsContain(cols, col) {
+				t.Errorf("list Designs cols = %v, must not contain %q", cols, col)
+			}
+		}
+		if want := `{"designs":[{"id":"d1","stateId":"s1"}]}`; got != want {
+			t.Errorf("data = %s, want %s", got, want)
+		}
+	})
+}
+
+func lastListDesignsCols(t *testing.T, src *recordingSource) []string {
+	t.Helper()
+	reads := src.readsOf("list", "Designs")
+	if len(reads) == 0 {
+		t.Fatalf("no list Designs read recorded")
+	}
+	return reads[len(reads)-1].cols
+}
+
+func ticketColsContain(cols []string, col string) bool {
+	for _, c := range cols {
+		if c == col {
+			return true
+		}
+	}
+	return false
 }
 
 func runProjectionTicketQuery(t *testing.T, schema graphql.Schema, ctx context.Context, query string) string {
