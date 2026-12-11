@@ -109,6 +109,8 @@ is snake_case (`created_at`). The generator camelCases every column for the Grap
 surface (`fieldGQLName` in `schema.go`); the enum value `human` is the GraphQL enum
 member name as written, the same string that is stored.
 
+In a list, and in the rows a relation or inverse field returns, the server reads from the database only the `text`, `jsonb` and `vector` columns the query selects; every other column (ids, foreign keys, enums, numbers, timestamps, ltree paths) is always read. Selecting fewer `text`, `jsonb` and `vector` columns therefore makes a list cheaper as well as smaller.
+
 ### curl it
 
 `/query` accepts a POST with `{"query": "...", "variables": {...}}` and a bearer

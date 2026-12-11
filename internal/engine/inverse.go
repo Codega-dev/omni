@@ -109,8 +109,8 @@ func (b *schemaBuilder) resolveInverse(p graphql.ResolveParams, parent ir.TableD
 	// Single-parent path: nothing was stashed (ByID, a forward relation
 	// row, a create/update result). Fetch for this one parent through
 	// the same batch code so scoping and hooks apply unchanged.
-	selSet := inverseSelectionSet(p)
-	if err := b.runInverseBatch(p.Context, []map[string]any{row}, parent, inv, alias, p.Args, selSet, p.Info.Fragments, p.Info.VariableValues); err != nil {
+	selSets := selectionSetsOf(p.Info.FieldASTs)
+	if err := b.runInverseBatch(p.Context, []map[string]any{row}, parent, inv, alias, p.Args, selSets, p.Info.Fragments, p.Info.VariableValues, projectionFor(b.s, inv.child, selSets, p.Info.Fragments)); err != nil {
 		return nil, err
 	}
 	if errVal, ok := row[inverseErrKey(alias)]; ok && errVal != nil {
@@ -147,6 +147,22 @@ func inverseAlias(p graphql.ResolveParams) string {
 		}
 	}
 	return fmt.Sprint(p.Info.FieldName)
+}
+
+// responseKey returns the GraphQL response key for a field node: its alias
+// when present, otherwise its name. graphql-go merges field nodes that
+// share a response key.
+func responseKey(f *ast.Field) string {
+	if f == nil {
+		return ""
+	}
+	if f.Alias != nil && f.Alias.Value != "" {
+		return f.Alias.Value
+	}
+	if f.Name != nil {
+		return f.Name.Value
+	}
+	return ""
 }
 
 // inverseStashKey is the parent-row key holding one alias instance's
@@ -230,10 +246,11 @@ func (b *schemaBuilder) forwardTarget(table ir.TableDef, fieldName string) (ir.T
 // reference, the response alias, the coerced arguments and the
 // sub-selection to prefetch beneath it.
 type inverseBatch struct {
-	inv    inverseRef
-	alias  string
-	args   map[string]any
-	selSet *ast.SelectionSet
+	inv     inverseRef
+	alias   string
+	args    map[string]any
+	selSets []*ast.SelectionSet
+	cols    []string
 }
 
 // prefetchInverses batches every selected inverse field of parentRows.
@@ -247,7 +264,7 @@ func (b *schemaBuilder) prefetchInverses(p graphql.ResolveParams, parent ir.Tabl
 	}
 	batches := b.collectInverseBatches(parent, p.Info.FieldASTs, p.Info.Fragments, p.Info.VariableValues)
 	for _, batch := range batches {
-		if err := b.runInverseBatch(p.Context, rows, parent, batch.inv, batch.alias, batch.args, batch.selSet, p.Info.Fragments, p.Info.VariableValues); err != nil {
+		if err := b.runInverseBatch(p.Context, rows, parent, batch.inv, batch.alias, batch.args, batch.selSets, p.Info.Fragments, p.Info.VariableValues, batch.cols); err != nil {
 			return err
 		}
 	}
@@ -275,8 +292,31 @@ func (b *schemaBuilder) collectInverseBatches(parent ir.TableDef, fieldASTs []*a
 			if node.Alias != nil && node.Alias.Value != "" {
 				alias = node.Alias.Value
 			}
+			// selSets aggregates every inverse field node sharing this
+			// node's name across the parent level.
+			var selSets []*ast.SelectionSet
+			for _, ln := range fieldASTs {
+				if ln == nil || ln.SelectionSet == nil {
+					continue
+				}
+				for _, n := range immediateFieldNodes(ln.SelectionSet, fragments) {
+					if n == nil || n.Name == nil || n.Name.Value != node.Name.Value {
+						continue
+					}
+					if responseKey(n) != responseKey(node) {
+						continue
+					}
+					if _, ok := b.findInverse(parent.Name, n.Name.Value); !ok {
+						continue
+					}
+					if n.SelectionSet != nil {
+						selSets = append(selSets, n.SelectionSet)
+					}
+				}
+			}
 			args := b.coerceInverseArgs(inv, node.Arguments, varVals)
-			out = append(out, inverseBatch{inv: inv, alias: alias, args: args, selSet: node.SelectionSet})
+			cols := projectionFor(b.s, inv.child, selSets, fragments)
+			out = append(out, inverseBatch{inv: inv, alias: alias, args: args, selSets: selSets, cols: cols})
 		}
 	}
 	return out
@@ -288,7 +328,7 @@ func (b *schemaBuilder) collectInverseBatches(parent ir.TableDef, fieldASTs []*a
 // one ds.List, one RunAfterRead per child row, grouped by FK value and
 // stashed per parent under the alias key. Then the child rows' own
 // selected relations are prefetched the same way.
-func (b *schemaBuilder) runInverseBatch(ctx context.Context, parents []map[string]any, parent ir.TableDef, inv inverseRef, alias string, args map[string]any, selSet *ast.SelectionSet, fragments map[string]ast.Definition, varVals map[string]any) error {
+func (b *schemaBuilder) runInverseBatch(ctx context.Context, parents []map[string]any, parent ir.TableDef, inv inverseRef, alias string, args map[string]any, selSets []*ast.SelectionSet, fragments map[string]ast.Definition, varVals map[string]any, cols []string) error {
 	if len(parents) == 0 {
 		return nil
 	}
@@ -321,7 +361,7 @@ func (b *schemaBuilder) runInverseBatch(ctx context.Context, parents []map[strin
 		}
 		return nil
 	}
-	fetched, err := b.ds.List(ctx, inv.child, AllColumns(inv.child), opt)
+	fetched, err := b.ds.List(ctx, inv.child, cols, opt)
 	if err != nil {
 		for _, parentRow := range parents {
 			parentRow[inverseErrKey(alias)] = err
@@ -372,17 +412,27 @@ func (b *schemaBuilder) runInverseBatch(ctx context.Context, parents []map[strin
 	if len(live) == 0 {
 		return nil
 	}
-	return b.prefetchChildLevel(ctx, live, inv.child, selSet, fragments, varVals)
+	return b.prefetchChildLevel(ctx, live, inv.child, selSets, fragments, varVals)
 }
 
 // prefetchChildLevel prefetches the selected forward relations (one
 // LookupByIDs each) and inverse batches (one List each) beneath an
 // already-fetched child set, recursing to any depth the query selects.
-func (b *schemaBuilder) prefetchChildLevel(ctx context.Context, rows []map[string]any, table ir.TableDef, selSet *ast.SelectionSet, fragments map[string]ast.Definition, varVals map[string]any) error {
-	if len(rows) == 0 || selSet == nil {
+func (b *schemaBuilder) prefetchChildLevel(ctx context.Context, rows []map[string]any, table ir.TableDef, selSets []*ast.SelectionSet, fragments map[string]ast.Definition, varVals map[string]any) error {
+	hasNonNil := false
+	for _, ss := range selSets {
+		if ss != nil {
+			hasNonNil = true
+			break
+		}
+	}
+	if len(rows) == 0 || !hasNonNil {
 		return nil
 	}
-	nodes := immediateFieldNodes(selSet, fragments)
+	var nodes []*ast.Field
+	for _, ss := range selSets {
+		nodes = append(nodes, immediateFieldNodes(ss, fragments)...)
+	}
 	// Forward relations: same pattern as prefetchRelations, driven by
 	// this level's selection set instead of the top-level info.
 	selected := map[string]bool{}
@@ -405,7 +455,7 @@ func (b *schemaBuilder) prefetchChildLevel(ctx context.Context, rows []map[strin
 			continue
 		}
 		target := b.s.Tables[f.References.Table]
-		fetched, err := b.ds.LookupByIDs(ctx, target, AllColumns(target), ids)
+		fetched, err := b.ds.LookupByIDs(ctx, target, projectionFor(b.s, target, childSelectionSets(selSets, fragments, relName), fragments), ids)
 		if err != nil {
 			return err
 		}
@@ -435,8 +485,24 @@ func (b *schemaBuilder) prefetchChildLevel(ctx context.Context, rows []map[strin
 		if node.Alias != nil && node.Alias.Value != "" {
 			alias = node.Alias.Value
 		}
+		var thoseSets []*ast.SelectionSet
+		for _, n := range nodes {
+			if n == nil || n.Name == nil || n.Name.Value != node.Name.Value {
+				continue
+			}
+			if responseKey(n) != responseKey(node) {
+				continue
+			}
+			if _, ok := b.findInverse(table.Name, n.Name.Value); !ok {
+				continue
+			}
+			if n.SelectionSet != nil {
+				thoseSets = append(thoseSets, n.SelectionSet)
+			}
+		}
 		args := b.coerceInverseArgs(inv, node.Arguments, varVals)
-		if err := b.runInverseBatch(ctx, rows, table, inv, alias, args, node.SelectionSet, fragments, varVals); err != nil {
+		cols := projectionFor(b.s, inv.child, thoseSets, fragments)
+		if err := b.runInverseBatch(ctx, rows, table, inv, alias, args, thoseSets, fragments, varVals, cols); err != nil {
 			return err
 		}
 	}
@@ -487,15 +553,6 @@ func immediateFieldNodes(selSet *ast.SelectionSet, fragments map[string]ast.Defi
 		}
 	}
 	return out
-}
-
-// inverseSelectionSet returns the sub-selection of an inverse field
-// resolver: the first field AST's selection set.
-func inverseSelectionSet(p graphql.ResolveParams) *ast.SelectionSet {
-	if len(p.Info.FieldASTs) > 0 && p.Info.FieldASTs[0] != nil {
-		return p.Info.FieldASTs[0].SelectionSet
-	}
-	return nil
 }
 
 // coerceInverseArgs converts an inverse alias node's argument ASTs into
