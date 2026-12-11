@@ -55,6 +55,10 @@ type serverConfig struct {
 	// MCPResultLimit cuts one MCP tool result at this many bytes
 	// (MCP_RESULT_LIMIT, the mcp_result_limit setting). Garbage falls back.
 	MCPResultLimit int
+	// QueryReplyLimit refuses a /query reply larger than this many bytes
+	// with a REPLY_TOO_LARGE GraphQL error (QUERY_REPLY_LIMIT). A value
+	// that does not parse or is not positive keeps the default, 8388608.
+	QueryReplyLimit int
 	// AuditRetentionYears is the hot-DB detach window in years
 	// (AUDIT_RETENTION_YEARS). 1..30 accepted; garbage falls back.
 	AuditRetentionYears int
