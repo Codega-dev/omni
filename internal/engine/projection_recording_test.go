@@ -26,17 +26,49 @@ func newRecordingSource(rows map[string][]map[string]any) *recordingSource {
 
 func (r *recordingSource) List(ctx context.Context, t ir.TableDef, cols []string, opt ListOptions) ([]map[string]any, error) {
 	r.reads = append(r.reads, recordedRead{op: "list", table: t.Name, cols: append([]string(nil), cols...)})
-	return r.stubSource.List(ctx, t, cols, opt)
+	rows, err := r.stubSource.List(ctx, t, cols, opt)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		trimmed := make(map[string]any, len(cols))
+		for _, c := range cols {
+			trimmed[c] = row[c]
+		}
+		out = append(out, trimmed)
+	}
+	return out, nil
 }
 
 func (r *recordingSource) LookupByIDs(ctx context.Context, t ir.TableDef, cols []string, ids []any) ([]map[string]any, error) {
 	r.reads = append(r.reads, recordedRead{op: "lookupByIDs", table: t.Name, cols: append([]string(nil), cols...)})
-	return r.stubSource.LookupByIDs(ctx, t, cols, ids)
+	rows, err := r.stubSource.LookupByIDs(ctx, t, cols, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		trimmed := make(map[string]any, len(cols))
+		for _, c := range cols {
+			trimmed[c] = row[c]
+		}
+		out = append(out, trimmed)
+	}
+	return out, nil
 }
 
 func (r *recordingSource) GetByID(ctx context.Context, t ir.TableDef, cols []string, id any) (map[string]any, error) {
 	r.reads = append(r.reads, recordedRead{op: "getByID", table: t.Name, cols: append([]string(nil), cols...)})
-	return r.stubSource.GetByID(ctx, t, cols, id)
+	row, err := r.stubSource.GetByID(ctx, t, cols, id)
+	if err != nil || row == nil {
+		return row, err
+	}
+	trimmed := make(map[string]any, len(cols))
+	for _, c := range cols {
+		trimmed[c] = row[c]
+	}
+	return trimmed, nil
 }
 
 func (r *recordingSource) readsOf(op, table string) []recordedRead {
