@@ -208,6 +208,11 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 				cfg.MCPResultLimit = n
 			}
 		}
+		if v, ok := ini["QUERY_REPLY_LIMIT"]; ok && strings.TrimSpace(v) != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				cfg.QueryReplyLimit = n
+			}
+		}
 		if v, ok := ini["AUDIT_RETENTION_YEARS"]; ok && strings.TrimSpace(v) != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 && n <= 30 {
 				cfg.AuditRetentionYears = n
