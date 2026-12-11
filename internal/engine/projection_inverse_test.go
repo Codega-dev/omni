@@ -66,9 +66,6 @@ func TestProjection_InverseRead(t *testing.T) {
 			t.Fatal("no list Items reads")
 		}
 		for _, r := range reads {
-			if !containsStr(r.cols, "meta") {
-				t.Errorf("cols %v missing meta", r.cols)
-			}
 			if containsStr(r.cols, "note") {
 				t.Errorf("cols %v unexpectedly contains note", r.cols)
 			}

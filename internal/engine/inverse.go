@@ -149,6 +149,22 @@ func inverseAlias(p graphql.ResolveParams) string {
 	return fmt.Sprint(p.Info.FieldName)
 }
 
+// responseKey returns the GraphQL response key for a field node: its alias
+// when present, otherwise its name. graphql-go merges field nodes that
+// share a response key.
+func responseKey(f *ast.Field) string {
+	if f == nil {
+		return ""
+	}
+	if f.Alias != nil && f.Alias.Value != "" {
+		return f.Alias.Value
+	}
+	if f.Name != nil {
+		return f.Name.Value
+	}
+	return ""
+}
+
 // inverseStashKey is the parent-row key holding one alias instance's
 // prefetched children. It includes the response alias so two aliases
 // of the same field with different arguments do not share a result.
@@ -285,6 +301,9 @@ func (b *schemaBuilder) collectInverseBatches(parent ir.TableDef, fieldASTs []*a
 				}
 				for _, n := range immediateFieldNodes(ln.SelectionSet, fragments) {
 					if n == nil || n.Name == nil || n.Name.Value != node.Name.Value {
+						continue
+					}
+					if responseKey(n) != responseKey(node) {
 						continue
 					}
 					if _, ok := b.findInverse(parent.Name, n.Name.Value); !ok {
@@ -469,6 +488,9 @@ func (b *schemaBuilder) prefetchChildLevel(ctx context.Context, rows []map[strin
 		var thoseSets []*ast.SelectionSet
 		for _, n := range nodes {
 			if n == nil || n.Name == nil || n.Name.Value != node.Name.Value {
+				continue
+			}
+			if responseKey(n) != responseKey(node) {
 				continue
 			}
 			if _, ok := b.findInverse(table.Name, n.Name.Value); !ok {
