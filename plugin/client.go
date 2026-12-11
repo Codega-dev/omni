@@ -295,11 +295,11 @@ type gqlResponse struct {
 const maxErrorBody = 2000
 
 // undecodableBody describes a reply that is not a GraphQL envelope. It
-// quotes only the start: callers log the error, and a reply cut off at
-// maxResponseSize once wrote 8 MiB per failure into a log.
+// quotes only the start: callers log the error, and quoting a whole
+// over-limit reply once wrote 8 MiB per failure into a log.
 func undecodableBody(status int, raw []byte) error {
 	body := strings.TrimSpace(string(raw))
-	if len(raw) >= maxResponseSize {
+	if len(raw) > maxResponseSize {
 		return fmt.Errorf("HTTP %d: reply is larger than the %d byte limit; ask for fewer rows (starts %q)", status, maxResponseSize, body[:200])
 	}
 	if len(body) > maxErrorBody {
