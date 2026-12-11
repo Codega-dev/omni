@@ -773,6 +773,45 @@ func isWideBase(base string) bool {
 	return base == "text" || base == "jsonb" || base == "vector"
 }
 
+// projectedColumns returns, in DSL declaration order, the names of the
+// columns of t that a multi-row read should fetch. A field is included
+// when it is the primary key, is not wide (see isWideBase), is a
+// foreign key (References != nil), or is named in selected. Callers
+// put two kinds of column into selected: the columns the query
+// selects, and the columns another table's foreign key references. A
+// nil selected is valid.
+//
+// Only the multi-row reads use it: listField, the LookupByIDs in
+// prefetchRelations, the List in runInverseBatch, and the LookupByIDs
+// in prefetchChildLevel. By-id reads (byIDField, the fkOutField
+// GetByID fallback) and every write path keep AllColumns, because they
+// read one row.
+//
+// Every column engine code reads from a row of a multi-row read is
+// narrow, or is a foreign key and so is always fetched. Who reads
+// what:
+//   - the audit read hook (auditIDs) reads id and group_id;
+//   - the scoped AfterRead reads group_id, which the parser requires
+//     to be a foreign key;
+//   - commentRowVisible reads audience (an enum), author_id and
+//     audience_group_id (uuids);
+//   - the personal AfterRead reads its @personal column, which the
+//     parser requires to be a uuid referencing Users.id;
+//   - savedFilterRowVisible reads owner_user_id and shared_group_id
+//     (uuids);
+//   - relation prefetch and inverse grouping read id, foreign keys
+//     and referenced columns, which are always fetched.
+//
+// Engine code does read some wide columns: kind in byIDField,
+// storage_key and kind in the file download URL, scope in the personal
+// fan-out, and body in comment_mentions.go. It reads them only on
+// by-id reads or write paths. None of the columns the hooks above
+// read is wide, so no AfterReadNeeds mechanism exists; a future
+// AfterRead hook that reads a wide column from a listed row must add
+// one.
+//
+// The selection walk ignores @skip and @include. That can only fetch
+// more columns than needed, so replies are unchanged.
 func projectedColumns(t ir.TableDef, selected map[string]bool) []string {
 	cols := make([]string, 0, len(t.Fields))
 	for _, f := range t.Fields {
