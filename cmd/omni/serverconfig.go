@@ -55,6 +55,10 @@ type serverConfig struct {
 	// MCPResultLimit cuts one MCP tool result at this many bytes
 	// (MCP_RESULT_LIMIT, the mcp_result_limit setting). Garbage falls back.
 	MCPResultLimit int
+	// QueryReplyLimit refuses a /query reply larger than this many bytes
+	// with a REPLY_TOO_LARGE GraphQL error (QUERY_REPLY_LIMIT). A value
+	// that does not parse or is not positive keeps the default, 8388608.
+	QueryReplyLimit int
 	// AuditRetentionYears is the hot-DB detach window in years
 	// (AUDIT_RETENTION_YEARS). 1..30 accepted; garbage falls back.
 	AuditRetentionYears int
@@ -133,6 +137,7 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		MCIChatURL:             "http://127.0.0.1:11500/v1/chat/completions",
 		MCIChatTimeoutSecs:     600,
 		MCPResultLimit:         262144,
+		QueryReplyLimit:        8388608,
 		AuditRetentionYears:    7,
 		SchemaEndpointsEnabled: true,
 		SchemaAutoMigrate:      true,
@@ -201,6 +206,11 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		if v, ok := ini["MCP_RESULT_LIMIT"]; ok && strings.TrimSpace(v) != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 				cfg.MCPResultLimit = n
+			}
+		}
+		if v, ok := ini["QUERY_REPLY_LIMIT"]; ok && strings.TrimSpace(v) != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				cfg.QueryReplyLimit = n
 			}
 		}
 		if v, ok := ini["AUDIT_RETENTION_YEARS"]; ok && strings.TrimSpace(v) != "" {
