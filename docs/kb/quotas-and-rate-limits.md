@@ -399,6 +399,16 @@ one inbox; see [the auth plugin](plugins/auth/auth.md).
 
 ---
 
+## Reply size
+
+Reply size is bounded by a fixed server guard set by `QUERY_REPLY_LIMIT`
+(default 8 MiB), not by a plan quota. A `/query` reply over the limit is refused
+with `REPLY_TOO_LARGE` (see [Queries & filtering](queries-and-filtering.md#pagination)).
+The rate limit charges milliseconds of query time, not bytes,
+so it does not bound reply size.
+
+---
+
 ## Quotas vs rate limits, side by side
 
 | | **Quota** | **Rate limit** |
