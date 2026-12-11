@@ -266,7 +266,8 @@ only in the root group: creating, renaming, or moving one elsewhere is refused, 
 the operator gate (`hasSystemAdmin`) requires that role in the root group. The
 `template` and `origin` columns on `GroupRoles` are server-written only — the
 module-enable sync stamps the first, approvals stamp the second, and a client
-write that sets either is refused.
+write that sets either is refused. For the personal-group refusals on those
+ordinary writes, see [Personal groups](#personal-groups).
 
 ### Role templates, enable-for-group, and access requests
 
