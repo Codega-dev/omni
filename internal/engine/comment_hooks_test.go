@@ -207,4 +207,28 @@ func TestCommentHooks_PluginFilesOutsidePartyComment(t *testing.T) {
 	in4 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply"}
 	err = f.create(plug, "TicketComments", in4)
 	wantErr(t, err, "plugins post notes only")
+
+	// (e) An explicit nil author_address does not qualify (fmt.Sprint(nil) is "<nil>").
+	in5 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": nil}
+	err = f.create(plug, "TicketComments", in5)
+	wantErr(t, err, "plugins post notes only")
+
+	// (f) A whitespace-only author_address does not qualify.
+	in6 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": "   "}
+	err = f.create(plug, "TicketComments", in6)
+	wantErr(t, err, "plugins post notes only")
+
+	// (g) A non-string author_address does not qualify.
+	in7 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": 42}
+	err = f.create(plug, "TicketComments", in7)
+	wantErr(t, err, "plugins post notes only")
+
+	// (h) An explicit nil author_id with a valid author_address qualifies.
+	in8 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": "ada@client.test", "author_id": nil}
+	if err := f.create(plug, "TicketComments", in8); err != nil {
+		t.Fatalf("explicit nil author_id with author_address refused: %v", err)
+	}
+	if !isNilValue(in8["author_id"]) {
+		t.Fatalf("author_id should be nil after create, got %v", in8["author_id"])
+	}
 }

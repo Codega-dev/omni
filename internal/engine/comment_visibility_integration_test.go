@@ -42,6 +42,8 @@ table TicketComments {
   audience           enum(group, external) default('group') filter
   audience_group_id  uuid ? ->Groups.id filter
   author_id          uuid ? ->Users.id filter
+  author_name        text ?
+  author_address     text ?
   body               text
 }
 table TicketAttachments {
@@ -57,6 +59,7 @@ const (
 	liveGP, liveGA, liveGB = "00000000-0000-0000-0000-0000000000a0", "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
 	liveUAud, liveUAnc     = "00000000-0000-0000-0000-0000000000b1", "00000000-0000-0000-0000-0000000000b2"
 	liveUSib, liveUAuth    = "00000000-0000-0000-0000-0000000000b3", "00000000-0000-0000-0000-0000000000b4"
+	liveUPlugin            = "00000000-0000-0000-0000-0000000000b5"
 	liveTk                 = "00000000-0000-0000-0000-0000000000c1"
 	liveCGrp, liveCExt     = "00000000-0000-0000-0000-0000000000d1", "00000000-0000-0000-0000-0000000000d2"
 	liveAttGrp, liveAttExt = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
@@ -86,12 +89,13 @@ func newCommentLive(t *testing.T) *commentLive {
 	for i, u := range []string{liveUAud, liveUAnc, liveUSib, liveUAuth} {
 		exec(`INSERT INTO users (id, email) VALUES ($1, $2)`, u, string(rune('a'+i))+"@x")
 	}
+	exec(`INSERT INTO users (id, email, kind) VALUES ($1, $2, 'plugin')`, liveUPlugin, "p@x")
 	exec(`INSERT INTO tickets (id, group_id, title) VALUES ($1, $2, 't')`, liveTk, liveGP)
 	exec(`INSERT INTO ticketcomments (id, group_id, ticket_id, audience, audience_group_id, author_id, body) VALUES ($1,$2,$3,'group',$4,$5,'staff only')`, liveCGrp, liveGP, liveTk, liveGA, liveUAuth)
 	exec(`INSERT INTO ticketcomments (id, group_id, ticket_id, audience, author_id, body) VALUES ($1,$2,$3,'external',$4,'to customer')`, liveCExt, liveGP, liveTk, liveUAuth)
 	exec(`INSERT INTO ticketattachments (id, group_id, ticket_id, comment_id, name) VALUES ($1,$2,$3,$4,'on note'), ($5,$2,$3,$6,'on external')`, liveAttGrp, liveGP, liveTk, liveCGrp, liveAttExt, liveCExt)
 
-	sets := map[string][]string{liveUAud: {liveGA}, liveUAnc: {liveGP, liveGA, liveGB}, liveUSib: {liveGB}, liveUAuth: {}}
+	sets := map[string][]string{liveUAud: {liveGA}, liveUAnc: {liveGP, liveGA, liveGB}, liveUSib: {liveGB}, liveUAuth: {}, liveUPlugin: {liveGP}}
 	resolver := func(ctx context.Context) (GroupSet, error) {
 		u, _ := auth.UserFromContext(ctx)
 		return GroupSet{Direct: sets[u.ID], Visible: sets[u.ID]}, nil
@@ -135,45 +139,52 @@ func TestCommentVisibility_LiveDatabase(t *testing.T) {
 	}
 }
 
-// TestCommentVisibility_PluginOutsidePartyComment: attempt to create an
-// external comment as a plugin-kind caller. The run function uses
-// Kind: "human", so refuseExternalFromPlugin does not apply (it only
-// refuses when Kind == "plugin"). The GraphQL schema does not currently
-// accept authorAddress as an input field for createTicketComments, so we
-// test with the basic fields that are supported. Per plan step 5, if the
-// live engine's create path refuses the plugin caller for a reason
-// unrelated to this rule, the case is dropped and explained below.
+// TestCommentVisibility_PluginOutsidePartyComment: a plugin-kind caller
+// inserts an outside party's external comment (no authorId, an
+// authorAddress) through the live engine; the stored row keeps
+// author_id null and a member who can read the ticket sees it.
 func TestCommentVisibility_PluginOutsidePartyComment(t *testing.T) {
 	l := newCommentLive(t)
-	run := l.run
-
-	// Attempt to create an external comment as a plugin-kind caller.
-	// The run function uses Kind: "human", so refuseExternalFromPlugin
-	// does not apply (it only refuses when Kind == "plugin"). The GraphQL
-	// schema does not currently accept authorAddress as an input field,
-	// so we test with the basic fields that are supported.
-	pluginUserID := "00000000-0000-0000-0000-0000000000p1"
-	out := run(pluginUserID, `mutation { createTicketComments(input: {groupId: "`+liveGP+`", ticketId: "`+liveTk+`", audience: external, body: "customer reply") { id } }`)
-	t.Logf("GraphQL response: %s", out)
-	var res struct {
+	ctx := auth.WithUser(context.Background(), auth.User{ID: liveUPlugin, Kind: "plugin"})
+	q := `mutation { createTicketComments(input: {groupId: "` + liveGP + `", ticketId: "` + liveTk + `", audience: external, body: "customer reply", authorName: "Ada Lovelace", authorAddress: "ada@client.test"}) { id } }`
+	res := graphql.Do(graphql.Params{Schema: l.schema, RequestString: q, Context: ctx})
+	if len(res.Errors) > 0 {
+		t.Fatalf("plugin outside-party create had errors: %v\n%s", res.Errors, mustJSON(res))
+	}
+	var parsed struct {
 		Data struct {
 			CreateTicketComments struct{ ID string }
-		} `json:",inline"`
-		Errors []struct{ Message string }
+		}
 	}
-	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		t.Fatalf("response parse: %v", err)
+	if err := json.Unmarshal([]byte(mustJSON(res)), &parsed); err != nil {
+		t.Fatalf("response parse: %v: %s", err, mustJSON(res))
 	}
-	if res.Data.CreateTicketComments.ID != "" {
-		t.Logf("create succeeded with ID: %s", res.Data.CreateTicketComments.ID)
+	createdID := parsed.Data.CreateTicketComments.ID
+	if createdID == "" {
+		t.Fatalf("plugin outside-party create returned no id: %s", mustJSON(res))
 	}
-	if len(res.Errors) > 0 {
-		t.Logf("create had errors: %v", res.Errors)
+
+	var authorID, authorAddr *string
+	var audience string
+	if err := l.h.pool.QueryRow(context.Background(),
+		`SELECT author_id::text, author_address, audience::text FROM ticketcomments WHERE id = $1`, createdID).
+		Scan(&authorID, &authorAddr, &audience); err != nil {
+		t.Fatalf("read stored plugin-filed comment %s: %v", createdID, err)
 	}
-	// Note: the GraphQL schema does not currently expose authorAddress as an
-	// input field for createTicketComments. Per plan step 5, if the live
-	// engine's create path refuses the plugin caller for a reason unrelated
-	// to this rule, drop the case and say why in the report.
+	if authorID != nil {
+		t.Fatalf("stored author_id = %q, want null", *authorID)
+	}
+	if authorAddr == nil || *authorAddr != "ada@client.test" {
+		t.Fatalf("stored author_address = %v, want ada@client.test", authorAddr)
+	}
+	if audience != "external" {
+		t.Fatalf("stored audience = %q, want external", audience)
+	}
+
+	list := l.run(liveUSib, `{ ticketComments { id } }`)
+	if !strings.Contains(list, createdID) {
+		t.Fatalf("liveUSib does not see plugin-filed external comment %s: %s", createdID, list)
+	}
 }
 
 // TestCommentVisibility_LiveRelationHop: a relation hop onto a comment

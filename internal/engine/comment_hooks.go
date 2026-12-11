@@ -117,15 +117,14 @@ func (c commentGuard) beforeCreate(ctx context.Context, input map[string]any) er
 	input["audience"] = audience
 
 	// Outside-party exception: a plugin-kind caller may write an external comment
-	// if author_id is nil/empty and author_address is a non-empty string (trimmed).
+	// only when author_id is nil/empty (per isNilValue) and author_address is a
+	// non-empty string after trimming whitespace. A strict string assertion is
+	// used so an explicit nil or a non-string value never qualifies.
 	skipRefusal := false
 	if audience == audienceExternal {
 		if u, ok := auth.UserFromContext(ctx); ok && u.Kind == "plugin" {
-			authorID := ownerIDString(input["author_id"])
-			authorAddressVal, hasAddr := input["author_address"]
-			if hasAddr {
-				addr := strings.TrimSpace(fmt.Sprint(authorAddressVal))
-				if authorID == "" && addr != "" {
+			if isNilValue(input["author_id"]) {
+				if addr, ok := input["author_address"].(string); ok && strings.TrimSpace(addr) != "" {
 					skipRefusal = true
 				}
 			}
