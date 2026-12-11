@@ -77,6 +77,11 @@ type Config struct {
 	// hand-written resolvers that cannot be expressed in the DSL (e.g.
 	// multi-table joins, permission checks, aggregates).
 	ExtraQueries graphql.Fields
+	// ExtraMutations, when non-nil, are merged into the root Mutation type
+	// alongside the auto-generated table mutations. Use this for custom
+	// hand-written resolvers that cannot be expressed in the DSL (e.g.
+	// multi-table writes, permission checks, side effects).
+	ExtraMutations graphql.Fields
 	// Audit, when non-nil, enables the compliance-trail capture: the
 	// central AfterCreate/AfterUpdate/AfterDelete hooks on every table
 	// plus @audited-gated read capture, with the server as sole writer
