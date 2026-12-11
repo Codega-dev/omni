@@ -511,11 +511,19 @@ column; a new fact about a comment gets a column of its own.
   to its author; an `external` comment is visible to anyone who can read the
   ticket. This is a row filter on every read path, not an ABAC rule — see
   [Permissions & scoping](permissions-and-scoping.md#ticketcomments-audience-filter).
-- **What plugins may do.** A plugin-kind user posts notes only: it may not
-  insert or update a comment with `audience = external`, and the refusal says
-  so. An external comment is immutable once inserted — `body`, `audience`,
+- **What plugins may do.** A plugin-kind user posts notes only, with the
+  single outside-party exception below; any other external write is refused
+  and the refusal says so. An external comment is immutable once inserted — `body`, `audience`,
   `audience_group_id`, `parent_id` and the author columns cannot change; the
   resolution columns can.
+- A plugin-kind user may also insert an outside party's message as an external
+  comment: `author_id` is empty, `author_address` is set, and the stored row's
+  `author_id` is null.
+- A plugin-kind user can never write an external comment as itself or as a
+  user.
+- A plugin-kind user can never update an external comment, the resolution
+  columns included, nor turn a note into one.
+- the refusal says "plugins post notes only".
 - **Events.** Inserts, updates and deletes publish `ticketcomments.inserted`
   (etc.) like any table; the mention notices publish `notifications.inserted`.
   Mention sync publishes `ticketcommentmentions.inserted` for each mention

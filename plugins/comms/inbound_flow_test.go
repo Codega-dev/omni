@@ -111,6 +111,10 @@ func TestInboundReplyBecomesExternalComment(t *testing.T) {
 	if c["authorName"] != "Ada Lovelace" || c["authorAddress"] != "ada@client.test" {
 		t.Fatalf("author snapshot = %v", c)
 	}
+	// authorAddress must be non-empty to satisfy the engine's outside-party exception.
+	if c["authorAddress"] == "" {
+		t.Fatal("authorAddress must be non-empty: engine requires non-empty author_address for outside-party exception")
+	}
 	if body := c["body"].(string); body != "Rebooted, still down." {
 		t.Fatalf("body = %q", body)
 	}

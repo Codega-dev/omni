@@ -73,7 +73,9 @@ as a File (`raw_file_id`); upsert the sender into `CommContacts`.
   message with a ticket. Comms itself inserts the comment: `audience
   external`, `author_id` null, `author_name`/`author_address` from the
   contact, `parent_id` the comment of the message it answers (null when
-  that message has none). The body is the text with the signature and
+  that message has none). The engine accepts this insert from the comms
+  plugin because the row's author is an outside party (`author_id` null,
+  `author_address` set). The body is the text with the signature and
   quoted earlier mail (`>` blocks and the "On … wrote:" lead-in)
   stripped, then escaped so no GLFM fence or `{{…}}` sentinel survives.
   Attachments link with `comment_id`; the message row records
