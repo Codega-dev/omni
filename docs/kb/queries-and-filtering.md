@@ -310,6 +310,18 @@ query {
 }
 ```
 
+`/query` refuses any reply whose JSON is larger than `QUERY_REPLY_LIMIT` bytes
+(default 8388608, 8 MiB — see [Configuration](configuration.md)). The refusal is
+HTTP 200 with `"data": null` and one error: its message begins
+"reply is larger than the <limit> byte limit", its `extensions.code` is `REPLY_TOO_LARGE`, and
+`extensions.limit` holds the limit; no part of the oversized reply is sent. The
+remedy is to select fewer fields, add a filter,
+or read in pages with `limit` and `offset`. A list with no `limit` still returns every row:
+there is deliberately no default or maximum `limit`, because the list reply has no
+"there is more" signal — a client that must see every row would read a cut list
+as the whole list. The limit does not apply to the `/mcp` tools (they cut at
+`MCP_RESULT_LIMIT`), to WebSocket subscriptions, or to `/files/`.
+
 ## ltree hierarchy filters
 
 A column whose base type is `ltree` (like `Folders.path`) gets hierarchy operators

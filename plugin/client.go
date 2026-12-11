@@ -19,8 +19,11 @@ const (
 	// finish in seconds.
 	defaultHTTPTimeout = 30 * time.Second
 
-	// maxResponseSize caps the response body read into memory. Page
-	// results are tiny; anything larger is a misbehaving server.
+	// maxResponseSize caps the reply body read into memory. It is the
+	// same number as the server's default QUERY_REPLY_LIMIT (8 MiB),
+	// past which the server answers with a REPLY_TOO_LARGE GraphQL
+	// error instead of the reply; a server set higher needs a client
+	// built with a matching value.
 	maxResponseSize = 8 << 20
 )
 
@@ -219,9 +222,15 @@ func (c *Client) executeWithKey(ctx context.Context, query string, vars map[stri
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
 		return nil, resp.StatusCode, &TransportError{Op: "read-body", Err: err}
+	}
+	if len(raw) > maxResponseSize {
+		return nil, resp.StatusCode, &TransportError{
+			Op:  "decode-envelope",
+			Err: undecodableBody(resp.StatusCode, raw),
+		}
 	}
 
 	var env gqlResponse
@@ -286,11 +295,11 @@ type gqlResponse struct {
 const maxErrorBody = 2000
 
 // undecodableBody describes a reply that is not a GraphQL envelope. It
-// quotes only the start: callers log the error, and a reply cut off at
-// maxResponseSize once wrote 8 MiB per failure into a log.
+// quotes only the start: callers log the error, and quoting a whole
+// over-limit reply once wrote 8 MiB per failure into a log.
 func undecodableBody(status int, raw []byte) error {
 	body := strings.TrimSpace(string(raw))
-	if len(raw) >= maxResponseSize {
+	if len(raw) > maxResponseSize {
 		return fmt.Errorf("HTTP %d: reply is larger than the %d byte limit; ask for fewer rows (starts %q)", status, maxResponseSize, body[:200])
 	}
 	if len(body) > maxErrorBody {

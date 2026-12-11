@@ -773,6 +773,9 @@ func main() {
 	// Authorization header on a handshake — so the WS handler authenticates from
 	// the connection_init payload instead, via this resolver.
 	eng.SetSubscriptionAuthenticator(authenticator.Authenticate)
+	// A /query reply larger than QUERY_REPLY_LIMIT bytes is refused with a
+	// REPLY_TOO_LARGE error instead of being sent.
+	eng.SetQueryReplyLimit(cfg.QueryReplyLimit)
 	// Registration needs the plugin's identity even while it is pending, so
 	// the row records who the operator is approving (see IdentifyPlugin).
 	eng.SetPluginIdentifier(pluginIdentifier(pool, plugins))

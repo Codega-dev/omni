@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"example.com/omni/internal/eventbus"
 )
 
 const (
@@ -144,5 +146,164 @@ func TestMentions_UnchangedBodyIsIdempotentAndRemovalDeletes(t *testing.T) {
 	}
 	if m := len(f.ds.rows["TicketCommentMentions"]); m != 0 {
 		t.Fatalf("mention row not removed: %d left", m)
+	}
+}
+
+// mentionEventSource wraps the stub and records the events mention sync
+// publishes, standing in for a data source that implements EventPublisher.
+type mentionEventSource struct {
+	*stubSource
+	events []eventbus.Event
+}
+
+func (c *mentionEventSource) Publish(_ context.Context, e eventbus.Event) error {
+	c.events = append(c.events, e)
+	return nil
+}
+
+// mentionEventFixture is mentionFixture with the built-in hooks registered
+// against a publishing source: the fixture's own hooks hold the plain
+// stub, which publishes nothing.
+func mentionEventFixture(t *testing.T) (*commentFixture, *mentionEventSource, *Hooks) {
+	t.Helper()
+	f := mentionFixture(t)
+	src := &mentionEventSource{stubSource: f.ds}
+	h := NewHooks()
+	RegisterBuiltinHooks(f.s, src, h)
+	return f, src, h
+}
+
+// mentionTableEvents keeps only the events of the mentions table.
+func mentionTableEvents(src *mentionEventSource) []eventbus.Event {
+	var out []eventbus.Event
+	for _, e := range src.events {
+		if e.ResourceType == "ticketcommentmentions" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestMentions_PluginMentionPublishesInserted(t *testing.T) {
+	f, src, h := mentionEventFixture(t)
+	row := map[string]any{"id": "c-new", "ticket_id": "t-1", "group_id": "g-p", "author_id": "u-1",
+		"body": "hi [@Bot](user:" + uidC + ")"}
+	if err := h.RunAfterCreate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	rows := f.ds.rows["TicketCommentMentions"]
+	if len(rows) != 1 {
+		t.Fatalf("mention rows = %d, want 1", len(rows))
+	}
+	r := rows[0]
+	if r["comment_id"] != "c-new" {
+		t.Errorf("comment_id = %v, want c-new", r["comment_id"])
+	}
+	if r["user_id"] != uidC {
+		t.Errorf("user_id = %v, want %s", r["user_id"], uidC)
+	}
+	evs := mentionTableEvents(src)
+	if len(evs) != 1 {
+		t.Fatalf("ticketcommentmentions events = %d, want 1: %+v", len(evs), evs)
+	}
+	e := evs[0]
+	if e.EventType != "ticketcommentmentions.inserted" {
+		t.Errorf("EventType = %q, want ticketcommentmentions.inserted", e.EventType)
+	}
+	if e.ResourceType != "ticketcommentmentions" {
+		t.Errorf("ResourceType = %q, want ticketcommentmentions", e.ResourceType)
+	}
+	if e.GroupID != "g-p" {
+		t.Errorf("GroupID = %q, want g-p", e.GroupID)
+	}
+	if e.ResourceID != r["id"] {
+		t.Errorf("ResourceID = %q, want the row id %v", e.ResourceID, r["id"])
+	}
+}
+
+func TestMentions_UnchangedMentionsPublishNothing(t *testing.T) {
+	f, src, h := mentionEventFixture(t)
+	row := map[string]any{"id": "c-new", "ticket_id": "t-1", "group_id": "g-p", "author_id": "u-1",
+		"body": "hi [@Bot](user:" + uidC + ")"}
+	if err := h.RunAfterCreate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mentionTableEvents(src)); n != 1 {
+		t.Fatalf("events after create = %d, want 1", n)
+	}
+	row["body"] = "still one note for [@Bot](user:" + uidC + ")"
+	if err := h.RunAfterUpdate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mentionTableEvents(src)); n != 1 {
+		t.Fatalf("events after unchanged re-save = %d, want 1 (no new event)", n)
+	}
+}
+
+func TestMentions_AddedMentionPublishesInsertedForNewUserOnly(t *testing.T) {
+	f, src, h := mentionEventFixture(t)
+	row := map[string]any{"id": "c-new", "ticket_id": "t-1", "group_id": "g-p", "author_id": "u-1",
+		"body": "hi [@Bot](user:" + uidC + ")"}
+	if err := h.RunAfterCreate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	before := len(mentionTableEvents(src))
+	row["body"] = "hi [@Bot](user:" + uidC + ") and [@Ann](user:" + uidA + ")"
+	if err := h.RunAfterUpdate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	evs := mentionTableEvents(src)
+	if len(evs) != before+1 {
+		t.Fatalf("events after adding a mention = %d, want %d (exactly one new)", len(evs), before+1)
+	}
+	e := evs[len(evs)-1]
+	if e.EventType != "ticketcommentmentions.inserted" {
+		t.Errorf("EventType = %q, want ticketcommentmentions.inserted", e.EventType)
+	}
+	wantID := ""
+	for _, r := range f.ds.rows["TicketCommentMentions"] {
+		if r["user_id"] == uidA {
+			wantID, _ = r["id"].(string)
+		}
+	}
+	if wantID == "" {
+		t.Fatalf("no mention row for %s", uidA)
+	}
+	if e.ResourceID != wantID {
+		t.Errorf("ResourceID = %q, want the uidA row id %q", e.ResourceID, wantID)
+	}
+}
+
+func TestMentions_RemovedMentionPublishesDeleted(t *testing.T) {
+	f, src, h := mentionEventFixture(t)
+	row := map[string]any{"id": "c-new", "ticket_id": "t-1", "group_id": "g-p", "author_id": "u-1",
+		"body": "hi [@Bot](user:" + uidC + ") and [@Ann](user:" + uidA + ")"}
+	if err := h.RunAfterCreate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	removedID := ""
+	for _, r := range f.ds.rows["TicketCommentMentions"] {
+		if r["user_id"] == uidC {
+			removedID, _ = r["id"].(string)
+		}
+	}
+	if removedID == "" {
+		t.Fatalf("no mention row for %s", uidC)
+	}
+	before := len(mentionTableEvents(src))
+	row["body"] = "hi [@Ann](user:" + uidA + ")"
+	if err := h.RunAfterUpdate(humanCtx(), f.s.Tables["TicketComments"], row); err != nil {
+		t.Fatal(err)
+	}
+	evs := mentionTableEvents(src)
+	if len(evs) != before+1 {
+		t.Fatalf("events after removing a mention = %d, want %d (exactly one new)", len(evs), before+1)
+	}
+	e := evs[len(evs)-1]
+	if e.EventType != "ticketcommentmentions.deleted" {
+		t.Errorf("EventType = %q, want ticketcommentmentions.deleted", e.EventType)
+	}
+	if e.ResourceID != removedID {
+		t.Errorf("ResourceID = %q, want the removed uidC row id %q", e.ResourceID, removedID)
 	}
 }

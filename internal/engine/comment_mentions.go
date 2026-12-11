@@ -45,9 +45,11 @@ func ParseMentions(body string) []string {
 }
 
 // registerCommentMentions keeps TicketCommentMentions in step with the
-// comment body and notifies each newly mentioned user once. It runs after
-// create and after update; an unchanged body re-derives the same set and
-// so adds no row and no notice.
+// comment body and notifies each newly mentioned user once. Each inserted
+// or deleted mention row is published as a table event
+// (ticketcommentmentions.inserted / .deleted). It runs after create and
+// after update; an unchanged body re-derives the same set and so adds no
+// row, no notice and no event.
 func registerCommentMentions(s ir.Schema, ds DataSource, h *Hooks) {
 	mentions, ok := s.Tables[mentionsTable]
 	if !ok {
@@ -68,6 +70,10 @@ type mentionSync struct {
 	mentions ir.TableDef
 }
 
+// sync re-derives the comment's mention rows from its body: rows of users
+// no longer mentioned and duplicate rows are deleted, each newly mentioned
+// user gets a row. Every inserted or deleted row is published as a table
+// event; a failed publish never fails the write.
 func (m mentionSync) sync(ctx context.Context, row map[string]any) error {
 	commentID := ownerIDString(row["id"])
 	if commentID == "" {
@@ -91,6 +97,7 @@ func (m mentionSync) sync(ctx context.Context, row map[string]any) error {
 			if err := m.ds.Delete(ctx, m.mentions, r["id"]); err != nil {
 				return fmt.Errorf("comment mentions: remove row: %w", err)
 			}
+			maybePublishEvent(ctx, m.ds, m.mentions, "deleted", r)
 			continue
 		}
 		have[uid] = true
@@ -104,9 +111,11 @@ func (m mentionSync) sync(ctx context.Context, row map[string]any) error {
 		if g := ownerIDString(row["group_id"]); g != "" {
 			vals["group_id"] = g
 		}
-		if _, err := m.ds.Insert(ctx, m.mentions, vals, []string{"id"}); err != nil {
+		inserted, err := m.ds.Insert(ctx, m.mentions, vals, AllColumns(m.mentions))
+		if err != nil {
 			return fmt.Errorf("comment mentions: insert row: %w", err)
 		}
+		maybePublishEvent(ctx, m.ds, m.mentions, "inserted", inserted)
 		fresh = append(fresh, uid)
 	}
 	if len(fresh) == 0 {

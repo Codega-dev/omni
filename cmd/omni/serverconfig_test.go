@@ -450,3 +450,22 @@ func TestPluginPermissionsRecordIsAccepted(t *testing.T) {
 		t.Errorf("unexpected warnings: %v", w)
 	}
 }
+
+func TestServerConfigQueryReplyLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		ini  map[string]string
+		want int
+	}{
+		{"empty map", map[string]string{}, 8388608},
+		{`QUERY_REPLY_LIMIT="1000"`, map[string]string{"QUERY_REPLY_LIMIT": "1000"}, 1000},
+		{`QUERY_REPLY_LIMIT="x"`, map[string]string{"QUERY_REPLY_LIMIT": "x"}, 8388608},
+		{`QUERY_REPLY_LIMIT="0"`, map[string]string{"QUERY_REPLY_LIMIT": "0"}, 8388608},
+		{`QUERY_REPLY_LIMIT="-5"`, map[string]string{"QUERY_REPLY_LIMIT": "-5"}, 8388608},
+	}
+	for _, tc := range cases {
+		if got := serverConfigFrom(tc.ini).QueryReplyLimit; got != tc.want {
+			t.Errorf("%s: QueryReplyLimit = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
