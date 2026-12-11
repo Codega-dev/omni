@@ -105,9 +105,11 @@ func (m mentionSync) sync(ctx context.Context, row map[string]any) error {
 		if g := ownerIDString(row["group_id"]); g != "" {
 			vals["group_id"] = g
 		}
-		if _, err := m.ds.Insert(ctx, m.mentions, vals, []string{"id"}); err != nil {
+		inserted, err := m.ds.Insert(ctx, m.mentions, vals, AllColumns(m.mentions))
+		if err != nil {
 			return fmt.Errorf("comment mentions: insert row: %w", err)
 		}
+		maybePublishEvent(ctx, m.ds, m.mentions, "inserted", inserted)
 		fresh = append(fresh, uid)
 	}
 	if len(fresh) == 0 {
