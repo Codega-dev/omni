@@ -767,6 +767,12 @@ func AllColumns(t ir.TableDef) []string {
 	return out
 }
 
+// isWideBase reports whether a column of the given base type is wide:
+// wide columns are fetched in a multi-row read only when needed.
+func isWideBase(base string) bool {
+	return base == "text" || base == "jsonb" || base == "vector"
+}
+
 // joinColumns turns a column slice into "a, b, c" with no quoting. The
 // codegen DSL forbids identifiers that need quoting, so this is safe
 // without escaping.
