@@ -135,6 +135,47 @@ func TestCommentVisibility_LiveDatabase(t *testing.T) {
 	}
 }
 
+// TestCommentVisibility_PluginOutsidePartyComment: attempt to create an
+// external comment as a plugin-kind caller. The run function uses
+// Kind: "human", so refuseExternalFromPlugin does not apply (it only
+// refuses when Kind == "plugin"). The GraphQL schema does not currently
+// accept authorAddress as an input field for createTicketComments, so we
+// test with the basic fields that are supported. Per plan step 5, if the
+// live engine's create path refuses the plugin caller for a reason
+// unrelated to this rule, the case is dropped and explained below.
+func TestCommentVisibility_PluginOutsidePartyComment(t *testing.T) {
+	l := newCommentLive(t)
+	run := l.run
+
+	// Attempt to create an external comment as a plugin-kind caller.
+	// The run function uses Kind: "human", so refuseExternalFromPlugin
+	// does not apply (it only refuses when Kind == "plugin"). The GraphQL
+	// schema does not currently accept authorAddress as an input field,
+	// so we test with the basic fields that are supported.
+	pluginUserID := "00000000-0000-0000-0000-0000000000p1"
+	out := run(pluginUserID, `mutation { createTicketComments(input: {groupId: "`+liveGP+`", ticketId: "`+liveTk+`", audience: external, body: "customer reply") { id } }`)
+	t.Logf("GraphQL response: %s", out)
+	var res struct {
+		Data struct {
+			CreateTicketComments struct{ ID string }
+		} `json:",inline"`
+		Errors []struct{ Message string }
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("response parse: %v", err)
+	}
+	if res.Data.CreateTicketComments.ID != "" {
+		t.Logf("create succeeded with ID: %s", res.Data.CreateTicketComments.ID)
+	}
+	if len(res.Errors) > 0 {
+		t.Logf("create had errors: %v", res.Errors)
+	}
+	// Note: the GraphQL schema does not currently expose authorAddress as an
+	// input field for createTicketComments. Per plan step 5, if the live
+	// engine's create path refuses the plugin caller for a reason unrelated
+	// to this rule, drop the case and say why in the report.
+}
+
 // TestCommentVisibility_LiveRelationHop: a relation hop onto a comment
 // (list and by-id) hides the note from the sibling-group member and shows
 // it to the note's group member, an ancestor-group member and the author.

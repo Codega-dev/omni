@@ -179,3 +179,32 @@ func TestCommentHooks_PluginPostsNotesOnly(t *testing.T) {
 		t.Fatalf("plugin note refused: %v", err)
 	}
 }
+
+func TestCommentHooks_PluginFilesOutsidePartyComment(t *testing.T) {
+	f := newCommentFixture(t)
+	plug := auth.WithUser(context.Background(), auth.User{ID: "p-1", Kind: "plugin"})
+
+	// (a) Create with author_id absent, author_address set → allowed, author_id absent after
+	in := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": "ada@client.test"}
+	if err := f.create(plug, "TicketComments", in); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !isNilValue(in["author_id"]) {
+		t.Fatalf("author_id should be absent/nil after create, got %v", in["author_id"])
+	}
+
+	// (b) Same input with author_id p-1 → refused
+	in2 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": "ada@client.test", "author_id": "p-1"}
+	err := f.create(plug, "TicketComments", in2)
+	wantErr(t, err, "plugins post notes only")
+
+	// (c) Same input with another user's id u-1 → refused
+	in3 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply", "author_name": "Ada Lovelace", "author_address": "ada@client.test", "author_id": "u-1"}
+	err = f.create(plug, "TicketComments", in3)
+	wantErr(t, err, "plugins post notes only")
+
+	// (d) Same input with neither author_id nor author_address → refused
+	in4 := map[string]any{"ticket_id": "t-1", "group_id": "g-p", "audience": "external", "body": "customer reply"}
+	err = f.create(plug, "TicketComments", in4)
+	wantErr(t, err, "plugins post notes only")
+}

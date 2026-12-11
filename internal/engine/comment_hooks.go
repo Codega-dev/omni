@@ -49,7 +49,8 @@ func hasCommentColumns(s ir.Schema) (ir.TableDef, bool) {
 //     clears both when it is cleared.
 //   - an external comment is immutable apart from the resolution columns.
 //   - a plugin-kind caller may post notes only: audience = external is
-//     refused on insert and update.
+//     refused on insert unless author_id is nil/empty and author_address is
+//     set (outside-party exception); always refused on update.
 //   - TicketAttachments.comment_id must name a comment of the same ticket.
 func registerCommentHooks(s ir.Schema, ds DataSource, h *Hooks) {
 	comments, ok := hasCommentColumns(s)
@@ -114,8 +115,27 @@ func (c commentGuard) beforeCreate(ctx context.Context, input map[string]any) er
 		audience = fmt.Sprint(v)
 	}
 	input["audience"] = audience
-	if err := refuseExternalFromPlugin(ctx, audience); err != nil {
-		return err
+
+	// Outside-party exception: a plugin-kind caller may write an external comment
+	// if author_id is nil/empty and author_address is a non-empty string (trimmed).
+	skipRefusal := false
+	if audience == audienceExternal {
+		if u, ok := auth.UserFromContext(ctx); ok && u.Kind == "plugin" {
+			authorID := ownerIDString(input["author_id"])
+			authorAddressVal, hasAddr := input["author_address"]
+			if hasAddr {
+				addr := strings.TrimSpace(fmt.Sprint(authorAddressVal))
+				if authorID == "" && addr != "" {
+					skipRefusal = true
+				}
+			}
+		}
+	}
+
+	if !skipRefusal {
+		if err := refuseExternalFromPlugin(ctx, audience); err != nil {
+			return err
+		}
 	}
 	ticketID := ownerIDString(input["ticket_id"])
 
@@ -243,7 +263,10 @@ func stampResolution(ctx context.Context, input map[string]any) {
 	}
 }
 
-// refuseExternalFromPlugin enforces "plugins post notes only".
+// refuseExternalFromPlugin enforces the rule that external comments require
+// an outside party (author_id nil/empty, author_address set). A plugin-kind
+// caller is refused on insert when those conditions are not met, and always
+// refused on update when audience is external.
 func refuseExternalFromPlugin(ctx context.Context, audience string) error {
 	if audience != audienceExternal {
 		return nil

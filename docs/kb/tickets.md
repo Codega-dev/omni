@@ -516,6 +516,14 @@ column; a new fact about a comment gets a column of its own.
   so. An external comment is immutable once inserted — `body`, `audience`,
   `audience_group_id`, `parent_id` and the author columns cannot change; the
   resolution columns can.
+- A plugin-kind user may also insert an outside party's message as an external
+  comment: `author_id` is empty, `author_address` is set, and the stored row's
+  `author_id` is null.
+- A plugin-kind user can never write an external comment as itself or as a
+  user.
+- A plugin-kind user can never update an external comment, the resolution
+  columns included, nor turn a note into one.
+- the refusal says "plugins post notes only".
 - **Events.** Inserts, updates and deletes publish `ticketcomments.inserted`
   (etc.) like any table; the mention notices publish `notifications.inserted`.
   Mention sync publishes `ticketcommentmentions.inserted` for each mention
