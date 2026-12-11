@@ -4,135 +4,576 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/graphql-go/graphql"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/omni/gen/ir"
+	"example.com/omni/generated/bootstrap"
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/engine"
 	"example.com/omni/internal/permissions"
-	"example.com/omni/gen/parser"
-	"example.com/omni/generated/bootstrap"
-
-	"github.com/graphql-go/graphql"
+	"example.com/omni/internal/storage"
 )
 
-func tempFullPool(t *testing.T) *pgxpool.Pool {
-	pool := selfMigratePool(t)
+func personalPoolAndIR(t *testing.T) (*pgxpool.Pool, ir.Schema) {
+	t.Helper()
 	ctx := context.Background()
+	pool := selfMigratePool(t)
 	bootCfg := testBootConfig(t, "", "")
-	if _, err := loadSchemaIR(ctx, pool, shippedSchemaDir, testLogger(), false, bootCfg); err != nil {
+	irSchema, err := loadSchemaIR(ctx, pool, shippedSchemaDir, testLogger(), false, bootCfg)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := bootstrap.Run(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	return pool
+	return pool, irSchema
 }
 
-func TestTempPersonalGroup(t *testing.T) {
-	pool := tempFullPool(t)
-	ctx := context.Background()
-	var orgID, userID string
-	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&orgID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('u@example.com','User','human') RETURNING id::text`).Scan(&userID); err != nil {
-		t.Fatal(err)
-	}
-	var roleID string
-	if err := pool.QueryRow(ctx, `SELECT id::text FROM grouproles WHERE group_id = (SELECT id FROM groups WHERE path='system'::ltree) AND name='system_admin'`).Scan(&roleID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid, (SELECT id FROM groups WHERE path='system.acme'::ltree), (SELECT id FROM grouproles WHERE group_id=(SELECT id FROM groups WHERE path='system'::ltree) AND name='system_admin'))`, userID); err != nil {
-		t.Fatal(err)
-	}
-	const dsl = `
-table Users {
-  id uuid pk default(gen_random_uuid())
-  email text ?
-  name text ?
-  kind text default('human')
-}
-table Groups {
-  id uuid pk default(gen_random_uuid())
-  name text
-  kind text default('user')
-  path ltree ?
-  owner_user_id uuid ? ->Users.id
-  org_id uuid ? ->Groups.id
-}
-table GroupRoles {
-  id uuid pk default(gen_random_uuid())
-  group_id uuid ->Groups.id
-  name text
-}
-table Memberships {
-  id uuid pk default(gen_random_uuid())
-  user_id uuid ->Users.id
-  group_id uuid ->Groups.id
-  group_role_id uuid ->GroupRoles.id
-}
-`
-	irSchema, err := parser.Parse("test", []byte(dsl))
+func personalEngine(t *testing.T, pool *pgxpool.Pool, irSchema ir.Schema) *engine.Engine {
+	t.Helper()
+	storage.SetCredentials(storage.Credentials{"B2_KEY_ID": "dummy", "B2_APP_KEY": "dummy"})
+	permEng := permissions.New(resolvePermissions(pool))
+	eng, err := engine.New(engine.Config{
+		IR:             irSchema,
+		Pool:           pool,
+		Groups:         groupResolver(pool),
+		Permissions:    permEng,
+		WriteScope:     writeScope{db: pool},
+		RoleHolders:    resolveRoleHolders(pool),
+		ExtraMutations: graphql.Fields{"ensurePersonalGroup": ensurePersonalGroupField(pool)},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := engine.New(engine.Config{IR: irSchema, Pool: pool, Groups: groupResolver(pool), ExtraMutations: graphql.Fields{"ensurePersonalGroup": ensurePersonalGroupField(pool)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
-	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: `mutation { ensurePersonalGroup(groupId: "` + orgID + `") }`})
-	if len(res.Errors) > 0 {
-		t.Fatalf("mutation: %v", res.Errors)
-	}
-	t.Logf("result=%v", res.Data)
+	return eng
 }
 
-func TestTempPersonalVisibility(t *testing.T) {
-	pool := tempFullPool(t)
-	ctx := context.Background()
-	// org
-	var orgID string
-	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&orgID); err != nil {
+func countGroups(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM groups`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	// user
+	return n
+}
+
+func TestEnsurePersonalGroupCreatesOnceUnderOrg(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var acmeID, teamID, toporgID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&acmeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('team','user','system.acme.team') RETURNING id::text`).Scan(&teamID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('toporg','user','toporg') RETURNING id::text`).Scan(&toporgID); err != nil {
+		t.Fatal(err)
+	}
 	var userID string
 	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('u@example.com','User','human') RETURNING id::text`).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
-	// role in org with ticket read/write
-	var roleID string
-	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'manager') RETURNING id::text`, orgID).Scan(&roleID); err != nil {
+	var acmeRoleID, toporgRoleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, acmeID).Scan(&acmeRoleID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO rolepermissions(group_role_id, resource, action, effect) VALUES ($1::uuid,'tickets','read','allow'),($1::uuid,'tickets','write','allow')`, roleID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, toporgID).Scan(&toporgRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, userID, acmeID, acmeRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, userID, toporgID, toporgRoleID); err != nil {
+		t.Fatal(err)
+	}
+
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+
+	// acme case via sub-group
+	before := countGroups(t, pool)
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, teamID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("acme mutation: %v", res.Errors)
+	}
+	firstID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+	var kind, path, ownerID, orgID string
+	if err := pool.QueryRow(ctx, `SELECT kind, path::text, owner_user_id::text, org_id::text FROM groups WHERE id=$1::uuid`, firstID).Scan(&kind, &path, &ownerID, &orgID); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "personal" {
+		t.Errorf("kind=%s", kind)
+	}
+	if orgID != acmeID {
+		t.Errorf("org_id=%s want %s", orgID, acmeID)
+	}
+	if ownerID != userID {
+		t.Errorf("owner=%s", ownerID)
+	}
+	if !strings.HasPrefix(path, "system.acme.") || strings.Count(path, ".") != 2 {
+		t.Errorf("path=%s", path)
+	}
+	res2 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, teamID)})
+	if len(res2.Errors) > 0 {
+		t.Fatalf("acme mutation2: %v", res2.Errors)
+	}
+	if fmt.Sprint(res2.Data.(map[string]any)["ensurePersonalGroup"]) != firstID {
+		t.Errorf("acme second id mismatch")
+	}
+	if countGroups(t, pool) != before+1 {
+		t.Errorf("acme group count changed")
+	}
+
+	// toporg case
+	before2 := countGroups(t, pool)
+	res3 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, toporgID)})
+	if len(res3.Errors) > 0 {
+		t.Fatalf("toporg mutation: %v", res3.Errors)
+	}
+	topPersonalID := fmt.Sprint(res3.Data.(map[string]any)["ensurePersonalGroup"])
+	var kind2, path2, ownerID2, orgID2 string
+	if err := pool.QueryRow(ctx, `SELECT kind, path::text, owner_user_id::text, org_id::text FROM groups WHERE id=$1::uuid`, topPersonalID).Scan(&kind2, &path2, &ownerID2, &orgID2); err != nil {
+		t.Fatal(err)
+	}
+	if kind2 != "personal" {
+		t.Errorf("kind2=%s", kind2)
+	}
+	if orgID2 != toporgID {
+		t.Errorf("org_id2=%s", orgID2)
+	}
+	if ownerID2 != userID {
+		t.Errorf("owner2=%s", ownerID2)
+	}
+	if !strings.HasPrefix(path2, "toporg.") || strings.Count(path2, ".") != 1 {
+		t.Errorf("path2=%s", path2)
+	}
+	res4 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, toporgID)})
+	if len(res4.Errors) > 0 {
+		t.Fatalf("toporg mutation2: %v", res4.Errors)
+	}
+	if fmt.Sprint(res4.Data.(map[string]any)["ensurePersonalGroup"]) != topPersonalID {
+		t.Errorf("toporg second id mismatch")
+	}
+	if countGroups(t, pool) != before2+1 {
+		t.Errorf("toporg group count changed")
+	}
+}
+
+func TestEnsurePersonalGroupConcurrentFirstCalls(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var orgID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	var userID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('u@example.com','User','human') RETURNING id::text`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	var roleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, orgID).Scan(&roleID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, userID, orgID, roleID); err != nil {
 		t.Fatal(err)
 	}
-	// personal group owned by user under org
-	personalID := ""
-	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path, owner_user_id, org_id) VALUES ('personal','personal','system.acme.personal',$1::uuid,$2::uuid) RETURNING id::text`, userID, orgID).Scan(&personalID); err != nil {
+
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+	var ids []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, orgID)})
+			if len(res.Errors) > 0 {
+				t.Errorf("concurrent err: %v", res.Errors)
+				return
+			}
+			id := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+			mu.Lock()
+			ids = append(ids, id)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(ids) != 2 {
+		t.Fatalf("got %d results", len(ids))
+	}
+	if ids[0] != ids[1] {
+		t.Errorf("ids differ: %v", ids)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM groups WHERE owner_user_id=$1::uuid AND org_id=$2::uuid`, userID, orgID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	// resolvePermissions should reach personal target
-	perms := permissions.New(resolvePermissions(pool))
-	ok, err := perms.Authorize(ctx, permissions.Request{UserID: userID, ResourceType: "tickets", Action: "read", TargetPath: "system.acme.personal"})
-	if err != nil || !ok {
-		t.Fatalf("read personal: ok=%v err=%v", ok, err)
+	if count != 1 {
+		t.Errorf("count=%d want 1", count)
 	}
-	ok, err = perms.Authorize(ctx, permissions.Request{UserID: userID, ResourceType: "tickets", Action: "write", TargetPath: "system.acme.personal"})
-	if err != nil || !ok {
-		t.Fatalf("write personal: ok=%v err=%v", ok, err)
+}
+
+func TestEnsurePersonalGroupNeedsNoGroupGrants(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var orgID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&orgID); err != nil {
+		t.Fatal(err)
 	}
-	// resolveRoleHolders target personal
-	held, err := resolveRoleHolders(pool)(ctx, userID, []string{"manager"}, "system.acme.personal")
-	if err != nil || len(held) == 0 {
-		t.Fatalf("roleholders personal: %v %v", held, err)
+	var userID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('u@example.com','User','human') RETURNING id::text`).Scan(&userID); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("ok held=%v", held)
+	var roleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, orgID).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, userID, orgID, roleID); err != nil {
+		t.Fatal(err)
+	}
+
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, orgID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("direct: %v", res.Errors)
+	}
+
+	delegatedCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human", Actor: "plugin:foo"})
+	res2 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: delegatedCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, orgID)})
+	if len(res2.Errors) > 0 {
+		t.Fatalf("delegated: %v", res2.Errors)
+	}
+}
+
+func TestEnsurePersonalGroupRefusesNonPersons(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var orgID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	var pluginUserID, serviceUserID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, kind) VALUES ('plugin@example.com','plugin') RETURNING id::text`).Scan(&pluginUserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, kind) VALUES ('svc@example.com','service') RETURNING id::text`).Scan(&serviceUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	pluginCtx := auth.WithUser(ctx, auth.User{ID: pluginUserID, Kind: "plugin"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: pluginCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, orgID)})
+	if len(res.Errors) == 0 {
+		t.Error("plugin: expected refusal")
+	}
+
+	serviceCtx := auth.WithUser(ctx, auth.User{ID: serviceUserID, Kind: "service"})
+	res2 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: serviceCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, orgID)})
+	if len(res2.Errors) == 0 {
+		t.Error("service: expected refusal")
+	}
+
+	res3 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: ctx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, orgID)})
+	if len(res3.Errors) == 0 {
+		t.Error("anon: expected refusal")
+	}
+}
+
+func TestEnsurePersonalGroupDefaultsToBillingGroup(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var acmeID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&acmeID); err != nil {
+		t.Fatal(err)
+	}
+	var userID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('u@example.com','User','human') RETURNING id::text`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	var roleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, acmeID).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, userID, acmeID, roleID); err != nil {
+		t.Fatal(err)
+	}
+
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: `mutation { ensurePersonalGroup }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("default: %v", res.Errors)
+	}
+	id := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+	var orgID string
+	if err := pool.QueryRow(ctx, `SELECT org_id::text FROM groups WHERE id=$1::uuid`, id).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	if orgID != acmeID {
+		t.Errorf("org_id=%s want %s", orgID, acmeID)
+	}
+
+	// no billing group user
+	var org2ID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('other','user','system.other') RETURNING id::text`).Scan(&org2ID); err != nil {
+		t.Fatal(err)
+	}
+	var user2ID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('u2@example.com','User2','human') RETURNING id::text`).Scan(&user2ID); err != nil {
+		t.Fatal(err)
+	}
+	var r2, r3 string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, acmeID).Scan(&r2); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, org2ID).Scan(&r3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, user2ID, acmeID, r2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, user2ID, org2ID, r3); err != nil {
+		t.Fatal(err)
+	}
+
+	user2Ctx := auth.WithUser(ctx, auth.User{ID: user2ID, Kind: "human"})
+	res2 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: user2Ctx, RequestString: `mutation { ensurePersonalGroup }`})
+	if len(res2.Errors) == 0 {
+		t.Error("expected refusal for no billing group")
+	} else if !strings.Contains(res2.Errors[0].Error(), "no billing group") {
+		t.Errorf("error missing phrase: %v", res2.Errors)
+	}
+}
+
+func TestPersonalGroupTicketVisibility(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var acmeID, salesID, supportID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&acmeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('sales','user','system.acme.sales') RETURNING id::text`).Scan(&salesID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('support','user','system.acme.support') RETURNING id::text`).Scan(&supportID); err != nil {
+		t.Fatal(err)
+	}
+
+	var ownerID, supportUserID, orgUserID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('owner@example.com','Owner','human') RETURNING id::text`).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('support@example.com','Support','human') RETURNING id::text`).Scan(&supportUserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('org@example.com','Org','human') RETURNING id::text`).Scan(&orgUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	// roles
+	var salesRoleID, supportRoleID, acmeRoleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'salesrole') RETURNING id::text`, salesID).Scan(&salesRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'supportrole') RETURNING id::text`, supportID).Scan(&supportRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'acmerole') RETURNING id::text`, acmeID).Scan(&acmeRoleID); err != nil {
+		t.Fatal(err)
+	}
+	// rolepermissions: sales read+write tickets; support read tickets; acme read tickets
+	if _, err := pool.Exec(ctx, `INSERT INTO rolepermissions(group_role_id, resource, action, effect) VALUES ($1::uuid,'tickets','read','allow'),($1::uuid,'tickets','write','allow')`, salesRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rolepermissions(group_role_id, resource, action, effect) VALUES ($1::uuid,'tickets','read','allow')`, supportRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rolepermissions(group_role_id, resource, action, effect) VALUES ($1::uuid,'tickets','read','allow')`, acmeRoleID); err != nil {
+		t.Fatal(err)
+	}
+	// memberships
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, ownerID, salesID, salesRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, supportUserID, supportID, supportRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, orgUserID, acmeID, acmeRoleID); err != nil {
+		t.Fatal(err)
+	}
+
+	// workflow state
+	var stateID string
+	if err := pool.QueryRow(ctx, `INSERT INTO workflowstates(ticket_kind, name, category, state_type, turn, is_initial) VALUES ('ticket','open','open','todo','human',true) RETURNING id::text`).Scan(&stateID); err != nil {
+		t.Fatal(err)
+	}
+
+	// owner creates personal group under acme via sales
+	ownerCtx := auth.WithUser(ctx, auth.User{ID: ownerID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: ownerCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, salesID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("ensurePersonalGroup: %v", res.Errors)
+	}
+	personalID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+
+	// create ticket in personal group
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: ownerCtx, RequestString: fmt.Sprintf(`mutation { createTickets(input: {groupId: "%s", title: "secret", stateId: "%s"}) { id title } }`, personalID, stateID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("create ticket: %v", res.Errors)
+	}
+
+	// owner reads back
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: ownerCtx, RequestString: `{ tickets { id title groupId } }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("owner read: %v", res.Errors)
+	}
+	b, _ := json.Marshal(res.Data)
+	if !strings.Contains(string(b), personalID) || !strings.Contains(string(b), "secret") {
+		t.Errorf("owner did not read ticket: %s", b)
+	}
+
+	// support member cannot read
+	supportCtx := auth.WithUser(ctx, auth.User{ID: supportUserID, Kind: "human"})
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: supportCtx, RequestString: `{ tickets { id title groupId } }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("support read: %v", res.Errors)
+	}
+	b, _ = json.Marshal(res.Data)
+	if strings.Contains(string(b), personalID) || strings.Contains(string(b), "secret") {
+		t.Errorf("support read personal ticket: %s", b)
+	}
+
+	// direct org member with ticket read can read
+	orgCtx := auth.WithUser(ctx, auth.User{ID: orgUserID, Kind: "human"})
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: orgCtx, RequestString: `{ tickets { id title groupId } }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("org read: %v", res.Errors)
+	}
+	b, _ = json.Marshal(res.Data)
+	if !strings.Contains(string(b), personalID) || !strings.Contains(string(b), "secret") {
+		t.Errorf("org member did not read ticket: %s", b)
+	}
+}
+
+func TestPersonalGroupIsClosed(t *testing.T) {
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var acmeID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('acme','user','system.acme') RETURNING id::text`).Scan(&acmeID); err != nil {
+		t.Fatal(err)
+	}
+
+	var adminID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, kind) VALUES ('admin@example.com','human') RETURNING id::text`).Scan(&adminID); err != nil {
+		t.Fatal(err)
+	}
+	var adminRoleID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM grouproles WHERE group_id=(SELECT id FROM groups WHERE path='system'::ltree) AND name='system_admin'`).Scan(&adminRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid, (SELECT id FROM groups WHERE path='system'::ltree), $2::uuid)`, adminID, adminRoleID); err != nil {
+		t.Fatal(err)
+	}
+
+	var personID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, kind) VALUES ('person@example.com','human') RETURNING id::text`).Scan(&personID); err != nil {
+		t.Fatal(err)
+	}
+	var memberRoleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'member') RETURNING id::text`, acmeID).Scan(&memberRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, personID, acmeID, memberRoleID); err != nil {
+		t.Fatal(err)
+	}
+
+	personCtx := auth.WithUser(ctx, auth.User{ID: personID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: personCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, acmeID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("ensure: %v", res.Errors)
+	}
+	personalID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+
+	var personalPath string
+	if err := pool.QueryRow(ctx, `SELECT path::text FROM groups WHERE id=$1::uuid`, personalID).Scan(&personalPath); err != nil {
+		t.Fatal(err)
+	}
+
+	var otherGroupID string
+	if err := pool.QueryRow(ctx, `INSERT INTO groups(name, kind, path) VALUES ('other','user','system.other') RETURNING id::text`).Scan(&otherGroupID); err != nil {
+		t.Fatal(err)
+	}
+
+	adminCtx := auth.WithUser(ctx, auth.User{ID: adminID, Kind: "human"})
+
+	// membership in personal group refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { createMemberships(input: {userId: "%s", groupId: "%s", groupRoleId: "%s"}) { id } }`, personID, personalID, memberRoleID)})
+	if len(res.Errors) == 0 {
+		t.Error("membership in personal group: expected refusal")
+	}
+
+	// create group under personal refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { createGroups(input: {name: "child", path: "%s.child"}) { id } }`, personalPath)})
+	if len(res.Errors) == 0 {
+		t.Error("create under personal: expected refusal")
+	}
+
+	// move group under personal refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { updateGroups(id: "%s", input: {path: "%s.moved"}) { id } }`, otherGroupID, personalPath)})
+	if len(res.Errors) == 0 {
+		t.Error("move under personal: expected refusal")
+	}
+
+	// move personal group itself refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { updateGroups(id: "%s", input: {path: "system.other.moved"}) { id } }`, personalID)})
+	if len(res.Errors) == 0 {
+		t.Error("move personal group: expected refusal")
+	}
+
+	// set kind personal refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: `mutation { createGroups(input: {name: "x", path: "system.acme.x", kind: "personal"}) { id } }`})
+	if len(res.Errors) == 0 {
+		t.Error("set kind personal: expected refusal")
+	}
+
+	// set owner_user_id refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { createGroups(input: {name: "x", path: "system.acme.x", ownerUserId: "%s"}) { id } }`, personID)})
+	if len(res.Errors) == 0 {
+		t.Error("set owner_user_id: expected refusal")
+	}
+
+	// set org_id refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { createGroups(input: {name: "x", path: "system.acme.x", orgId: "%s"}) { id } }`, acmeID)})
+	if len(res.Errors) == 0 {
+		t.Error("set org_id: expected refusal")
+	}
+
+	// users billing_group_id to personal refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { updateUsers(id: "%s", input: {billingGroupId: "%s"}) { id } }`, personID, personalID)})
+	if len(res.Errors) == 0 {
+		t.Error("billing_group_id personal: expected refusal")
+	}
 }
