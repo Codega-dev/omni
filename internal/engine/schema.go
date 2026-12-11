@@ -809,7 +809,7 @@ func (b *schemaBuilder) listField(t ir.TableDef, obj *graphql.Object) *graphql.F
 			if err := b.hooks.RunBeforeList(p.Context, t, &opt); err != nil {
 				return nil, err
 			}
-			rows, err := b.ds.List(p.Context, t, AllColumns(t), opt)
+			rows, err := b.ds.List(p.Context, t, projectionFor(b.s, t, selectionSetsOf(p.Info.FieldASTs), p.Info.Fragments), opt)
 			if err != nil {
 				return nil, err
 			}
@@ -844,6 +844,7 @@ func (b *schemaBuilder) prefetchRelations(p graphql.ResolveParams, t ir.TableDef
 		return nil
 	}
 	selected := selectedRelations(p.Info.FieldASTs, p.Info.Fragments)
+	parentSets := selectionSetsOf(p.Info.FieldASTs)
 	for i := range t.Fields {
 		f := &t.Fields[i]
 		if f.References == nil {
@@ -858,7 +859,7 @@ func (b *schemaBuilder) prefetchRelations(p graphql.ResolveParams, t ir.TableDef
 			continue
 		}
 		target := b.s.Tables[f.References.Table]
-		fetched, err := b.ds.LookupByIDs(p.Context, target, AllColumns(target), ids)
+		fetched, err := b.ds.LookupByIDs(p.Context, target, projectionFor(b.s, target, childSelectionSets(parentSets, p.Info.Fragments, relName), p.Info.Fragments), ids)
 		if err != nil {
 			return err
 		}
