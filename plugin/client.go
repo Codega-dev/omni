@@ -222,9 +222,15 @@ func (c *Client) executeWithKey(ctx context.Context, query string, vars map[stri
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
 		return nil, resp.StatusCode, &TransportError{Op: "read-body", Err: err}
+	}
+	if len(raw) > maxResponseSize {
+		return nil, resp.StatusCode, &TransportError{
+			Op:  "decode-envelope",
+			Err: undecodableBody(resp.StatusCode, raw),
+		}
 	}
 
 	var env gqlResponse
