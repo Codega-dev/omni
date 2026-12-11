@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,6 +44,11 @@ type Engine struct {
 	src DataSource
 	hub hubAdapter
 	mu  sync.Mutex // serialises Reload's swap
+
+	// queryReplyLimit caps the bytes HTTPHandler sends for one reply. Zero
+	// or negative means no limit. Set before serving via
+	// SetQueryReplyLimit.
+	queryReplyLimit int
 }
 
 // Config is the bundle of dependencies New needs.
@@ -307,8 +313,56 @@ func (e *Engine) HTTPHandler() http.Handler {
 		ctx := WithAuditRequest(r.Context(), r.RemoteAddr, "graphql")
 		result := e.execute(ctx, req.Query, req.Variables, req.OperationName)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(result)
+		if e.queryReplyLimit <= 0 {
+			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		var buf bytes.Buffer
+		lw := &replyLimitWriter{buf: &buf, limit: e.queryReplyLimit}
+		if err := json.NewEncoder(lw).Encode(result); err != nil {
+			userID := ""
+			if u, ok := auth.UserFromContext(r.Context()); ok {
+				userID = u.ID
+			}
+			q := []rune(req.Query)
+			if len(q) > 200 {
+				q = q[:200]
+			}
+			slog.Default().Warn("query reply refused: too large",
+				"user_id", userID,
+				"limit", e.queryReplyLimit,
+				"query", string(q),
+			)
+			body := fmt.Sprintf(`{"data":null,"errors":[{"message":"reply is larger than the %d byte limit: select fewer fields, add a filter, or read in pages with limit and offset","extensions":{"code":"%s","limit":%d}}]}`,
+				e.queryReplyLimit, CodeReplyTooLarge, e.queryReplyLimit)
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		_, _ = w.Write(buf.Bytes())
 	})
+}
+
+// CodeReplyTooLarge is the GraphQL error code, carried in
+// extensions.code, that HTTPHandler returns when a reply exceeds the
+// limit set by SetQueryReplyLimit.
+const CodeReplyTooLarge = "REPLY_TOO_LARGE"
+
+// errReplyTooLarge is the sentinel replyLimitWriter returns once a write
+// would take the buffered total past its limit.
+var errReplyTooLarge = fmt.Errorf("reply is larger than the byte limit")
+
+// replyLimitWriter buffers writes and refuses, without keeping anything
+// more, the first write that would take the buffered total past limit.
+type replyLimitWriter struct {
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (w *replyLimitWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.limit {
+		return 0, errReplyTooLarge
+	}
+	return w.buf.Write(p)
 }
 
 // Execute runs one GraphQL document against the currently-served schema with
@@ -328,6 +382,11 @@ func (e *Engine) execute(ctx context.Context, query string, vars map[string]any,
 		Context:        ctx,
 	})
 }
+
+// SetQueryReplyLimit caps the size of a /query reply: HTTPHandler refuses
+// a reply whose JSON encoding is larger than n bytes. n <= 0, or never
+// calling it, applies no limit. Call it before serving.
+func (e *Engine) SetQueryReplyLimit(n int) { e.queryReplyLimit = n }
 
 // SetSubscriptionAuthenticator wires the token→user resolver the WebSocket
 // handler uses to authenticate a connection from its connection_init payload.
