@@ -60,10 +60,12 @@ mutated row's id, and `groupID` (and the owner on a `@personal` table) is
 carried on every action, including delete — the resolver reads the row before
 removing it so a subscriber can still tell whose row went away.
 
-Two other publishers add events of their own: a typed ticket write also fires
-the kind channel (`bugs.updated` beside `tickets.updated`), and the audit trail
+Three other publishers add events of their own: a typed ticket write also fires
+the kind channel (`bugs.updated` beside `tickets.updated`), the audit trail
 announces each trail row as `auditevents.inserted` (see
-[Audit trail](audit-trail.md)). The trail never speaks for the table it
+[Audit trail](audit-trail.md)), and comment-mention sync publishes
+`ticketcommentmentions.inserted` / `ticketcommentmentions.deleted` for the
+mention rows it writes. The trail never speaks for the table it
 recorded, and a permission denial produces a trail event only.
 
 ## Subscribing to a table
