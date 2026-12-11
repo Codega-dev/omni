@@ -118,6 +118,9 @@ func (b *schemaBuilder) build() (graphql.Schema, error) {
 	}
 	mf := b.mutationFields()
 	for name, field := range b.extraMutations {
+		if _, exists := mf[name]; exists {
+			return graphql.Schema{}, fmt.Errorf("extra mutation %q collides with generated mutation", name)
+		}
 		mf[name] = field
 	}
 	cfg := graphql.SchemaConfig{
