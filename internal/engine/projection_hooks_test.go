@@ -257,3 +257,59 @@ func TestProjection_HooksSameRows(t *testing.T) {
 		}
 	})
 }
+
+// TestProjection_AfterReadColumnsNarrow pins the finding behind the
+// projection: every column an AfterRead hook reads from a listed row is
+// narrow, so projectedColumns always fetches it and no AfterReadNeeds
+// mechanism is needed. See the comment on projectedColumns in sql.go.
+func TestProjection_AfterReadColumnsNarrow(t *testing.T) {
+	s, err := parser.ParseDir("../../schema")
+	if err != nil {
+		t.Fatalf("ParseDir: %v", err)
+	}
+	notWide := func(table, col string) {
+		t.Helper()
+		tbl, ok := s.Tables[table]
+		if !ok {
+			t.Fatalf("table %s not in schema", table)
+		}
+		f, ok := tbl.FieldsByName[col]
+		if !ok {
+			t.Fatalf("table %s has no column %s", table, col)
+		}
+		if isWideBase(f.Type.Base) {
+			t.Errorf("%s.%s is wide (%s); an AfterRead hook reads it from listed rows", table, col, f.Type.Base)
+		}
+	}
+	// comment_visibility.go commentRowVisible.
+	notWide("TicketComments", "audience")
+	notWide("TicketComments", "author_id")
+	notWide("TicketComments", "audience_group_id")
+	// saved_filters.go savedFilterRowVisible.
+	notWide("SavedTreeFilters", "owner_user_id")
+	notWide("SavedTreeFilters", "shared_group_id")
+
+	names := make([]string, 0, len(s.Tables))
+	for name := range s.Tables {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		tbl := s.Tables[name]
+		// personal_hooks.go reads the @personal column.
+		if col := tbl.Directives.Personal; col != "" {
+			notWide(name, col)
+		}
+		// scoped_hooks.go reads group_id.
+		if tbl.Directives.Scoped {
+			notWide(name, "group_id")
+		}
+		// audit.go auditIDs reads id and group_id on @audited tables.
+		if tbl.Directives.Audited {
+			notWide(name, "id")
+			if _, ok := tbl.FieldsByName["group_id"]; ok {
+				notWide(name, "group_id")
+			}
+		}
+	}
+}
