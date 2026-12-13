@@ -18,6 +18,8 @@ Type=simple
 User=omni-chat
 Group=omni-chat
 
+# The transcribe handler loads the bundled ONNX Runtime from here.
+Environment=LD_LIBRARY_PATH=/usr/lib/omni-chat
 ExecStart=/usr/bin/omni-chat-plugin
 Restart=on-failure
 # Exponential-ish back-off: fast on transient errors, slow if the server is
@@ -32,6 +34,8 @@ RestartSec=5s
 # by the plugin — it never goes in the ini file or the environment.
 # Writable so plugins-page saves persist (secrets never land here — see configschema.go).
 ReadWritePaths=/etc/omni/chat-plugin.ini
+# Speech model files and the ONNX Runtime library are read-only.
+ReadOnlyPaths=/usr/lib/omni-chat
 
 # Standard hardening
 NoNewPrivileges=true

@@ -70,11 +70,11 @@ rsync -a --exclude='.git/' --exclude='dist/' --exclude='build/' \
 # Each packaged plugin is its own Go module (plugins/<name>/go.mod with a
 # replace to the repo root), so it needs its own vendor/ for the offline
 # rpmbuild step. The rsync above excluded only the root vendor/.
-for plug in git wiki search ears comms auth relay accounting chat; do
+for plug in git wiki search comms auth relay accounting chat; do
     ( cd "${TMPDIR}/omni-${VERSION}/plugins/${plug}" && go mod vendor )
 done
 
-for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-ears-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
+for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
     # Only the omni server bundles the web app; keep the ~60 MB webapp/ out of
     # the plugin tarballs.
     webapp_excl=()
@@ -94,7 +94,7 @@ HF="https://huggingface.co/jinaai/jina-embeddings-v2-base-code/resolve/main"
     curl -fL --progress-bar -o build/models/tokenizer.json "${HF}/tokenizer.json"
 
 # Must match the ONNX Runtime version the yalue/onnxruntime_go binding in
-# plugins/search/go.mod targets (see its README / ORT_API_VERSION) — a
+# plugins/search/go.mod and plugins/chat/go.mod target (see its README / ORT_API_VERSION) — a
 # mismatched .so fails at runtime with "requested API version not available".
 ORT_VER=1.26.0
 ORT_SO=libonnxruntime.so.${ORT_VER}
@@ -113,7 +113,7 @@ cp "build/models/${ORT_SO}"            ~/rpmbuild/SOURCES/
 # ── Parakeet speech-to-text model (cached after first download) ───────────────
 # The sherpa-onnx export of nvidia/parakeet-tdt-0.6b-v3. A token-and-duration
 # transducer: it strides over silence rather than scoring a blank per frame,
-# which is what lets it run ~9x faster than real time on a CPU.
+# which is what lets it run ~9x faster than real time on a CPU. Shipped in omni-chat-plugin for its transcribe handler.
 PARAKEET=sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
 if [ ! -f "build/models/${PARAKEET}/tokens.txt" ]; then
     echo "--> Downloading ${PARAKEET} (~470 MB)"
@@ -127,7 +127,7 @@ done
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 # The omni repo is open (no credentials); see packaging/REPO.md.
-for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-ears-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
+for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
     echo "==> ${pkg} ${VERSION}-${RELEASE}"
     cp "packaging/${pkg}.spec" ~/rpmbuild/SPECS/
     rpmbuild -bb \

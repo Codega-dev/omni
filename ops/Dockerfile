@@ -23,22 +23,23 @@
 #   omni-accounting  10001
 #   omni-auth        10002
 #   omni-comms       10003
-#   omni-ears        10004
+#   (10004 unused)
 #   omni-git         10005
 #   omni-relay       10006
 #   omni-search      10007
 #   omni-wiki        10008
 #   omni-chat        10009
 #
-# The ears model files and the search model are NOT baked: they mount as
-# volumes (see ops/README.md). Only the ONNX Runtime shared library the
-# search plugin needs at runtime (the same .so the RPM spec installs under
-# /usr/lib/omni-search) is carried, at the same path.
+# The chat plugin's speech model files and the search model are NOT baked:
+# they mount as volumes (see ops/README.md). Only the ONNX Runtime shared
+# library the search and chat plugins need at runtime (the same .so the RPM
+# specs install under /usr/lib/omni-search and /usr/lib/omni-chat) is
+# carried, at the same paths.
 
 # --- build -----------------------------------------------------------------
 FROM docker.io/library/golang:1.25 AS build
 
-# cgo (search, ears) needs a C toolchain; curl/tar fetch the ONNX Runtime .so.
+# cgo (search, chat) needs a C toolchain; curl/tar fetch the ONNX Runtime .so.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc libc6-dev curl ca-certificates tar \
     && rm -rf /var/lib/apt/lists
@@ -62,17 +63,16 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
 # Plugins: each plugin is its own Go module (with a replace back to the
 # repo root), so each builds inside its own directory, the way
 # build-rpm.sh / the specs' %build sections do (cd plugins/<name>).
-# CGO stays off for everything but search (and ears, when enabled).
+# CGO stays off for everything but search and chat (whose transcribe
+# handler links ONNX Runtime).
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
       -o /out/omni-accounting-plugin ./plugins/accounting
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
       -o /out/omni-auth-plugin ./plugins/auth
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
       -o /out/omni-comms-plugin ./plugins/comms
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-      -o /out/omni-chat-plugin ./plugins/chat
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-      -o /out/omni-ears-plugin ./plugins/ears
+RUN cd /src/plugins/chat && CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" \
+      -o /out/omni-chat-plugin .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
       -o /out/omni-git-plugin ./plugins/git
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
@@ -97,7 +97,6 @@ COPY --from=build /out/omni-accounting-plugin /usr/bin/omni-accounting-plugin
 COPY --from=build /out/omni-auth-plugin /usr/bin/omni-auth-plugin
 COPY --from=build /out/omni-comms-plugin /usr/bin/omni-comms-plugin
 COPY --from=build /out/omni-chat-plugin /usr/bin/omni-chat-plugin
-COPY --from=build /out/omni-ears-plugin /usr/bin/omni-ears-plugin
 COPY --from=build /out/omni-git-plugin /usr/bin/omni-git-plugin
 COPY --from=build /out/omni-relay-plugin /usr/bin/omni-relay-plugin
 COPY --from=build /out/omni-search-plugin /usr/bin/omni-search-plugin
@@ -107,6 +106,8 @@ COPY --from=build /out/omni-wiki-plugin /usr/bin/omni-wiki-plugin
 # working (see configs/search-plugin.ini).
 COPY --from=build /out/ort/libonnxruntime.so.1.26.0 /usr/lib/omni-search/libonnxruntime.so.1.26.0
 RUN ln -sf libonnxruntime.so.1.26.0 /usr/lib/omni-search/libonnxruntime.so
+COPY --from=build /out/ort/libonnxruntime.so.1.26.0 /usr/lib/omni-chat/libonnxruntime.so.1.26.0
+RUN ln -sf libonnxruntime.so.1.26.0 /usr/lib/omni-chat/libonnxruntime.so
 
 # Schema seed (*.dsl) and the plugin roster drop-ins, at the RPM paths.
 COPY schema/*.dsl /usr/share/omni/schema/
@@ -119,7 +120,6 @@ COPY configs/accounting-plugin.ini /etc/omni/accounting-plugin.ini
 COPY configs/auth-plugin.ini /etc/omni/auth-plugin.ini
 COPY configs/comms-plugin.ini /etc/omni/comms-plugin.ini
 COPY configs/chat-plugin.ini /etc/omni/chat-plugin.ini
-COPY configs/ears-plugin.ini /etc/omni/ears-plugin.ini
 COPY configs/git-plugin.ini /etc/omni/git-plugin.ini
 COPY configs/relay-plugin.ini /etc/omni/relay-plugin.ini
 COPY configs/search-plugin.ini /etc/omni/search-plugin.ini
@@ -143,7 +143,6 @@ RUN groupadd -g 10000 omni-app \
  && groupadd -g 10001 omni-accounting \
  && groupadd -g 10002 omni-auth \
  && groupadd -g 10003 omni-comms \
- && groupadd -g 10004 omni-ears \
  && groupadd -g 10005 omni-git \
  && groupadd -g 10006 omni-relay \
  && groupadd -g 10007 omni-search \
@@ -153,7 +152,6 @@ RUN groupadd -g 10000 omni-app \
  && useradd -u 10001 -g 10001 -d /var/lib/omni-accounting -s /sbin/nologin omni-accounting \
  && useradd -u 10002 -g 10002 -d /var/lib/omni-auth -s /sbin/nologin omni-auth \
  && useradd -u 10003 -g 10003 -d /var/lib/omni-comms -s /sbin/nologin omni-comms \
- && useradd -u 10004 -g 10004 -d /var/lib/omni-ears -s /sbin/nologin omni-ears \
  && useradd -u 10005 -g 10005 -d /var/cache/omni-git -s /sbin/nologin omni-git \
  && useradd -u 10006 -g 10006 -d /var/lib/omni-relay -s /sbin/nologin omni-relay \
  && useradd -u 10007 -g 10007 -d /var/lib/omni-search -s /sbin/nologin omni-search \

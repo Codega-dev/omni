@@ -9,9 +9,9 @@
 # Layout: postgres (TimescaleDB) + omni (the server) + one service per
 # packaging/plugins.d/<name>.json drop-in, named after the drop-in. The
 # image (ops/Dockerfile) carries every binary; each service just picks its
-# own (`command: omni-<x>-plugin`). The ears model files and the search
-# model are NOT in the image: they mount as volumes (ears-models,
-# search-models). There is no converger and no dnf path here: adding a
+# own (`command: omni-<x>-plugin`). The chat plugin's speech model files
+# and the search model are NOT in the image: they mount as volumes
+# (chat-models, search-models). There is no converger and no dnf path here: adding a
 # plugin is adding a service (and a uid row in ops/Dockerfile).
 #
 # The ONE rule a self-hoster must keep: the `user:` of each plugin service
@@ -139,29 +139,11 @@ services:
       - ./omni.env
     environment:
       OMNI_ENDPOINT: http://omni:8080/query
+      LD_LIBRARY_PATH: /usr/lib/omni-chat
     volumes:
       - run-omni:/run/omni
       - chat-state:/var/lib/omni-chat
-
-  ears:
-    build:
-      context: ..
-      dockerfile: ops/Dockerfile
-    image: omni:compose
-    user: "10004"
-    command: omni-ears-plugin
-    depends_on:
-      - omni
-    restart: unless-stopped
-    env_file:
-      - ./omni.env
-    environment:
-      OMNI_ENDPOINT: http://omni:8080/query
-      LD_LIBRARY_PATH: /usr/lib/omni-ears
-    volumes:
-      - run-omni:/run/omni
-      - ears-state:/var/lib/omni-ears
-      - ears-models:/usr/lib/omni-ears/models
+      - chat-models:/usr/lib/omni-chat/models
 
   git:
     build:
@@ -295,8 +277,7 @@ volumes:
   auth-state:
   comms-state:
   chat-state:
-  ears-state:
-  ears-models:
+  chat-models:
   git-cache:
   relay-state:
   search-state:

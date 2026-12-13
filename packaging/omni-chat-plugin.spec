@@ -13,8 +13,22 @@ BuildArch:      x86_64
 
 # Source0: git archive of the omni module root (created by build-rpm.sh).
 Source0:        omni-chat-plugin-%{version}.tar.gz
+# Source1-4: Parakeet TDT ONNX export for the transcribe handler — downloaded
+# by build-rpm.sh from the sherpa-onnx asr-models release (the int8 export of
+# nvidia/parakeet-tdt-0.6b-v3). A token-and-duration transducer: it strides
+# over silence instead of scoring a blank per frame, which is what makes it
+# run in real time on a CPU.
+Source1:        encoder.int8.onnx
+Source2:        decoder.int8.onnx
+Source3:        joiner.int8.onnx
+Source4:        tokens.txt
+# Source5: ONNX Runtime shared library — downloaded by build-rpm.sh from GitHub
+# (https://github.com/microsoft/onnxruntime/releases, MIT license). The version
+# must match the yalue/onnxruntime_go binding in plugins/chat/go.mod.
+Source5:        libonnxruntime.so.1.26.0
 
 BuildRequires:  golang >= 1.21
+BuildRequires:  gcc
 
 Requires:       systemd
 
@@ -24,11 +38,17 @@ OpenAI-compatible chat-completions wire, reached through the server at
 POST /plugin/chat.turn. It registers with the omni GraphQL server as a
 reverse-RPC plugin and records its spend per turn.
 
+It also serves `transcribe`: a 16 kHz mono 16-bit PCM WAV in, verbatim text
+out. Recognition runs in-process on the CPU via ONNX Runtime with the bundled
+Parakeet model; voice is optional and a model that does not load leaves chat
+serving without it.
+
 %prep
 %setup -q -n omni-chat-plugin-%{version}
 
 %build
-export CGO_ENABLED=0
+# cgo: the transcribe handler links ONNX Runtime through yalue/onnxruntime_go.
+export CGO_ENABLED=1
 # vendor/ is included in the source tarball; no network access needed here.
 export GOFLAGS=-mod=vendor
 export GOCACHE=%{_builddir}/gocache
@@ -44,6 +64,18 @@ cd ../..
 # Binary
 install -D -m 0755 %{_builddir}/omni-chat-plugin \
     %{buildroot}%{_bindir}/omni-chat-plugin
+
+# Parakeet ONNX model files (CHAT_VOICE_MODEL_DIR)
+install -D -m 0644 %{SOURCE1} %{buildroot}%{_prefix}/lib/omni-chat/models/encoder.int8.onnx
+install -D -m 0644 %{SOURCE2} %{buildroot}%{_prefix}/lib/omni-chat/models/decoder.int8.onnx
+install -D -m 0644 %{SOURCE3} %{buildroot}%{_prefix}/lib/omni-chat/models/joiner.int8.onnx
+install -D -m 0644 %{SOURCE4} %{buildroot}%{_prefix}/lib/omni-chat/models/tokens.txt
+
+# ONNX Runtime shared library (bundled — not in standard repos)
+install -D -m 0755 %{SOURCE5} \
+    %{buildroot}%{_prefix}/lib/omni-chat/libonnxruntime.so.1.26.0
+ln -sf libonnxruntime.so.1.26.0 \
+    %{buildroot}%{_prefix}/lib/omni-chat/libonnxruntime.so
 
 # systemd unit
 install -D -m 0644 packaging/omni-chat-plugin.service \
@@ -94,6 +126,10 @@ Callers reach it through the server:
 
   POST /plugin/chat.turn  {"input": "hello"}
     -> {"reply": "..."}
+  POST /plugin/transcribe  {"wav": "<base64>"}  -> {"text": "..."}
+
+The Parakeet model and ONNX Runtime are bundled under /usr/lib/omni-chat/.
+Audio must be 16 kHz mono 16-bit PCM WAV; the plugin does not resample.
 
 EOF
     ;;
@@ -122,6 +158,12 @@ systemctl daemon-reload || :
 %files
 %{_bindir}/omni-chat-plugin
 %{_datadir}/omni/plugins.d/chat.json
+%{_prefix}/lib/omni-chat/models/encoder.int8.onnx
+%{_prefix}/lib/omni-chat/models/decoder.int8.onnx
+%{_prefix}/lib/omni-chat/models/joiner.int8.onnx
+%{_prefix}/lib/omni-chat/models/tokens.txt
+%{_prefix}/lib/omni-chat/libonnxruntime.so.1.26.0
+%{_prefix}/lib/omni-chat/libonnxruntime.so
 %{_unitdir}/omni-chat-plugin.service
 %{_sysusersdir}/omni-chat.conf
 %config(noreplace) %{_sysconfdir}/omni/chat-plugin.ini
