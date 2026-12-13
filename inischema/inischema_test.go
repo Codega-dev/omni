@@ -323,12 +323,10 @@ func TestParseIniSchema_RealFiles(t *testing.T) {
 		opts   []IniSchemaOption
 		fields map[string]ConfigField
 	}{
-		{"../configs/ears-plugin.ini", []IniSchemaOption{WithRestartDefault(true)}, map[string]ConfigField{
-			"OMNI_ENDPOINT":       {Label: "Omni endpoint", Type: ConfigString, RestartRequired: true},
-			"EARS_MODEL_DIR":      {Label: "Model directory", Type: ConfigString, Required: true, RestartRequired: true},
-			"ORT_LIB_PATH":        {Label: "ONNX Runtime library", Type: ConfigString, RestartRequired: true},
-			"EARS_MAX_FILE_BYTES": {Label: "Max file bytes", Type: ConfigInt, RestartRequired: true},
-			"EARS_CONCURRENCY":    {Label: "Concurrency", Type: ConfigInt, RestartRequired: true},
+		{"../configs/chat-plugin.ini", []IniSchemaOption{WithRestartDefault(true)}, map[string]ConfigField{
+			"CHAT_VOICE_MODEL_DIR":   {Label: "Voice model directory", Type: ConfigString, RestartRequired: true},
+			"CHAT_VOICE_CONCURRENCY": {Label: "Voice concurrency", Type: ConfigInt, RestartRequired: true},
+			"ORT_LIB_PATH":           {Label: "ONNX Runtime library", Type: ConfigString, RestartRequired: true},
 		}},
 		{"../configs/comms-plugin.ini", []IniSchemaOption{WithRestartDefault(true)}, map[string]ConfigField{
 			"OMNI_ENDPOINT":           {Label: "Omni endpoint", Type: ConfigString, RestartRequired: true},
