@@ -302,7 +302,13 @@ func (m *Model) Transcribe(samples []float32) (Result, error) {
 	for i, tk := range toks {
 		ids[i] = tk.id
 	}
-	return Result{Text: m.tokens.decode(ids)}, nil
+	// One encoder frame lasts the audio's length over this run's encoder frame
+	// count; see wordsFromTokens.
+	audioMS := float64(len(samples)) * 1000 / SampleRate
+	return Result{
+		Text:  m.tokens.decode(ids),
+		Words: wordsFromTokens(m.tokens, toks, audioMS, len(encFrames)),
+	}, nil
 }
 
 // encode runs the encoder over the whole utterance and returns its frames,
