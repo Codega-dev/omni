@@ -25,6 +25,7 @@ const (
 	defaultChatModel     = "muse-spark-1.3-contributor"
 	defaultSessionHeader = "x-opencode-session"
 	defaultTurnTimeout   = 600
+	defaultVoiceConc     = 1
 )
 
 // chatConfigProd is the RPM-installed file. chatOverlayPaths are the
@@ -116,6 +117,13 @@ type Config struct {
 	UserAgent       string
 	SystemPrompt    string
 	TurnTimeoutSecs int
+
+	// Voice (the transcribe handler) is optional: none of these is ever a
+	// configuration fault. An empty or unloadable VoiceModelDir leaves chat
+	// serving without transcribe; see loadVoice.
+	VoiceModelDir    string
+	VoiceConcurrency int
+	ORTLibPath       string
 }
 
 // TakesImages reports whether model takes images: whether it is listed in
@@ -224,6 +232,13 @@ func loadChatConfigFrom(values map[string]string, secrets map[string]string) (Co
 		UserAgent:       ua,
 		SystemPrompt:    get("CHAT_SYSTEM_PROMPT"),
 		TurnTimeoutSecs: mapInt(values, "CHAT_TURN_TIMEOUT_SECS", defaultTurnTimeout),
+
+		VoiceModelDir:    get("CHAT_VOICE_MODEL_DIR"),
+		VoiceConcurrency: mapInt(values, "CHAT_VOICE_CONCURRENCY", defaultVoiceConc),
+		ORTLibPath:       get("ORT_LIB_PATH"),
+	}
+	if cfg.VoiceConcurrency < 1 {
+		cfg.VoiceConcurrency = defaultVoiceConc
 	}
 	cfg.Strong = Seat{
 		Endpoint:                   strongEndpoint,
@@ -376,5 +391,8 @@ func declareValues(cfg Config) map[string]any {
 		"CHAT_STRONG_API_KEY":                        cfg.Strong.APIKey,
 		"CHAT_REASONING_EFFORT":                      cfg.Default.ReasoningEffort,
 		"CHAT_STRONG_REASONING_EFFORT":               cfg.Strong.ReasoningEffort,
+		"CHAT_VOICE_MODEL_DIR":                       cfg.VoiceModelDir,
+		"CHAT_VOICE_CONCURRENCY":                     cfg.VoiceConcurrency,
+		"ORT_LIB_PATH":                               cfg.ORTLibPath,
 	}
 }

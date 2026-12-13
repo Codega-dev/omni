@@ -21,19 +21,19 @@ import (
 // So this is the acceptance gate. It needs the real model and a real recording,
 // and it is skipped without them:
 //
-//	EARS_MODEL_DIR=/usr/lib/omni-ears/models \
-//	EARS_TEST_WAV=testdata/hello.wav \
-//	EARS_TEST_TRANSCRIPT="file a bug about the tree widget" \
+//	CHAT_VOICE_MODEL_DIR=/usr/lib/omni-chat/models \
+//	CHAT_VOICE_TEST_WAV=testdata/hello.wav \
+//	CHAT_VOICE_TEST_TRANSCRIPT="file a bug about the tree widget" \
 //	  go test ./internal/parakeet -run TestLive -v
 //
-// EARS_TEST_WAV must already be the transport format (16 kHz mono PCM16) —
+// CHAT_VOICE_TEST_WAV must already be the transport format (16 kHz mono PCM16) —
 // the same contract every caller meets.
 
 func liveModel(t *testing.T) *Model {
 	t.Helper()
-	dir := os.Getenv("EARS_MODEL_DIR")
+	dir := os.Getenv("CHAT_VOICE_MODEL_DIR")
 	if dir == "" {
-		t.Skip("EARS_MODEL_DIR not set; skipping the live model test")
+		t.Skip("CHAT_VOICE_MODEL_DIR not set; skipping the live model test")
 	}
 	m, err := New(dir, os.Getenv("ORT_LIB_PATH"))
 	if err != nil {
@@ -43,21 +43,21 @@ func liveModel(t *testing.T) *Model {
 	return m
 }
 
-// readTestWAV loads the recording named by EARS_TEST_WAV, insisting on the
+// readTestWAV loads the recording named by CHAT_VOICE_TEST_WAV, insisting on the
 // transport format so a failure reads as "your fixture is wrong" rather than
 // as a model failure.
 //
 // The samples the model bundle ships under test_wavs/ are deliberately NOT
 // used as a fallback: they are 24 kHz, and converting them here would mean a
 // second resampler living in the plugin — the one thing this design says
-// belongs to the client. Point EARS_TEST_WAV at an already-converted recording:
+// belongs to the client. Point CHAT_VOICE_TEST_WAV at an already-converted recording:
 //
 //	ffmpeg -i test_wavs/en.wav -ar 16000 -ac 1 -c:a pcm_s16le /tmp/en16k.wav
 func readTestWAV(t *testing.T) []float32 {
 	t.Helper()
-	path := os.Getenv("EARS_TEST_WAV")
+	path := os.Getenv("CHAT_VOICE_TEST_WAV")
 	if path == "" {
-		t.Skip("EARS_TEST_WAV not set; skipping the live transcription test " +
+		t.Skip("CHAT_VOICE_TEST_WAV not set; skipping the live transcription test " +
 			"(convert one first: ffmpeg -i <in>.wav -ar 16000 -ac 1 -c:a pcm_s16le <out>.wav)")
 	}
 	raw, err := os.ReadFile(path)
@@ -138,9 +138,9 @@ func TestLive_TranscribesSpeech(t *testing.T) {
 	if strings.TrimSpace(text) == "" {
 		t.Fatal("transcribed real speech as empty")
 	}
-	want := os.Getenv("EARS_TEST_TRANSCRIPT")
+	want := os.Getenv("CHAT_VOICE_TEST_TRANSCRIPT")
 	if want == "" {
-		t.Skip("EARS_TEST_TRANSCRIPT not set; transcript logged but not checked")
+		t.Skip("CHAT_VOICE_TEST_TRANSCRIPT not set; transcript logged but not checked")
 	}
 	if !strings.EqualFold(strings.TrimSpace(text), strings.TrimSpace(want)) {
 		t.Errorf("transcript = %q, want %q", text, want)

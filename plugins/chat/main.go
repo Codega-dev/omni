@@ -12,9 +12,16 @@
 //
 // Handlers:
 //
-//	chat.models      {}                                              -> { default, models: [{id, label}], tiers }
+//	chat.models      {}                                              -> { default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }
 //	chat.turn.start  { session_id, model?, tier?, system?, tools? }  -> { message_id }
 //	chat.turn.stop   { message_id }                                  -> { ok }
+//	transcribe       { wav: <base64 16 kHz mono PCM16 WAV> }          -> { text, seconds, model }
+//
+// transcribe is registered only when the speech model loaded (see
+// transcribe.go). Voice is optional and never takes chat down: an empty or
+// unloadable CHAT_VOICE_MODEL_DIR is logged once at start and reported by
+// chat.models as voice: false with voice_message, never a configuration
+// fault. chat.models reports voice and voice_message on every reply.
 //
 // Two seats serve turns. The default seat takes every turn that names no
 // tier: ordinary chat, a small fast model (a local OpenAI-compatible model
@@ -69,6 +76,9 @@
 //	CHAT_TURN_TIMEOUT_SECS                      how long one turn may run, both seats (default 600).
 //	CHAT_API_KEY                                default seat's API key (SECRET: secrets file only; optional).
 //	CHAT_STRONG_API_KEY                         strong seat's API key (SECRET: secrets file only; optional).
+//	CHAT_VOICE_MODEL_DIR                        Parakeet model directory for transcribe; empty means no voice.
+//	CHAT_VOICE_CONCURRENCY                      simultaneous transcriptions (default 1).
+//	ORT_LIB_PATH                                ONNX Runtime shared library, when not in a standard place.
 //
 // Run it:
 //
@@ -174,9 +184,23 @@ func main() {
 	// own: mark every row still streaming as error before serving.
 	srv.interruptStreaming(ctx)
 
+	// Voice is optional: a model that is not configured or does not load
+	// leaves chat serving without transcribe, never unconfigured.
+	voice, closeVoice, voiceMessage := loadVoice(cfg)
+	if voice != nil {
+		defer closeVoice()
+		log.Printf("chat plugin: voice: loaded %s", voice.model.Describe())
+	} else {
+		log.Printf("chat plugin: voice off: %s", voiceMessage)
+	}
+	srv.voice, srv.voiceMessage = voice, voiceMessage
+
 	p.Handle("chat.models", srv.models)
 	p.Handle("chat.turn.start", srv.turnStart)
 	p.Handle("chat.turn.stop", srv.turnStop)
+	if voice != nil {
+		p.Handle("transcribe", voice.transcribe)
+	}
 
 	log.Printf("chat plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {

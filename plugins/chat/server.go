@@ -49,6 +49,10 @@ type server struct {
 	// It is the plugin connection's mutate in production and a recorder
 	// (or nil) in tests.
 	publish func(ctx context.Context, query string, vars map[string]any, into any) error
+	// voice serves transcribe; nil when the speech model did not load, and
+	// then voiceMessage says why.
+	voice        *transcriber
+	voiceMessage string
 }
 
 // turnRequestKey keys the request-row cache: rows are per person.
@@ -193,7 +197,22 @@ func (s *server) models(_ context.Context, _ []byte) ([]byte, error) {
 		"tiers":        tiers,
 		"vision":       vision,
 		"vision_tiers": visionTiers,
+		// voice is true exactly when this process registered transcribe.
+		"voice":         s.voice != nil,
+		"voice_message": s.voiceReason(),
 	})
+}
+
+// voiceReason is chat.models' voice_message: empty when voice works,
+// otherwise why it does not.
+func (s *server) voiceReason() string {
+	if s.voice != nil {
+		return ""
+	}
+	if s.voiceMessage == "" {
+		return "voice is not configured"
+	}
+	return s.voiceMessage
 }
 
 // ---- identity, quota --------------------------------------------------------

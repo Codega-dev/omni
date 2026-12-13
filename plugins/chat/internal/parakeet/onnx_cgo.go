@@ -210,7 +210,7 @@ func (m *Model) encoderMelCount() (int, error) {
 	}
 	if dims[1] <= 0 {
 		return 0, fmt.Errorf("parakeet: encoder input %q has a dynamic feature axis, so the mel count cannot be read from the graph; "+
-			"set EARS_MEL_BINS\n%s", m.encoder.inputs[0].Name, m.encoder.describe())
+			"use the sherpa-onnx export, whose encoder declares a fixed mel count\n%s", m.encoder.inputs[0].Name, m.encoder.describe())
 	}
 	return int(dims[1]), nil
 }

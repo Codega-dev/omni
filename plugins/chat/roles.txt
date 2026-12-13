@@ -1,5 +1,5 @@
 # Chat role templates: instantiated per group when the operator enables
-# the module for it. A chat user lists models and drives turns; the
+# the module for it. A chat user lists models, drives turns and transcribes speech; the
 # client writes its own user rows and refetches the assistant row on
 # every event. Transcript rows are @personal, delivered to their owner
 # alone.
@@ -8,6 +8,7 @@
 invoke chat.models
 invoke chat.turn.start
 invoke chat.turn.stop
+invoke transcribe
 read chatsessions
 write chatsessions
 delete chatsessions

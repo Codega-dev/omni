@@ -6,7 +6,10 @@ replace example.com/omni => ../..
 
 replace github.com/ricochet2200/glimmer => ../../../glimmer
 
-require example.com/omni v0.0.0-00010101000000-000000000000
+require (
+	example.com/omni v0.0.0-00010101000000-000000000000
+	github.com/yalue/onnxruntime_go v1.31.0
+)
 
 require (
 	github.com/coreos/go-oidc/v3 v3.18.0 // indirect
