@@ -72,6 +72,89 @@ func TestTranscribeRequiresWAV(t *testing.T) {
 	}
 }
 
+// TestTranscribeReturnsWords pins the reply's words array: the fake's words
+// arrive under "words", and every item carries exactly the keys text,
+// start_ms and end_ms.
+func TestTranscribeReturnsWords(t *testing.T) {
+	fake := parakeet.Fake{
+		Text: "put the box down",
+		Words: []parakeet.Word{
+			{Text: "put", StartMS: 120, EndMS: 310},
+			{Text: "the", StartMS: 320, EndMS: 400},
+			{Text: "box", StartMS: 410, EndMS: 600},
+			{Text: "down", StartMS: 610, EndMS: 900},
+		},
+	}
+	body, err := json.Marshal(transcribeRequest{WAV: base64.StdEncoding.EncodeToString(speechWAV(8000))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := newTranscriber(fake, 1).transcribe(context.Background(), body)
+	if err != nil {
+		t.Fatalf("transcribe: %v", err)
+	}
+	var resp struct {
+		Text    string            `json:"text"`
+		Seconds float64           `json:"seconds"`
+		Model   string            `json:"model"`
+		Words   []json.RawMessage `json:"words"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.Text != fake.Text {
+		t.Errorf("text = %q, want %q", resp.Text, fake.Text)
+	}
+	if len(resp.Words) != len(fake.Words) {
+		t.Fatalf("words = %s, want %d words", resp.Words, len(fake.Words))
+	}
+	for i, wraw := range resp.Words {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(wraw, &keys); err != nil {
+			t.Fatalf("word %d is not an object: %v", i, err)
+		}
+		if len(keys) != 3 {
+			t.Errorf("word %d has %d keys (%s), want exactly text, start_ms, end_ms", i, len(keys), wraw)
+		}
+		for _, key := range []string{"text", "start_ms", "end_ms"} {
+			if _, ok := keys[key]; !ok {
+				t.Errorf("word %d has no %q: %s", i, key, wraw)
+			}
+		}
+		var w struct {
+			Text    string `json:"text"`
+			StartMS int    `json:"start_ms"`
+			EndMS   int    `json:"end_ms"`
+		}
+		if err := json.Unmarshal(wraw, &w); err != nil {
+			t.Fatal(err)
+		}
+		if w.Text != fake.Words[i].Text || w.StartMS != fake.Words[i].StartMS || w.EndMS != fake.Words[i].EndMS {
+			t.Errorf("word %d = %+v, want %+v", i, w, fake.Words[i])
+		}
+	}
+}
+
+// TestTranscribeWordsNeverNull pins that a transcription with no words still
+// carries the array: the reply says "words":[], never "words":null.
+func TestTranscribeWordsNeverNull(t *testing.T) {
+	body, err := json.Marshal(transcribeRequest{WAV: base64.StdEncoding.EncodeToString(speechWAV(1600))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := newTranscriber(parakeet.Fake{Text: "file a bug"}, 1).transcribe(context.Background(), body)
+	if err != nil {
+		t.Fatalf("transcribe: %v", err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if string(got["words"]) != "[]" {
+		t.Errorf("words = %s, want [] — the key is present and never null", got["words"])
+	}
+}
+
 func TestTranscribeRefusesFileID(t *testing.T) {
 	for _, req := range []transcribeRequest{
 		{FileID: "file-1"},

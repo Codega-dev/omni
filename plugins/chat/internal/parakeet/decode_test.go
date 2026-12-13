@@ -1,6 +1,7 @@
 package parakeet
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,41 @@ func TestDecodeTDT_TerminatesOnDegenerateModel(t *testing.T) {
 	}
 	if len(got) > 2*maxSymbolsPerFrame {
 		t.Errorf("emitted %d tokens, want at most %d — the per-frame guard did not hold", len(got), 2*maxSymbolsPerFrame)
+	}
+}
+
+// TestDecodeTDTReportsFrames pins the timing the decode loop carries: every
+// emitted token reports the encoder frame it was emitted at and the duration
+// the joiner predicted — including the duration-0 symbols that share one frame
+// and the frame a duration skips to.
+func TestDecodeTDTReportsFrames(t *testing.T) {
+	const blank = 5
+	durations := []int{0, 1, 2, 3, 4}
+
+	// Frame 0: token 1, duration 0 -> same frame, another symbol.
+	// Frame 0: token 2, duration 0 -> same frame again.
+	// Frame 0: blank, duration 1 -> frame 1.
+	// Frame 1: token 3, duration 2 -> frame 3.
+	// Frame 3: token 4, duration 1 -> frame 4, past the end.
+	join, _ := scriptedJoiner(t, blank, len(durations), []struct{ token, durIdx int }{
+		{token: 1, durIdx: 0},
+		{token: 2, durIdx: 0},
+		{token: blank, durIdx: 1},
+		{token: 3, durIdx: 2},
+		{token: 4, durIdx: 1},
+	})
+	got, err := decodeTDT(frames(4), blank, durations, nil, countingPredict(new(int)), join)
+	if err != nil {
+		t.Fatalf("decodeTDT: %v", err)
+	}
+	want := []decodedToken{
+		{id: 1, frame: 0, duration: 0},
+		{id: 2, frame: 0, duration: 0},
+		{id: 3, frame: 1, duration: 2},
+		{id: 4, frame: 3, duration: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("decoded = %+v, want %+v", got, want)
 	}
 }
 
