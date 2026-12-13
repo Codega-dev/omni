@@ -105,12 +105,15 @@ func TestLive_LoadsModel(t *testing.T) {
 // wired but hallucinating.
 func TestLive_TranscribesSilence(t *testing.T) {
 	m := liveModel(t)
-	text, err := m.Transcribe(make([]float32, SampleRate)) // one second
+	res, err := m.Transcribe(make([]float32, SampleRate)) // one second
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
 	}
-	if strings.TrimSpace(text) != "" {
-		t.Errorf("silence transcribed as %q, want empty — the model is hallucinating", text)
+	if strings.TrimSpace(res.Text) != "" {
+		t.Errorf("silence transcribed as %q, want empty — the model is hallucinating", res.Text)
+	}
+	if len(res.Words) != 0 {
+		t.Errorf("silence gave %d words, want none", len(res.Words))
 	}
 }
 
@@ -122,11 +125,12 @@ func TestLive_TranscribesSpeech(t *testing.T) {
 	samples := readTestWAV(t)
 
 	start := time.Now()
-	text, err := m.Transcribe(samples)
+	res, err := m.Transcribe(samples)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
 	}
+	text := res.Text
 	// The whole reason for choosing a transducer over Whisper was CPU speed,
 	// so the test reports it rather than leaving it as a claim. A real-time
 	// factor below 1 means transcription outruns the recording.

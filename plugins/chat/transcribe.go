@@ -98,12 +98,12 @@ func (t *transcriber) transcribe(ctx context.Context, body []byte) ([]byte, erro
 		return nil, ctx.Err()
 	}
 
-	text, err := t.model.Transcribe(samples)
+	res, err := t.model.Transcribe(samples)
 	if err != nil {
 		return nil, fmt.Errorf("transcribe: %w", err)
 	}
-	log.Printf("chat plugin: transcribed %.1fs of audio in %s (%d chars)", seconds, time.Since(start).Round(time.Millisecond), len(text))
-	return json.Marshal(transcribeResponse{Text: text, Seconds: seconds, Model: t.model.Describe()})
+	log.Printf("chat plugin: transcribed %.1fs of audio in %s (%d chars)", seconds, time.Since(start).Round(time.Millisecond), len(res.Text))
+	return json.Marshal(transcribeResponse{Text: res.Text, Seconds: seconds, Model: t.model.Describe()})
 }
 
 // inlineWAV resolves the request to WAV bytes.

@@ -61,7 +61,7 @@ func TestDecodeTDT_EmitsTokensAndSkipsByDuration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeTDT: %v", err)
 	}
-	if len(got) != 2 || got[0] != 1 || got[1] != 3 {
+	if len(got) != 2 || got[0].id != 1 || got[1].id != 3 {
 		t.Errorf("hypothesis = %v, want [1 3]", got)
 	}
 	if *calls != 2 {
@@ -89,7 +89,7 @@ func TestDecodeTDT_BlankAdvancesWithoutEmitting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeTDT: %v", err)
 	}
-	if len(got) != 1 || got[0] != 2 {
+	if len(got) != 1 || got[0].id != 2 {
 		t.Errorf("hypothesis = %v, want [2]", got)
 	}
 	if emitted != 2 {
@@ -112,7 +112,7 @@ func TestDecodeTDT_ZeroDurationEmitsMultipleSymbolsAtOneFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeTDT: %v", err)
 	}
-	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
+	if len(got) != 2 || got[0].id != 1 || got[1].id != 2 {
 		t.Errorf("hypothesis = %v, want [1 2]", got)
 	}
 }

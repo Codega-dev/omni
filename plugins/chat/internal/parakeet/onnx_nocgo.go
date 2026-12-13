@@ -21,8 +21,8 @@ func New(string, string) (*Model, error) {
 		"rebuild with CGO_ENABLED=1")
 }
 
-func (m *Model) Transcribe([]float32) (string, error) {
-	return "", fmt.Errorf("parakeet: built without cgo")
+func (m *Model) Transcribe([]float32) (Result, error) {
+	return Result{}, fmt.Errorf("parakeet: built without cgo")
 }
 
 func (m *Model) Describe() string { return "unavailable (built without cgo)" }

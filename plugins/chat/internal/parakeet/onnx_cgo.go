@@ -281,24 +281,28 @@ func isStateInput(name string) bool {
 
 // Transcribe runs the full pipeline: features, encoder, then the greedy TDT
 // loop driving the prediction network and joiner.
-func (m *Model) Transcribe(samples []float32) (string, error) {
+func (m *Model) Transcribe(samples []float32) (Result, error) {
 	if len(samples) == 0 {
-		return "", fmt.Errorf("parakeet: no audio to transcribe")
+		return Result{}, fmt.Errorf("parakeet: no audio to transcribe")
 	}
 	feats := m.feats.Extract(samples)
 	if len(feats) == 0 {
-		return "", fmt.Errorf("parakeet: recording is shorter than one analysis window")
+		return Result{}, fmt.Errorf("parakeet: recording is shorter than one analysis window")
 	}
 
 	encFrames, err := m.encode(feats)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
-	ids, err := decodeTDT(encFrames, m.tokens.blank, m.durations, m.newState(), m.predict, m.join)
+	toks, err := decodeTDT(encFrames, m.tokens.blank, m.durations, m.newState(), m.predict, m.join)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
-	return m.tokens.decode(ids), nil
+	ids := make([]int, len(toks))
+	for i, tk := range toks {
+		ids[i] = tk.id
+	}
+	return Result{Text: m.tokens.decode(ids)}, nil
 }
 
 // encode runs the encoder over the whole utterance and returns its frames,

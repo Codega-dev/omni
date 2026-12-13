@@ -21,6 +21,16 @@ type predictFn func(token int, state any) (out []float32, next any, err error)
 // scores.
 type joinFn func(enc, dec []float32) ([]float32, error)
 
+// decodedToken is one token the decode loop emitted, with the timing a caller
+// needs to say when it was spoken: frame is the index of the encoder frame the
+// token was emitted at, duration the duration the joiner predicted for it (in
+// encoder frames). See wordsFromTokens for how these become Word times.
+type decodedToken struct {
+	id       int
+	frame    int
+	duration int
+}
+
 // decodeTDT runs greedy token-and-duration decoding over encoder frames.
 //
 // TDT differs from plain RNN-T in that each step predicts a token AND how many
@@ -31,7 +41,10 @@ type joinFn func(enc, dec []float32) ([]float32, error)
 // blank is the blank token's id; the vocabulary occupies ids [0, blank]. The
 // joiner's logits are laid out as blank+1 token scores then len(durations)
 // duration scores.
-func decodeTDT(encFrames [][]float32, blank int, durations []int, initialState any, predict predictFn, join joinFn) ([]int, error) {
+//
+// Every emitted token is reported with the encoder frame it was emitted at and
+// its predicted duration, so the caller can time the words (wordsFromTokens).
+func decodeTDT(encFrames [][]float32, blank int, durations []int, initialState any, predict predictFn, join joinFn) ([]decodedToken, error) {
 	if len(durations) == 0 {
 		return nil, fmt.Errorf("parakeet: model declares no durations")
 	}
@@ -43,7 +56,7 @@ func decodeTDT(encFrames [][]float32, blank int, durations []int, initialState a
 		return nil, fmt.Errorf("parakeet: prime prediction network: %w", err)
 	}
 
-	var hyp []int
+	var hyp []decodedToken
 	for t := 0; t < len(encFrames); {
 		emitted := 0
 		for {
@@ -60,7 +73,7 @@ func decodeTDT(encFrames [][]float32, blank int, durations []int, initialState a
 			duration := durations[argmax(logits[blank+1:])]
 
 			if token != blank {
-				hyp = append(hyp, token)
+				hyp = append(hyp, decodedToken{id: token, frame: t, duration: duration})
 				decOut, state, err = predict(token, state)
 				if err != nil {
 					return nil, fmt.Errorf("parakeet: prediction network after token %d: %w", token, err)

@@ -54,10 +54,27 @@ import (
 // here; see the audio package for the contract that enforces it.
 const SampleRate = 16000
 
-// Transcriber turns 16 kHz mono samples into text. The interface exists so the
-// plugin can be built and tested without ONNX Runtime present — see Fake.
+// Word is one spoken word with the milliseconds it occupied, measured from the
+// start of the audio: StartMS is when the word began, EndMS when it finished.
+type Word struct {
+	Text    string
+	StartMS int
+	EndMS   int
+}
+
+// Result is one transcription: the verbatim text plus the words with the
+// times they were spoken. The words' texts, in order, are strings.Fields of
+// Text; Words is empty when the hypothesis holds no words.
+type Result struct {
+	Text  string
+	Words []Word
+}
+
+// Transcriber turns 16 kHz mono samples into text and the times each word was
+// spoken. The interface exists so the plugin can be built and tested without
+// ONNX Runtime present — see Fake.
 type Transcriber interface {
-	Transcribe(samples []float32) (string, error)
+	Transcribe(samples []float32) (Result, error)
 	// Describe names the model backing this transcriber, for the startup log
 	// and the plugin's registration status.
 	Describe() string
@@ -68,9 +85,12 @@ type Transcriber interface {
 // the plugin registers as needs-configuration rather than substituting this for
 // a model an operator asked for, because a plugin that quietly transcribes
 // every recording to the same string is worse than one that says it cannot.
-type Fake struct{ Text string }
+type Fake struct {
+	Text  string
+	Words []Word
+}
 
-func (f Fake) Transcribe([]float32) (string, error) { return f.Text, nil }
+func (f Fake) Transcribe([]float32) (Result, error) { return Result{Text: f.Text, Words: f.Words}, nil }
 func (f Fake) Describe() string                     { return "fake (no model)" }
 
 // tokenTable maps token ids to their sentencepiece pieces.
