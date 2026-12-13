@@ -23,9 +23,18 @@ type transcribeRequest struct {
 }
 
 type transcribeResponse struct {
-	Text    string  `json:"text"`
-	Seconds float64 `json:"seconds"`
-	Model   string  `json:"model"`
+	Text    string     `json:"text"`
+	Seconds float64    `json:"seconds"`
+	Model   string     `json:"model"`
+	Words   []wordJSON `json:"words"`
+}
+
+// wordJSON is one spoken word on the wire: the word and the milliseconds it
+// occupied, measured from the start of the audio.
+type wordJSON struct {
+	Text    string `json:"text"`
+	StartMS int    `json:"start_ms"`
+	EndMS   int    `json:"end_ms"`
 }
 
 // maxInlineWAV caps the inline audio. 16 kHz mono PCM16 is 32 kB per second,
@@ -37,7 +46,8 @@ const maxInlineWAV = 8 << 20
 var errInlineTooLarge = fmt.Errorf(
 	"transcribe: inline audio exceeds %d bytes; send a shorter clip", maxInlineWAV)
 
-// transcriber serves `transcribe`: audio in, verbatim text out.
+// transcriber serves `transcribe`: audio in, verbatim text and the times each
+// word was spoken out.
 type transcriber struct {
 	model parakeet.Transcriber
 	// slots bounds simultaneous inferences. ONNX Runtime already spreads one
@@ -103,7 +113,13 @@ func (t *transcriber) transcribe(ctx context.Context, body []byte) ([]byte, erro
 		return nil, fmt.Errorf("transcribe: %w", err)
 	}
 	log.Printf("chat plugin: transcribed %.1fs of audio in %s (%d chars)", seconds, time.Since(start).Round(time.Millisecond), len(res.Text))
-	return json.Marshal(transcribeResponse{Text: res.Text, Seconds: seconds, Model: t.model.Describe()})
+	// words is always an array, never null: a transcription with no words
+	// marshals as [].
+	words := make([]wordJSON, 0, len(res.Words))
+	for _, w := range res.Words {
+		words = append(words, wordJSON{Text: w.Text, StartMS: w.StartMS, EndMS: w.EndMS})
+	}
+	return json.Marshal(transcribeResponse{Text: res.Text, Seconds: seconds, Model: t.model.Describe(), Words: words})
 }
 
 // inlineWAV resolves the request to WAV bytes.
