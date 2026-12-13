@@ -359,8 +359,9 @@ yet shown to be worth paying. So the two start together and are split
 again only when a second consumer or separate scaling earns it.
 
 - `transcribe { wav }` — `wav` is the base64 of one WAV; the reply is
-  `{ text, seconds, model }`: the verbatim transcript, the audio's
-  length in seconds, and the model that heard it. Reached as
+  `{ text, seconds, model, words }`: the verbatim transcript, the
+  audio's length in seconds, the model that heard it, and the words
+  with the times they were spoken (below). Reached as
   `POST /plugin/transcribe` (the route is keyed by handler name) and
   granted by `invoke transcribe` in `[chat_user]`. The name keeps no
   `chat.` prefix, an exception to the `<name>.<verb>` rule in
@@ -372,6 +373,27 @@ again only when a second consumer or separate scaling earns it.
   cap is 8 MiB (~four minutes at 32 kB/s): far above any utterance, and
   low enough that the handler cannot become a way to push a long
   recording through the server; over it the request is refused.
+
+**Words and their times.** Every reply carries `words`: an array —
+always present, `[]` when nothing was heard, never `null` — of
+`{ text, start_ms, end_ms }` objects, and nothing else changes:
+`text`, `seconds` and `model` are as before. A word starts at a
+decoder token whose piece begins with `▁` (the sentencepiece word
+marker) and continues through the tokens that follow it, so the
+words' texts, in order, are `strings.Fields` of `text`; a word's
+`start_ms` is never after its `end_ms`, and start times never
+decrease from one word to the next. Silence gives an empty `text` and
+no words.
+
+The timing rule: one encoder frame lasts the audio's length divided by
+the encoder frame count of that run — computed per run from the audio
+and the encoder's output, so the encoder's subsampling factor is
+whatever the encoder produced and never a hard-coded constant. A
+word's `start_ms` is its first token's frame times that; its `end_ms`
+is its last token's frame plus that token's duration (at least one
+frame — a duration-0 token still covers the frame it was emitted at)
+times that, clamped to the audio's length. Both are whole milliseconds
+from the start of the audio.
 
 **The audio contract.** 16 kHz mono signed 16-bit PCM in a WAV
 container, nothing else. The plugin does not resample: the client that
