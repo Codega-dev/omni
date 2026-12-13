@@ -147,7 +147,7 @@ Configure tab while the wire value stays a comma-joined string.
 In dev, GUI saves land in the gitignored `configs/<name>.local.ini`
 overlay (`inischema.ResolveIniFiles`), never the checked-in file — one
 developer's edits never move another's. Reference implementations:
-`plugins/ears/` (no secrets), `plugins/comms/` (four secrets, read from
+`plugins/wiki/` (no secrets), `plugins/comms/` (four secrets, read from
 `/etc/omni/comms-plugin.secrets`).
 
 Dev versus prod values ride file layers. The shipped `configs/<name>.ini`

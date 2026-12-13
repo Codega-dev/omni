@@ -66,12 +66,12 @@ apply to it:
 ## The main, in order
 
 Every official plugin main follows the same sequence
-(`plugins/ears/main.go` is the smallest complete one: one handler, ini,
-roles, packaging). Each step exists for a reason:
+(`plugins/wiki/main.go` is a small complete one: a few handlers, ini,
+roles, packaging, no tables). Each step exists for a reason:
 
 ```go
-creds, err := plugin.Connect("ears-plugin", plugin.ConnectConfigFrom(cfg.Endpoint,
-    plugin.ReadSecrets(plugin.SecretsPaths("ears-plugin", "")...), os.Args[1:]))
+creds, err := plugin.Connect("wiki-plugin", plugin.ConnectConfigFrom(cfg.Endpoint,
+    plugin.ReadSecrets(plugin.SecretsPaths("wiki-plugin", "")...), os.Args[1:]))
 ```
 
 `Connect` picks the credential path for where the plugin runs:
@@ -104,7 +104,7 @@ missing key before any request goes out — credentials stay fatal, never
 reported through registration.
 
 ```go
-p.Name = "ears"
+p.Name = "wiki"
 ```
 
 `Name` is the stable short id announced in the register frame. Without
@@ -153,7 +153,7 @@ page, and persisted to the plugin's ini file — a tunable that exists
 only as an env var is a review failure.
 
 ```go
-p.Handle("ears.transcribe", srv.transcribe)
+p.Handle("wiki.page", srv.page)
 p.OnEvent("ticketsEvents", nil, handler) // first line: p.Dedup.Seen(ev)
 ```
 
@@ -176,7 +176,7 @@ keep it for the few handlers worth a model's context; page RPCs stay plain
 `Handle`. See [Plugins](plugins.md) "Tools".
 
 ```go
-p.RunUnconfigured(ctx, "EARS_MODEL_DIR is not set") // or:
+p.RunUnconfigured(ctx, "%s", cfgReason) // or:
 p.Run(ctx)
 ```
 

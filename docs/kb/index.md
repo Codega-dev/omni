@@ -69,8 +69,8 @@ Read the orientation pages first; the rest is reference you can dip into.
   type, freshness, and the webcorpus convention.
 - **[Relay](plugins/relay/relay.md)** — durable background work: delayed jobs, cron
   schedules, and table-event subscriptions over one at-least-once queue.
-- **[Ears](plugins/ears/ears.md)** — speech-to-text as a capability: one WAV in, one
-  verbatim transcript out, with no ticket semantics of its own.
+- **[Chat transcription](plugins/chat/chat.md#transcription)** — speech-to-text in the
+  chat plugin: one inline WAV in, one verbatim transcript out.
 - **[Plugin context pages](plugins/index.md)** — one page per plugin:
   accounting, chat, git, notify, wiki, and the worked examples.
 - **[Core plugins roadmap](core-plugins-roadmap.md)** — which shared

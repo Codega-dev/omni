@@ -7,8 +7,8 @@ author reference (SDK, auth, envelopes, handler modes) lives at
 [Plugins](../plugins.md); what follows is the per-plugin contract.
 
 There is no checked-in example plugin: the worked example is generated
-by `mci plugin init`, and `plugins/ears/` is the smallest real one —
-one handler, ini, roles, packaging.
+by `mci plugin init`, and `plugins/wiki/` is a small real one — a few
+handlers, ini, roles, packaging, no tables.
 
 ## Products
 
@@ -19,9 +19,9 @@ one handler, ini, roles, packaging.
   See [Identity sources](auth/identity-sources.md) for connection versus
   driver, the connection settings, Vault end to end, and secrets through
   Vault Agent.
-- **[chat](chat/chat.md)** — ephemeral pub/sub without a table.
-- **[ears](ears/ears.md)** — speech-to-text as a capability: one WAV in,
-  one transcript out.
+- **[chat](chat/chat.md)** — model turns over the plugin's own
+  transcript tables, plus `transcribe`: one inline WAV in, one
+  transcript out. `ModeExclusive`.
 - **[git](git/git.md)** — the git-backed file backend: reads plus draft
   worktrees that merge back. `ModeExclusive`.
 - **[comms](comms/comms.md)** — conversations that travel as mail: send,

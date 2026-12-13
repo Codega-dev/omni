@@ -74,9 +74,10 @@ person, like their messages.
 
 | Handler | Request | Effect |
 |---|---|---|
-| `chat.models` | `{}` | `{ default, models: [{id, label}], tiers, vision, vision_tiers }` — `tiers` is `["strong"]` when the strong seat is configured, `[]` otherwise; `vision` is the configured `CHAT_VISION_MODELS` ids and `vision_tiers` the tiers whose seat's model takes images, both always arrays |
+| `chat.models` | `{}` | `{ default, models: [{id, label}], tiers, vision, vision_tiers }` — `tiers` is `["strong"]` when the strong seat is configured, `[]` otherwise; `vision` is the configured `CHAT_VISION_MODELS` ids and `vision_tiers` the tiers whose seat's model takes images, both always arrays; `voice` (bool) and `voice_message` (string) say whether `transcribe` is registered and, when not, why |
 | `chat.turn.start` | `{ session_id, model?, tier?, system?, tools? }` | refuses `NOT_ALLOWED` / `RATE_LIMITED` / `TIER_UNAVAILABLE` / `MODEL_NOT_OFFERED` / `BUSY`; else inserts the streaming assistant row and returns `{ message_id }` |
 | `chat.turn.stop` | `{ message_id }` | checks ownership, cancels the turn, leaves the row `stopped` (no terminal envelope; the row's `stopped` event carries it) |
+| `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model }`; refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
 
 At startup every row still `streaming` is marked `error`
 (`interrupted by a restart`).
@@ -170,6 +171,19 @@ CHAT_STRONG_OUTPUT_PRICE_PER_MILLION = <usd-per-million-output>
 
 and in the secrets file only `CHAT_STRONG_API_KEY = <opencode-go-key>`
 (the local default seat needs no `CHAT_API_KEY`).
+
+## Transcription
+
+`transcribe` runs NVIDIA's Parakeet TDT in-process on the CPU through ONNX
+Runtime (`internal/parakeet`, `internal/audio`; cgo). Voice is optional:
+an empty `CHAT_VOICE_MODEL_DIR`, a missing directory or a model that fails
+to load leaves chat serving as usual without `transcribe`, logs the reason
+once at start, and `chat.models` reports `voice: false` with it. Keys:
+`CHAT_VOICE_MODEL_DIR` (the encoder, decoder, joiner graphs and
+`tokens.txt`; the RPM installs them at `/usr/lib/omni-chat/models`),
+`CHAT_VOICE_CONCURRENCY` (default 1) and `ORT_LIB_PATH`. The plugin does
+not resample: the client converts to 16 kHz mono PCM16. See
+[the context page](../../docs/kb/plugins/chat/chat.md#transcription).
 
 ## Run
 

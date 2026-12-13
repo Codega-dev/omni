@@ -96,7 +96,7 @@ posing as convenience.
 ## Packaging (the standard four)
 
 Binary (`omni-accounting-plugin`, own `omni-accounting` user, hardening
-flags copied from the ears unit, `Restart=on-failure`, static unit owned
+flags copied from the other plugin units, `Restart=on-failure`, static unit owned
 by the provisioner), vocabulary proposal, identity via loopback
 bootstrap, `configs/accounting-plugin.ini` dev fallback, and
 `packaging/plugins.d/accounting.json`

@@ -132,13 +132,14 @@ person, like their messages: `ChatTurnRequests` is
 
 ## Handlers
 
-- `chat.models {}` — `{ default, models: [{id, label}], tiers, vision, vision_tiers }`: the
+- `chat.models {}` — `{ default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }`: the
   configured default, the `CHAT_MODELS` list offered to clients,
   `tiers`, the configured tiers other than the default — `["strong"]`
   when the strong seat is configured, `[]` (never null) otherwise —
   plus `vision`, the configured `CHAT_VISION_MODELS` ids (never null),
   and `vision_tiers`, the tiers whose seat's model takes images
-  (never null).
+  (never null), plus `voice` and `voice_message` (see
+  [Transcription](#transcription)).
 - `chat.turn.start { session_id, model?, tier?, system?, tools? }` —
   refuses `NOT_ALLOWED` unless the caller is a human who owns the
   session, `RATE_LIMITED` while either AI quota is over,
@@ -150,6 +151,8 @@ person, like their messages: `ChatTurnRequests` is
   `{ message_id }` without waiting for the model.
 - `chat.turn.stop { message_id }` — checks ownership, cancels the
   worker, leaves the row `stopped`.
+- `transcribe { wav }` — speech to text, registered only when the
+  speech model loaded; see [Transcription](#transcription).
 
 At startup the plugin marks every row still `streaming` as `error`
 (`interrupted by a restart`), for turns the previous process orphaned.
@@ -347,6 +350,74 @@ shape (`stream: true`, bearer key when set, user agent, session header) behind
 a small provider interface. OpenCode Go's API is the default;
 OpenRouter and Gemini's compatible endpoint are config swaps.
 
+## Transcription
+
+Why it lives here: owner decision, 2026-12-12 — speech-to-text has
+exactly one consumer, the chat. A separate plugin has costs (a second
+unit, package, user, config file and compose service), and they are not
+yet shown to be worth paying. So the two start together and are split
+again only when a second consumer or separate scaling earns it.
+
+- `transcribe { wav }` — `wav` is the base64 of one WAV; the reply is
+  `{ text, seconds, model }`: the verbatim transcript, the audio's
+  length in seconds, and the model that heard it. Reached as
+  `POST /plugin/transcribe` (the route is keyed by handler name) and
+  granted by `invoke transcribe` in `[chat_user]`. The name keeps no
+  `chat.` prefix, an exception to the `<name>.<verb>` rule in
+  [Plugins](../../plugins.md) "Design rules", so clients' URL did not
+  change when the handler moved here; the grant names it explicitly.
+- Inline audio only. A request with no `wav` is refused with
+  `wav is required`; a request that carries `file_id` is refused with
+  `inline audio only` (the stored-recording path is gone). The inline
+  cap is 8 MiB (~four minutes at 32 kB/s): far above any utterance, and
+  low enough that the handler cannot become a way to push a long
+  recording through the server; over it the request is refused.
+
+**The audio contract.** 16 kHz mono signed 16-bit PCM in a WAV
+container, nothing else. The plugin does not resample: the client that
+captured the audio converts it, since resampling here would move three
+times the bytes to do work the recorder could do for free. Worse, an
+ASR model does not reject mis-declared audio — it transcribes it as
+noise — so a WAV whose header lies about its rate would come back a
+confident wrong transcript. Rejecting at the door turns that into an
+error naming the field that differs. The chunk walk still tolerates the
+`fmt ` variants the RIFF spec allows.
+
+**The model.** NVIDIA's Parakeet TDT (the sherpa-onnx int8 export of
+`parakeet-tdt-0.6b-v3`) runs in-process on the CPU through ONNX
+Runtime — no network call and no second service. Measured on a Ryzen
+3900X: 7.7 s of speech in 868 ms (real-time factor 0.11); loading the
+model costs ~5 s once at startup.
+
+**Concurrency.** Inference runs through a slot semaphore of
+`CHAT_VOICE_CONCURRENCY` (default 1): ONNX Runtime already spreads one
+inference across cores, so overlapping two does not raise throughput —
+it doubles everyone's latency.
+
+**Configuration.** Three keys in the chat ini:
+
+- `CHAT_VOICE_MODEL_DIR` — the Parakeet model directory: encoder,
+  decoder and joiner graphs plus `tokens.txt` (each graph with or
+  without the `.int8` suffix). The RPM installs them at
+  `/usr/lib/omni-chat/models`, the shipped value.
+- `CHAT_VOICE_CONCURRENCY` — simultaneous transcriptions (default 1).
+- `ORT_LIB_PATH` — the ONNX Runtime library when it is not in a
+  standard place (empty by default; the unit sets `LD_LIBRARY_PATH` to
+  `/usr/lib/omni-chat`, where the RPM installs it).
+
+Voice is optional and never takes chat down. An empty
+`CHAT_VOICE_MODEL_DIR`, a directory that does not exist, or a model
+that fails to load is not a configuration fault: chat registers and
+serves turns as usual, `transcribe` is simply not registered, and the
+reason is logged once at start. A chat configuration fault still
+registers the plugin unconfigured, which removes `transcribe` too.
+
+**`chat.models` says whether voice works.** Every reply carries
+`voice` (bool: true exactly when this process registered `transcribe`)
+and `voice_message` (string: empty when `voice` is true, otherwise the
+reason, such as `CHAT_VOICE_MODEL_DIR is not set` or the load error).
+A client shows its microphone only when `voice` is true.
+
 ## Permissions manifest
 
 What this plugin may touch is declared in
@@ -356,7 +427,8 @@ manifest states the spend side (`write aicalls`) and the publish side
 (`write channel:chat.*`, the fragment's `chat.*` family) so the static
 check sees them. The [`roles.txt`](../../../../plugins/chat/roles.txt)
 template `[chat_user]` carries `invoke chat.models`,
-`invoke chat.turn.start`, `invoke chat.turn.stop`, read, write,
+`invoke chat.turn.start`, `invoke chat.turn.stop`,
+`invoke transcribe`, read, write,
 delete and subscribe on `chatsessions` and `chatmessages`, and
 `subscribe channel:chat.*` for the stream deltas.
 

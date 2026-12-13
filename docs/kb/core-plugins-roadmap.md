@@ -28,8 +28,8 @@ vertical integrates it.
 - Events: ephemeral pub/sub (internal/eventbus). Durable delivery is the
   gap — see `relay` below.
 - Search: the search plugin itself (hybrid keyword + vector).
-- AI metering: AiCalls table. Per-capability plugins (ears pattern) stay
-  product-level; no AI core.
+- AI metering: AiCalls table. AI capabilities (chat turns, transcription in
+  the chat plugin) stay product-level; no AI core.
 - Rate limiting: internal/ratelimit middleware. Product-level policies
   stay with callers.
 

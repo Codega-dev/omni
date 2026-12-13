@@ -161,7 +161,7 @@ Everything is FHS — there is no `/opt`.
 |---|---|
 | `/usr/bin/omni` | the server |
 | `/usr/bin/omni-backup` | the backup agent |
-| `/usr/bin/omni-git-plugin`, `-wiki-plugin`, `-search-plugin`, `-ears-plugin`, `-comms-plugin`, `-auth-plugin`, `-relay-plugin`, `-accounting-plugin` | bundled plugins |
+| `/usr/bin/omni-git-plugin`, `-wiki-plugin`, `-search-plugin`, `-comms-plugin`, `-chat-plugin`, `-auth-plugin`, `-relay-plugin`, `-accounting-plugin` | bundled plugins |
 | `/usr/share/omni/schema/*.dsl` | schema **seed** (the DB is authoritative after first boot) |
 | `/etc/omni/omni.ini` | non-sensitive config (`%config noreplace`) |
 | `/etc/omni/backup.ini` | backup agent config (`B2_PREFIX = backups/<domain>` per customer) |

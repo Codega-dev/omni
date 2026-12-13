@@ -162,7 +162,6 @@ one `<action> <resource>` grant per line, announced at registration and recorded
 
 - [Plugins](../../plugins.md) — the plugin model, auth, and the request envelope.
 - [relay](../relay/relay.md) — durable postponement for anything that must survive a restart.
-- [ears](../ears/ears.md) — the same capability-not-domain shape, for speech-to-text.
 
 ## Requirements
 

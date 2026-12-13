@@ -180,7 +180,7 @@ each official plugin reads from its secrets file:
 | comms | `COMMS_SMTP_PASSWORD`, `COMMS_IMAP_PASSWORD`, `COMMS_TWILIO_TOKEN`, `COMMS_WHATSAPP_TOKEN` |
 | search | `LLM_API_KEY` (plus the database driver's own `PGPASSWORD` when its DSN omits the password — passworded roles only; prod uses peer auth) |
 | relay | the database driver's own `PGPASSWORD` when its DSN omits the password (peer-auth default carries none) |
-| git, wiki, ears, chat, accounting | none beyond the one-time `OMNI_ENROLL_TOKEN` of a remote plugin |
+| git, wiki, chat, accounting | none beyond the one-time `OMNI_ENROLL_TOKEN` of a remote plugin |
 
 omni and its plugins hold no Vault credential — the agent does. The
 Vault Agent shape that satisfies the contract:
