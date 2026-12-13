@@ -15,7 +15,7 @@
 //	chat.models      {}                                              -> { default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }
 //	chat.turn.start  { session_id, model?, tier?, system?, tools? }  -> { message_id }
 //	chat.turn.stop   { message_id }                                  -> { ok }
-//	transcribe       { wav: <base64 16 kHz mono PCM16 WAV> }          -> { text, seconds, model }
+//	transcribe       { wav: <base64 16 kHz mono PCM16 WAV> }          -> { text, seconds, model, words[{text,start_ms,end_ms}] }
 //
 // transcribe is registered only when the speech model loaded (see
 // transcribe.go). Voice is optional and never takes chat down: an empty or

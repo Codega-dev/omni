@@ -77,7 +77,7 @@ person, like their messages.
 | `chat.models` | `{}` | `{ default, models: [{id, label}], tiers, vision, vision_tiers }` — `tiers` is `["strong"]` when the strong seat is configured, `[]` otherwise; `vision` is the configured `CHAT_VISION_MODELS` ids and `vision_tiers` the tiers whose seat's model takes images, both always arrays; `voice` (bool) and `voice_message` (string) say whether `transcribe` is registered and, when not, why |
 | `chat.turn.start` | `{ session_id, model?, tier?, system?, tools? }` | refuses `NOT_ALLOWED` / `RATE_LIMITED` / `TIER_UNAVAILABLE` / `MODEL_NOT_OFFERED` / `BUSY`; else inserts the streaming assistant row and returns `{ message_id }` |
 | `chat.turn.stop` | `{ message_id }` | checks ownership, cancels the turn, leaves the row `stopped` (no terminal envelope; the row's `stopped` event carries it) |
-| `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model }`; refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
+| `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model, words }`; `words` is an array of `{ text, start_ms, end_ms }`, always present (`[]` when nothing was heard); refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
 
 At startup every row still `streaming` is marked `error`
 (`interrupted by a restart`).

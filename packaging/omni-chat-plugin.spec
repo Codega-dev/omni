@@ -126,7 +126,7 @@ Callers reach it through the server:
 
   POST /plugin/chat.turn  {"input": "hello"}
     -> {"reply": "..."}
-  POST /plugin/transcribe  {"wav": "<base64>"}  -> {"text": "..."}
+  POST /plugin/transcribe  {"wav": "<base64>"}  -> {"text": "...", "seconds": ..., "model": "...", "words": [{"text": "...", "start_ms": 0, "end_ms": 0}]}
 
 The Parakeet model and ONNX Runtime are bundled under /usr/lib/omni-chat/.
 Audio must be 16 kHz mono 16-bit PCM WAV; the plugin does not resample.
