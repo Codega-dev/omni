@@ -502,8 +502,8 @@ func insertSecret(fields []ConfigField, s IniSecret, o *iniSchemaOpts) []ConfigF
 	return append(fields, cf)
 }
 
-// humanizeKey renders an UPPER_SNAKE key as a form label ("EARS_MODEL_DIR"
-// becomes "Ears model dir"). Authors polish display names with a label:
+// humanizeKey renders an UPPER_SNAKE key as a form label ("CHAT_VOICE_MODEL_DIR"
+// becomes "Chat voice model dir"). Authors polish display names with a label:
 // directive; this only fills the gaps.
 func humanizeKey(key string) string {
 	label := strings.ToLower(strings.ReplaceAll(key, "_", " "))
