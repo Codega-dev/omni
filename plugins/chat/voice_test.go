@@ -211,3 +211,20 @@ func TestVoiceDownloadFailureKeepsChat(t *testing.T) {
 		t.Errorf("voice_message does not carry the error: %s", msg)
 	}
 }
+
+func TestBackoffDelayCapped(t *testing.T) {
+	if d := backoffDelay(0); d != time.Minute {
+		t.Fatalf("attempt 0: %v", d)
+	}
+	prev := time.Duration(0)
+	for a := 0; a < 200; a++ {
+		d := backoffDelay(a)
+		if d < prev || d > time.Hour || d <= 0 {
+			t.Fatalf("attempt %d: %v (prev %v)", a, d, prev)
+		}
+		prev = d
+	}
+	if prev != time.Hour {
+		t.Fatalf("cap = %v", prev)
+	}
+}

@@ -355,3 +355,36 @@ func TestDownloadResumesWithoutRangeSupport(t *testing.T) {
 		t.Errorf("no range request recorded: %v", rec.snapshot())
 	}
 }
+
+func TestDownloadProgressIsWholeModel(t *testing.T) {
+	files := map[string][]byte{
+		"a.bin": []byte("0123456789"),
+		"b.bin": []byte("wxyz"),
+		"c.bin": []byte("abcdef"),
+		"d.bin": []byte("ghijkl"),
+	}
+	m := smallManifest(files)
+	srv, _ := newFakeRelease(files, true, nil)
+	defer srv.Close()
+	m.BaseURL = srv.URL
+	var want int64
+	for _, f := range m.Files {
+		want += f.Size
+	}
+	var last int64 = -1
+	err := DownloadWith(context.Background(), t.TempDir(), m, WithTestServer(), WithProgress(func(done, total int64) {
+		if total != want {
+			t.Errorf("total = %d, want %d", total, want)
+		}
+		if done < last || done > total {
+			t.Errorf("done = %d after %d, total %d", done, last, total)
+		}
+		last = done
+	}))
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	if last != want {
+		t.Fatalf("final done = %d, want %d", last, want)
+	}
+}

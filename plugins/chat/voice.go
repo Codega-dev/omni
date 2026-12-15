@@ -158,7 +158,15 @@ func (v *voiceController) downloadLoop(ctx context.Context) {
 // backoffDelay is the retry delay: from about a minute up to about an
 // hour, growing each attempt.
 func backoffDelay(attempt int) time.Duration {
-	d := time.Minute << (attempt)
+	if attempt < 0 {
+		attempt = 0
+	}
+	// Minute << 6 is already past the hour; capping the shift first keeps
+	// the duration from overflowing on a long run of failures.
+	if attempt >= 6 {
+		return time.Hour
+	}
+	d := time.Minute << attempt
 	if d > time.Hour {
 		d = time.Hour
 	}
@@ -174,7 +182,10 @@ func (v *voiceController) wait(ctx context.Context, d time.Duration) {
 func (v *voiceController) downloadModel(ctx context.Context, dir string) error {
 	return v.download(ctx, dir, voicemodel.WithProgress(func(done, total int64) {
 		v.mu.Lock()
-		v.progDone += done
+		v.progDone = done
+		if total > 0 {
+			v.progTotal = total
+		}
 		v.mu.Unlock()
 	}))
 }

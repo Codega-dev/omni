@@ -85,6 +85,8 @@ func WithTestServer() Option {
 	return func(o *options) { o.allowHTTP = true }
 }
 
+// WithProgress reports progress over the whole model: done is the bytes
+// in place so far across all files, total the model's size.
 func WithProgress(cb func(done, total int64)) Option {
 	return func(o *options) { o.progress = cb }
 }
@@ -127,9 +129,27 @@ func DownloadWith(ctx context.Context, dir string, m Manifest, opts ...Option) e
 	}
 	c := newClient(opts)
 	c.o.baseURL = m.BaseURL
+	// The caller's callback sees progress over the whole model: bytes
+	// done across all files (files already complete count as done) and
+	// the model's total size. Each file reports bytes written to it, so
+	// add the sizes of the files before it.
+	userCB := c.o.progress
+	var total int64
 	for _, f := range m.Files {
+		total += f.Size
+	}
+	var before int64
+	for _, f := range m.Files {
+		if userCB != nil {
+			base := before
+			c.o.progress = func(done, _ int64) { userCB(base+done, total) }
+		}
 		if err := c.ensureFile(ctx, f, dir); err != nil {
 			return err
+		}
+		before += f.Size
+		if userCB != nil {
+			userCB(before, total)
 		}
 	}
 	return nil
