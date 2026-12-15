@@ -782,3 +782,253 @@ func (s *graphQLTicketStore) stateIDFor(ctx context.Context, kind, name string) 
 	s.mu.Unlock()
 	return out.States[0].ID, nil
 }
+
+// ---- import: the old transcript tables' reads and the copy's writes -----------------
+
+// sessionRow is one ChatSessions row as the import reads it.
+type sessionRow struct {
+	ID        string  `json:"id"`
+	UserID    string  `json:"userId"`
+	Title     *string `json:"title"`
+	Model     *string `json:"model"`
+	OpenScope *string `json:"openScope"`
+	TabOrder  *int    `json:"tabOrder"`
+	CreatedAt string  `json:"createdAt"`
+}
+
+func importSessions(rows []sessionRow) []ImportSession {
+	out := make([]ImportSession, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ImportSession{
+			ID:        r.ID,
+			UserID:    r.UserID,
+			Title:     deref(r.Title),
+			Model:     deref(r.Model),
+			OpenScope: deref(r.OpenScope),
+			TabOrder:  r.TabOrder,
+			CreatedAt: r.CreatedAt,
+		})
+	}
+	return out
+}
+
+func (s *graphQLTicketStore) ListUserSessions(ctx context.Context, userID string) ([]ImportSession, error) {
+	var out struct {
+		Sessions []sessionRow `json:"chatSessions"`
+	}
+	if err := s.mutate(ctx,
+		`query($u: UUID!) { chatSessions(filter: {userId: {_eq: $u}}) { id userId title model openScope tabOrder createdAt } }`,
+		map[string]any{"u": userID}, &out); err != nil {
+		return nil, fmt.Errorf("chat: list user sessions: %w", err)
+	}
+	return importSessions(out.Sessions), nil
+}
+
+func (s *graphQLTicketStore) ListAllSessions(ctx context.Context) ([]ImportSession, error) {
+	var out struct {
+		Sessions []sessionRow `json:"chatSessions"`
+	}
+	if err := s.mutate(ctx,
+		`query { chatSessions { id userId title model openScope tabOrder createdAt } }`,
+		nil, &out); err != nil {
+		return nil, fmt.Errorf("chat: list sessions: %w", err)
+	}
+	return importSessions(out.Sessions), nil
+}
+
+func (s *graphQLTicketStore) TicketBySourceSession(ctx context.Context, sessionID string) (*ImportTicketRef, error) {
+	var out struct {
+		Tickets []struct {
+			ID      string `json:"id"`
+			GroupID string `json:"groupId"`
+		} `json:"conversations"`
+	}
+	if err := s.mutate(ctx,
+		`query($s: UUID!) { conversations(filter: {sourceSessionId: {_eq: $s}}) { id groupId } }`,
+		map[string]any{"s": sessionID}, &out); err != nil {
+		return nil, fmt.Errorf("chat: ticket by source session: %w", err)
+	}
+	if len(out.Tickets) == 0 {
+		return nil, nil
+	}
+	return &ImportTicketRef{ID: out.Tickets[0].ID, GroupID: out.Tickets[0].GroupID}, nil
+}
+
+func (s *graphQLTicketStore) TicketTurns(ctx context.Context, ticketID string) (count, maxTurn int, err error) {
+	var out struct {
+		Turns []struct {
+			Turn int `json:"turn"`
+		} `json:"ticketCommentTurns"`
+	}
+	if err := s.mutate(ctx,
+		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { turn } }`,
+		map[string]any{"t": ticketID}, &out); err != nil {
+		return 0, 0, fmt.Errorf("chat: ticket turns: %w", err)
+	}
+	count = len(out.Turns)
+	for _, row := range out.Turns {
+		if row.Turn > maxTurn {
+			maxTurn = row.Turn
+		}
+	}
+	return count, maxTurn, nil
+}
+
+func (s *graphQLTicketStore) ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error) {
+	var out struct {
+		Messages []struct {
+			ID                string          `json:"id"`
+			SessionID         string          `json:"sessionId"`
+			Seq               int             `json:"seq"`
+			Role              string          `json:"role"`
+			Status            string          `json:"status"`
+			Content           *string         `json:"content"`
+			Thinking          *string         `json:"thinking"`
+			ToolCalls         json.RawMessage `json:"toolCalls"`
+			ToolCallID        *string         `json:"toolCallId"`
+			Attachments       json.RawMessage `json:"attachments"`
+			InputTokens       *int            `json:"inputTokens"`
+			CachedInputTokens *int            `json:"cachedInputTokens"`
+			OutputTokens      *int            `json:"outputTokens"`
+			CostCents         *int            `json:"costCents"`
+			Error             *string         `json:"error"`
+			Model             *string         `json:"model"`
+			Tier              *string         `json:"tier"`
+			RequestID         *string         `json:"requestId"`
+			FinishReason      *string         `json:"finishReason"`
+			Outcome           *string         `json:"outcome"`
+			CreatedAt         string          `json:"createdAt"`
+		} `json:"chatMessages"`
+	}
+	if err := s.mutate(ctx,
+		`query($sid: UUID!) { chatMessages(filter: {sessionId: {_eq: $sid}}) { id sessionId seq role status content thinking toolCalls toolCallId attachments inputTokens cachedInputTokens outputTokens costCents error model tier requestId finishReason outcome createdAt } }`,
+		map[string]any{"sid": sessionID}, &out); err != nil {
+		return nil, fmt.Errorf("chat: list import messages: %w", err)
+	}
+	msgs := make([]ImportMessage, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		msgs = append(msgs, ImportMessage{
+			ID:                m.ID,
+			SessionID:         m.SessionID,
+			Seq:               m.Seq,
+			Role:              m.Role,
+			Status:            m.Status,
+			Content:           deref(m.Content),
+			Thinking:          deref(m.Thinking),
+			ToolCalls:         string(m.ToolCalls),
+			ToolCallID:        deref(m.ToolCallID),
+			Attachments:       decodeAttachments(m.Attachments),
+			InputTokens:       derefInt(m.InputTokens),
+			CachedInputTokens: derefInt(m.CachedInputTokens),
+			OutputTokens:      derefInt(m.OutputTokens),
+			CostCents:         derefInt(m.CostCents),
+			Error:             deref(m.Error),
+			Model:             deref(m.Model),
+			Tier:              deref(m.Tier),
+			RequestID:         deref(m.RequestID),
+			FinishReason:      deref(m.FinishReason),
+			Outcome:           deref(m.Outcome),
+			CreatedAt:         m.CreatedAt,
+		})
+	}
+	// Order by seq: the copy writes the thread in the old order.
+	for i := 1; i < len(msgs); i++ {
+		for j := i; j > 0 && msgs[j].Seq < msgs[j-1].Seq; j-- {
+			msgs[j], msgs[j-1] = msgs[j-1], msgs[j]
+		}
+	}
+	return msgs, nil
+}
+
+func (s *graphQLTicketStore) CreateImportTicket(ctx context.Context, t ImportTicket) (string, error) {
+	in := map[string]any{
+		"groupId":         t.GroupID,
+		"title":           t.Title,
+		"sourceSessionId": t.SourceSessionID,
+	}
+	if strings.TrimSpace(t.Model) != "" {
+		in["model"] = t.Model
+	}
+	if strings.TrimSpace(t.OpenScope) != "" {
+		in["openScope"] = t.OpenScope
+	}
+	if t.TabOrder != nil {
+		in["tabOrder"] = *t.TabOrder
+	}
+	if strings.TrimSpace(t.SourceCreatedAt) != "" {
+		in["sourceCreatedAt"] = t.SourceCreatedAt
+	}
+	var out struct {
+		Create struct {
+			ID string `json:"id"`
+		} `json:"createConversations"`
+	}
+	if err := s.mutate(ctx,
+		`mutation($in: ConversationsCreateInput!) { createConversations(input: $in) { id } }`,
+		map[string]any{"in": in}, &out); err != nil {
+		return "", fmt.Errorf("chat: create imported conversation: %w", err)
+	}
+	if out.Create.ID == "" {
+		return "", fmt.Errorf("chat: create imported conversation: no id in response")
+	}
+	return out.Create.ID, nil
+}
+
+func (s *graphQLTicketStore) InsertImportTurn(ctx context.Context, t ImportTurn) (string, error) {
+	in := map[string]any{
+		"commentId":         t.CommentID,
+		"ticketId":          t.TicketID,
+		"groupId":           t.GroupID,
+		"turn":              t.Turn,
+		"role":              t.Role,
+		"status":            t.Status,
+		"inputTokens":       t.InputTokens,
+		"cachedInputTokens": t.CachedInputTokens,
+		"outputTokens":      t.OutputTokens,
+		"costCents":         t.CostCents,
+	}
+	if strings.TrimSpace(t.Thinking) != "" {
+		in["thinking"] = t.Thinking
+	}
+	if tc := strings.TrimSpace(t.ToolCalls); tc != "" && tc != "null" {
+		in["toolCalls"] = json.RawMessage(tc)
+	}
+	if strings.TrimSpace(t.ToolCallID) != "" {
+		in["toolCallId"] = t.ToolCallID
+	}
+	if strings.TrimSpace(t.ToolOutcome) != "" {
+		in["toolOutcome"] = t.ToolOutcome
+	}
+	if strings.TrimSpace(t.Model) != "" {
+		in["model"] = t.Model
+	}
+	if strings.TrimSpace(t.Tier) != "" {
+		in["tier"] = t.Tier
+	}
+	if strings.TrimSpace(t.FinishReason) != "" {
+		in["finishReason"] = t.FinishReason
+	}
+	if strings.TrimSpace(t.Error) != "" {
+		in["error"] = t.Error
+	}
+	if strings.TrimSpace(t.RequestID) != "" {
+		in["requestId"] = t.RequestID
+	}
+	if strings.TrimSpace(t.SourceCreatedAt) != "" {
+		in["sourceCreatedAt"] = t.SourceCreatedAt
+	}
+	var out struct {
+		Create struct {
+			ID string `json:"id"`
+		} `json:"createTicketCommentTurns"`
+	}
+	if err := s.mutate(ctx,
+		`mutation($in: TicketCommentTurnsCreateInput!) { createTicketCommentTurns(input: $in) { id } }`,
+		map[string]any{"in": in}, &out); err != nil {
+		return "", fmt.Errorf("chat: create imported turn: %w", err)
+	}
+	if out.Create.ID == "" {
+		return "", fmt.Errorf("chat: create imported turn: no id in response")
+	}
+	return out.Create.ID, nil
+}

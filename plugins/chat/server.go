@@ -38,7 +38,12 @@ type server struct {
 	// Nil when a test fakes only the session path; ticket handlers
 	// report an internal error in that case, and the restart sweep
 	// tolerates it.
-	tickets  TicketStore
+	tickets TicketStore
+	// imports is the conversations import's persistence: the old
+	// transcript tables' reads and the copy's writes beyond
+	// TicketStore's methods. Nil when the ticket path is not
+	// configured, like tickets.
+	imports  importStore
 	provider provider.Provider // the default seat
 	strong   provider.Provider // the strong seat; nil when not configured
 	images   imageSource
