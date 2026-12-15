@@ -13,9 +13,19 @@
 // Handlers:
 //
 //	chat.models      {}                                              -> { default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }
-//	chat.turn.start  { session_id, model?, tier?, system?, tools? }  -> { message_id }
-//	chat.turn.stop   { message_id }                                  -> { ok }
+//	chat.conversation.create { title?, model?, group_id? }           -> { ticket_id }
+//	chat.turn.start  { session_id | ticket_id, content?, attachments?, tool_results?, model?, tier?, system?, tools? } -> { message_id, ticket_id? }
+//	chat.turn.stop   { message_id, ticket_id? }                      -> { ok }
 //	transcribe       { wav: <base64 16 kHz mono PCM16 WAV> }          -> { text, seconds, model, words[{text,start_ms,end_ms}] }
+//
+// A turn runs on either a chat session (session_id) or a Conversations
+// ticket's thread (ticket_id); exactly one is required, and the session
+// path is untouched. The ticket path files the person's message and the
+// plugin's reply as TicketComments rows with their chat facts in
+// TicketCommentTurns, streams the reply's text into the turn row's
+// draft_body, and publishes the deltas on chat.<ticket_id>. The person's
+// comments and the ticket itself are written as the caller; every turn
+// row is the plugin's. See the README for the whole picture.
 //
 // transcribe is registered only when the speech model loaded (see
 // transcribe.go). Voice is optional and never takes chat down: an empty or
@@ -170,6 +180,7 @@ func main() {
 
 	srv := &server{
 		store:    newGraphQLStore(p.Mutate),
+		tickets:  newGraphQLTicketStore(p.Mutate),
 		publish:  p.Mutate,
 		provider: seatProvider(cfg, cfg.Default),
 		images:   newOmniImages(p.Client),
@@ -183,6 +194,7 @@ func main() {
 	// Turns orphaned by the previous process never complete on their
 	// own: mark every row still streaming as error before serving.
 	srv.interruptStreaming(ctx)
+	srv.interruptTicketTurns(ctx)
 
 	// Voice is optional: a model that is not configured or does not load
 	// leaves chat serving without transcribe, never unconfigured.
@@ -196,6 +208,7 @@ func main() {
 	srv.voice, srv.voiceMessage = voice, voiceMessage
 
 	p.Handle("chat.models", srv.models)
+	p.Handle("chat.conversation.create", srv.conversationCreate)
 	p.Handle("chat.turn.start", srv.turnStart)
 	p.Handle("chat.turn.stop", srv.turnStop)
 	if voice != nil {
