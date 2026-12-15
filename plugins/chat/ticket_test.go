@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -601,6 +602,78 @@ func TestTicketTurnWritesCommentsAndTurns(t *testing.T) {
 	}
 	if ft.modelSet["tk-1"] != "cfg-model" {
 		t.Errorf("model set = %q, want cfg-model", ft.modelSet["tk-1"])
+	}
+	if prov.lastSession != "tk-1" {
+		t.Errorf("provider session = %q, want tk-1", prov.lastSession)
+	}
+}
+
+// TestTicketTurnProviderError covers the worker's error terminal path:
+// a failed provider still writes the body once from the text so far,
+// ends the row error, publishes the terminal envelope, and moves a
+// Conversations ticket running -> idle — no path leaves the ticket
+// stranded in running or the client without a done envelope.
+func TestTicketTurnProviderError(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-1", "conversations", "idle")
+	prov := &fakeProvider{
+		script: [][2]string{{"partial answer", ""}},
+		err:    errors.New("provider exploded"),
+	}
+	srv := newTestServer(newFakeStore(), prov, testConfig())
+	srv.tickets = ft
+	pub := &fakePublisher{}
+	srv.publish = pub.publish
+
+	ctx := plugin.WithCallerToken(humanCtx("u-1", "bg-1", nil, nil), "caller-tok")
+	out, err := srv.turnStart(ctx, []byte(`{"ticket_id":"tk-1","content":"hello"}`))
+	if err != nil {
+		t.Fatalf("turnStart: %v", err)
+	}
+	var resp struct {
+		MessageID string `json:"message_id"`
+		TicketID  string `json:"ticket_id"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatal(err)
+	}
+
+	// One streamed chunk and the terminal envelope on chat.<ticket_id>.
+	waitPublished(t, pub, 2)
+	waitCond(t, "ticket back to idle", func() bool { return ft.stateOf("tk-1") == "idle" })
+
+	chunks := pub.chunks()
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(chunks))
+	}
+	if chunks[0].channel != "chat.tk-1" || chunks[0].recipient != "u-1" {
+		t.Errorf("chunk channel %q recipient %q, want chat.tk-1 to u-1", chunks[0].channel, chunks[0].recipient)
+	}
+	if chunks[0].env.StreamID != resp.MessageID || chunks[0].env.Delta != "partial answer" {
+		t.Errorf("chunk = %+v, want stream %q delta %q", chunks[0].env, resp.MessageID, "partial answer")
+	}
+	term := pub.terminals()
+	if len(term) != 1 || !term[0].env.Done || term[0].env.StreamID != resp.MessageID {
+		t.Fatalf("terminal = %+v", term)
+	}
+
+	// The reply turn row ends error with the provider's message, the
+	// draft cleared, and the comment's body is the text so far —
+	// written exactly once.
+	turn := ft.turnByComment(resp.MessageID)
+	if turn == nil {
+		t.Fatal("no reply turn row")
+	}
+	if turn.Status != "error" || turn.Error != "provider exploded" || turn.DraftBody != "" {
+		t.Errorf("reply turn = %+v, want error %q with the draft cleared", turn, "provider exploded")
+	}
+	if got := ft.bodyWritesFor(resp.MessageID); len(got) != 1 || got[0] != "partial answer" {
+		t.Errorf("reply body writes = %q, want one %q", got, "partial answer")
+	}
+
+	// idle -> running -> idle: the failed turn still ends the ticket.
+	if got, want := ft.movesSnapshot(), []string{"tk-1:idle->running", "tk-1:running->idle"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want %q", got, want)
 	}
 	if prov.lastSession != "tk-1" {
 		t.Errorf("provider session = %q, want tk-1", prov.lastSession)
