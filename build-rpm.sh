@@ -33,6 +33,9 @@ trap "rm -rf ${TMPDIR}" EXIT
 rsync -a --exclude='.git/' --exclude='dist/' --exclude='build/' \
     --exclude='*.exe' --exclude='vendor/' \
     . "${TMPDIR}/omni-${VERSION}/"
+# go.mod replaces glimmer with ../glimmer, so the sibling checkout has to sit
+# beside the snapshot while vendoring. The tarballs carry only the vendored copy.
+ln -s "$(cd ../glimmer && pwd)" "${TMPDIR}/glimmer"
 ( cd "${TMPDIR}/omni-${VERSION}" && go mod vendor )
 # Each packaged plugin is its own Go module (plugins/<name>/go.mod with a
 # replace to the repo root), so it needs its own vendor/ for the offline
