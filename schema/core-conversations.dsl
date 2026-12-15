@@ -39,7 +39,7 @@ table TicketCommentTurns {
   turn                  int          sort                                "Position in the thread; a thread is ordered by it"
   status                enum(streaming,done,error,stopped)  filter       "Where the turn is: streaming, done, error or stopped"
 
-  draft_body            text  ?                                          "The live text while streaming, cleared when the comment body is written"
+  draft_body            text  ?                                          "The live text while streaming, cleared when the body is written"
   thinking              text  ?                                          "Reasoning text streamed alongside the draft, when the model sends any"
 
   tool_name             text  ?                                          "The tool a tool row calls"
