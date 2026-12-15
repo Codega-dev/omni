@@ -79,6 +79,9 @@ func TestConversationsDeclared(t *testing.T) {
 	if !tt.Directives.Scoped {
 		t.Error("TicketCommentTurns must be @scoped")
 	}
+	if !tt.Directives.Timestamps {
+		t.Error("TicketCommentTurns must be @timestamps")
+	}
 	if tt.Directives.Audited {
 		t.Error("TicketCommentTurns must not be audited — the streaming turn rewrites draft_body about every 300 ms")
 	}
