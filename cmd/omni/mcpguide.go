@@ -122,6 +122,7 @@ func guideTable(ctx context.Context, readDSL func(context.Context, string) (stri
 	}
 	if isTicketKindTable(parsed, t.Name) {
 		b.WriteString("A typed ticket kind: reads merge the Tickets anchor with this kind's columns; writes go through the kind's own mutations below.\n")
+		b.WriteString("Anchor fields shared by every kind include title and description (the long-form body).\n")
 	}
 	if t.Directives.Scoped {
 		b.WriteString("Directive @scoped: rows belong to one group; the server fills group_id when you belong to exactly one group — send it when you belong to several.\n")

@@ -382,6 +382,38 @@ What happens and what an operator does:
    `\d workflowtransitions` shows no `actor_kind`, `auto_fire` or
    `plugin_user_id`.
 
+### Moving description to the Tickets anchor
+
+`core-tickets.dsl` adds `description` to the `Tickets` anchor and drops it
+from `ticket TemplateTickets`. Every kind keeps a single `description` column
+through the flattened read view (anchor ∪ extension). On an existing database
+that is a destructive diff for the extension column. What happens and what an
+operator does:
+
+1. **Nothing to move by hand.** Before the schema is loaded, boot runs
+   `ticketmigrate.BackfillAnchorDescription` on the DDL pool: it adds
+   `tickets.description` if missing and, for every ticket extension table in
+   the live database that carries a `description` column, sets
+   `tickets.description` from it where the anchor value is null and the
+   extension value is not. No row reaches the drop with an uncopied body.
+2. **Boot applies the drop only when authorised**, like any destructive drift
+   (see [Self-migrate and bootstrap on boot](#self-migrate-and-bootstrap-on-boot)):
+   with a covering backup from the backup daemon, or when the server was
+   started with `--allow-destructive`. Otherwise boot logs
+   `self-migrate skipped: refusing destructive ops at boot`, naming the drops,
+   and keeps serving the **recorded** schema — the old columns stay, and so does
+   every other change in the same disk adoption, until the drift is applied.
+3. **To apply it** on such a database, an operator runs one of:
+   `POST /schema/apply {"allowDestructive": true}` with the new DSL (an
+   operator bearer — a system admin's own credential), `migrate apply
+   --allow-destructive <schema-dir>`, or restarts once with
+   `--allow-destructive`. The backfill has already run by then (it runs on
+   every boot while the extension columns exist), so the drop loses no text.
+4. **Check** before applying that `SELECT count(*) FROM <kind>_data d JOIN
+   tickets t ON t.id = d.id WHERE d.description IS NOT NULL AND
+   t.description IS NULL` is `0` (the backfill ran), and afterwards that
+   `<kind>_data` no longer carries `description`.
+
 ## Request and response shapes
 
 `plan` and `apply` take the same body:

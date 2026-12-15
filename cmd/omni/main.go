@@ -621,6 +621,16 @@ func main() {
 		obs.Logger.Warn("backfill transition roles", "err", err)
 	}
 
+	// Give every ticket its description from the kind extension table that
+	// still carries it, BEFORE the schema is planned: the new schema moves
+	// description onto the Tickets anchor and drops the extension column,
+	// so no text may reach the drop un-copied. Idempotent; never overwrites
+	// a non-null anchor value; no-op on fresh installs and once the
+	// extension columns are gone.
+	if _, err := ticketmigrate.BackfillAnchorDescription(context.Background(), ddlPool, ticketmigrate.Options{}); err != nil {
+		obs.Logger.Warn("backfill anchor description", "err", err)
+	}
+
 	// Source of truth: the DB (schema_versions) when a DDL pool is wired,
 	// else disk. loadSchemaIR seeds the table from OMNI_SCHEMA_DIR on first
 	// boot, so existing deployments are unaffected.

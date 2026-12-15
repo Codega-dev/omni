@@ -28,9 +28,9 @@ What extends the anchor depends on how the ticket type was defined:
   kind of its own.)
 - **Templated tickets** (the **TemplateTickets** kind) are runtime types:
   an admin defines a **template** with custom fields, and the ticket
-  carries them in its `data` JSONB — no deploy needed. Description,
-  priority, story points, and dates live here too. Their workflows key on
-  the template. Templates are created per group from garnish's Templates
+  carries them in its `data` JSONB — no deploy needed. Priority,
+  story points, and dates live here too. Description is an anchor field.
+  Their workflows key on the template. Templates are created per group from garnish's Templates
   page; no templates ship with the server.
 
 Bare tickets (kind `ticket` — rows filed directly as `Tickets` with no
@@ -75,7 +75,7 @@ modes and [Plugins](plugins.md) for role templates.
 | **State** | Where it sits in its workflow right now. (anchor) |
 | **Owner** | Accountable owner; stamped to the creator, can be reassigned. (anchor) |
 | **Assignee** | Who's working on it (optional). (anchor) |
-| **Description** | The long-form body. Optional. |
+| **Description** | The long-form body. Optional. (anchor) |
 | **Template** | The ticket type — defines its workflow and its custom fields. |
 | **Priority** | `trivial` · `low` · `medium` · `high` · `urgent`. Defaults to `medium`. |
 | **Story points** | An optional estimate. Fibonacci is the convention, not a rule. |

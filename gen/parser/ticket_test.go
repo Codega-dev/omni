@@ -115,7 +115,7 @@ func TestTicket_Errors(t *testing.T) {
 		{
 			name: "anchor column shadowed",
 			src: anchorDSL + `ticket Bugs {
-  title text
+  title text ?
 }
 `,
 			want: `shadows a Tickets anchor column`,

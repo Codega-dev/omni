@@ -14,6 +14,10 @@ kind's default state when you send no `stateId` on create; on later moves
 only an edge the caller may cross is accepted (see
 [Mutations](mutations.md#moving-a-ticket) for the five move rules).
 
+Every ticket kind shares the anchor fields — `title`, `description` (the
+long-form body), `stateId`, `ownerUserId`, `assigneeId`, and the rest.
+`description` is an anchor field every kind has.
+
 ## Kinds and templates
 
 Two families. **Typed kinds** are schema tables with real columns — every

@@ -35,6 +35,7 @@ table Tickets {
   path          ltree            filter sort                     "Hierarchical path, auto-managed; ONE tree across all kinds"
   parent_id     uuid         ?   ->Tickets.id  filter
   title         text             filter sort
+  description   text         ?                  "Long-form body; every kind has one"
   state_id      uuid         ?   ->WorkflowStates.id  filter
   owner_user_id uuid             ->Users.id  filter abac         "Accountable owner; stamped to the creator, can be reassigned"
   assignee_id   uuid         ?   ->Users.id  filter abac         "Who's working on it"
@@ -45,7 +46,6 @@ table Tickets {
 }
 
 ticket TemplateTickets {
-  description   text         ?
   data          jsonb            default('{}')                   "Template-defined ad-hoc fields"
   template_id   uuid         ?   ->TicketTemplates.id  filter
   priority      enum(trivial,low,medium,high,urgent)  default('medium')  filter sort
