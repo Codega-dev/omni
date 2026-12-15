@@ -383,7 +383,11 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 // Beside the row, the worker publishes the turn's stream deltas on
 // chat.<ticket_id> addressed to the caller: one chunk envelope per
 // throttled tick and one terminal envelope with the terminal write. The
-// row stays the transcript truth; the channel is live progress.
+// row stays the transcript truth; the channel is live progress. Every
+// terminal path the worker owns — done, provider error, encode failure,
+// finish failure — publishes the terminal envelope and ends a
+// Conversations ticket on the workflow's End turn edge, so no path
+// leaves the ticket stranded in running.
 func (s *server) runTicketTurn(ctx context.Context, replyCommentID, turnID, ticketID, userID, billingGroupID string, seat turnSeat, messages []provider.Message, tools []provider.Tool, ticketKind string) {
 	var lastWrite time.Time
 	var latestText string
@@ -447,6 +451,7 @@ func (s *server) runTicketTurn(ctx context.Context, replyCommentID, turnID, tick
 		}
 		seq++
 		s.publishChunk(s.rootCtx, ticketID, userID, chunkEnvelope{StreamID: replyCommentID, Seq: seq, Done: true})
+		s.endTicketState(ticketKind, ticketID, replyCommentID)
 		return
 	}
 	cost := priceCents(res.InputTokens, res.CachedInputTokens, res.OutputTokens, seat.seat)
@@ -460,6 +465,7 @@ func (s *server) runTicketTurn(ctx context.Context, replyCommentID, turnID, tick
 			}
 			seq++
 			s.publishChunk(s.rootCtx, ticketID, userID, chunkEnvelope{StreamID: replyCommentID, Seq: seq, Done: true})
+			s.endTicketState(ticketKind, ticketID, replyCommentID)
 			return
 		}
 		toolCallsJSON = string(raw)
@@ -477,6 +483,9 @@ func (s *server) runTicketTurn(ctx context.Context, replyCommentID, turnID, tick
 		FinishReason:      res.FinishReason,
 	}); werr != nil {
 		log.Printf("chat: ticket turn %s: finish write: %v", replyCommentID, werr)
+		seq++
+		s.publishChunk(s.rootCtx, ticketID, userID, chunkEnvelope{StreamID: replyCommentID, Seq: seq, Done: true})
+		s.endTicketState(ticketKind, ticketID, replyCommentID)
 		return
 	}
 
@@ -487,13 +496,20 @@ func (s *server) runTicketTurn(ctx context.Context, replyCommentID, turnID, tick
 	}
 	seq++
 	s.publishChunk(s.rootCtx, ticketID, userID, chunkEnvelope{StreamID: replyCommentID, Seq: seq, Done: true})
+	s.endTicketState(ticketKind, ticketID, replyCommentID)
+}
 
-	// A Conversations ticket ends the turn on the workflow's End turn
-	// edge, crossed under the plugin's key.
-	if ticketKind == ticketKindConversations {
-		if err := s.tickets.MoveTicketState(s.rootCtx, ticketID, ticketKind, ticketStateIdle); err != nil {
-			log.Printf("chat: ticket turn %s: move to idle: %v", replyCommentID, err)
-		}
+// endTicketState ends a Conversations ticket on the workflow's End turn
+// edge, crossed under the plugin's key. Every terminal path the worker
+// owns calls it, so a ticket is never left in running once its turn is
+// over. A failed move is logged, not fatal: the turn's terminal write
+// has already landed.
+func (s *server) endTicketState(ticketKind, ticketID, replyCommentID string) {
+	if ticketKind != ticketKindConversations {
+		return
+	}
+	if err := s.tickets.MoveTicketState(s.rootCtx, ticketID, ticketKind, ticketStateIdle); err != nil {
+		log.Printf("chat: ticket turn %s: move to idle: %v", replyCommentID, err)
 	}
 }
 
