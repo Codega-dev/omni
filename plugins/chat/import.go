@@ -91,16 +91,16 @@ type ImportTicket struct {
 // facts, and [chat_user] holds no write on them. Turn is the message's
 // seq, so the thread order is the old order.
 type ImportTurn struct {
-	CommentID string
-	TicketID  string
-	GroupID   string
-	Turn      int
-	Role      string
-	Status    string
-	Thinking       string
-	ToolCalls      string // raw JSON array, "" = none
-	ToolCallID     string
-	ToolOutcome    string
+	CommentID         string
+	TicketID          string
+	GroupID           string
+	Turn              int
+	Role              string
+	Status            string
+	Thinking          string
+	ToolCalls         string // raw JSON array, "" = none
+	ToolCallID        string
+	ToolOutcome       string
 	InputTokens       int
 	CachedInputTokens int
 	OutputTokens      int

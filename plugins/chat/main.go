@@ -16,6 +16,8 @@
 //	chat.conversation.create { title?, model?, group_id? }           -> { ticket_id }
 //	chat.turn.start  { session_id | ticket_id, content?, attachments?, tool_results?, model?, tier?, system?, tools? } -> { message_id, ticket_id? }
 //	chat.turn.stop   { message_id, ticket_id? }                      -> { ok }
+//	chat.conversations.import { group_id? }                          -> { copied, skipped, failed: [{session_id, messages, copied}] }
+//	chat.conversations.pending {}                                    -> { people: [{user_id, sessions, copied, pending}] }
 //	transcribe       { wav: <base64 16 kHz mono PCM16 WAV> }          -> { text, seconds, model, words[{text,start_ms,end_ms}] }
 //
 // A turn runs on either a chat session (session_id) or a Conversations
@@ -178,9 +180,11 @@ func main() {
 		return
 	}
 
+	ticketStore := newGraphQLTicketStore(p.Mutate)
 	srv := &server{
 		store:    newGraphQLStore(p.Mutate),
-		tickets:  newGraphQLTicketStore(p.Mutate),
+		tickets:  ticketStore,
+		imports:  ticketStore,
 		publish:  p.Mutate,
 		provider: seatProvider(cfg, cfg.Default),
 		images:   newOmniImages(p.Client),
@@ -211,6 +215,8 @@ func main() {
 	p.Handle("chat.conversation.create", srv.conversationCreate)
 	p.Handle("chat.turn.start", srv.turnStart)
 	p.Handle("chat.turn.stop", srv.turnStop)
+	p.Handle("chat.conversations.import", srv.conversationsImport)
+	p.Handle("chat.conversations.pending", srv.conversationsPending)
 	if voice != nil {
 		p.Handle("transcribe", voice.transcribe)
 	}

@@ -18,6 +18,7 @@ invoke chat.models
 invoke chat.conversation.create
 invoke chat.turn.start
 invoke chat.turn.stop
+invoke chat.conversations.import
 invoke transcribe
 read chatsessions
 write chatsessions
