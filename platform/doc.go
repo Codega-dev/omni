@@ -7,8 +7,8 @@
 // to child processes (Environ).
 //
 // Invariant: this is the only package in omni that reads the process
-// environment, and only for facts set by the OS, the shell launcher (Git
-// Bash) or the service manager (or
+// environment, and only for facts set by the OS,
+// the shell launcher (Git Bash) or the service manager (or
 // to pass the inherited environment, unread, to a child process). Those
 // facts cannot live in an ini because no ini can know them in advance.
 // The mci tree, which builds against omni, reads the environment only
