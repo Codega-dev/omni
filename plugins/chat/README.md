@@ -132,6 +132,8 @@ person, like their messages.
 | `chat.conversation.create` | `{ title?, model?, group_id? }` | as the caller: ensures the caller's personal group (named by `group_id` when given) and creates a Conversations ticket in it, default title `New chat`; returns `{ ticket_id }`. Refuses `NOT_ALLOWED` without a caller token or to a non-human identity |
 | `chat.turn.start` | `{ session_id \| ticket_id, model?, tier?, system?, tools?, content?, attachments?, tool_results? }` | exactly one of `session_id` and `ticket_id` is required, the two are mutually exclusive; refuses `NOT_ALLOWED` / `RATE_LIMITED` / `TIER_UNAVAILABLE` / `MODEL_NOT_OFFERED` / `BUSY` (and, on the ticket path, `ARCHIVED`); the session path inserts the streaming assistant row and returns `{ message_id }`, the ticket path writes the comments and turn rows the Flow above describes and returns `{ message_id, ticket_id }`. `content`, `attachments` and `tool_results` are the ticket path's |
 | `chat.turn.stop` | `{ message_id, ticket_id? }` | with `ticket_id`, reads the ticket as the caller (refusing `NOT_ALLOWED` when the caller cannot see it), cancels the turn, writes the reply comment's body once from the last draft, ends the turn row `stopped` and the Conversations ticket `idle` (no terminal envelope); without it, checks session ownership, cancels the turn and leaves the row `stopped` (no terminal envelope; the row's `stopped` event carries it) |
+| `chat.conversations.import` | `{ group_id? }` | as the caller: ensures the caller's personal group (named by `group_id` when given) and copies the caller's old chat sessions into Conversations tickets in it, once per session — see [Conversations import](#conversations-import); returns `{ copied, skipped, failed: [{session_id, messages, copied}] }`. Refuses `NOT_ALLOWED` without a caller token or to a non-human identity |
+| `chat.conversations.pending` | `{}` | the operator's report on the import: `{ people: [{user_id, sessions, copied, pending}] }`, listing only the people with sessions still pending; reads under the plugin's own key. Not in `roles.txt`: operators run it |
 | `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model, words }`; `words` is an array of `{ text, start_ms, end_ms }`, always present (`[]` when nothing was heard); refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
 
 At startup every row still `streaming` is marked `error`
@@ -139,6 +141,53 @@ At startup every row still `streaming` is marked `error`
 is ended the same way (`interrupted by restart`): its comment's body is
 written once from the last draft, and a Conversations ticket moves back
 to `idle`.
+
+## Conversations import
+
+The session path's chats are copied into the ticket path, once, by
+`chat.conversations.import`: each of the caller's `ChatSessions` rows
+becomes a Conversations ticket in their personal group, and each
+`ChatMessages` row beside it becomes one group-audience comment with
+its facts in one `TicketCommentTurns` row. The chat user runs it from
+their client; it refuses `NOT_ALLOWED` without a caller token, and
+runs under the caller's grants like `chat.conversation.create`.
+
+What the copy writes, per session:
+
+- The ticket, as the caller: the session's title (empty becomes
+  `Untitled chat`), `model`, `open_scope` and `tab_order`, plus
+  `source_session_id` naming the session and `source_created_at`
+  keeping its original time (`created_at` cannot be set on create).
+- One comment per message, in `seq` order: the person's own messages
+  (`user`, `tool`) as the caller, the model's and the system's
+  (`assistant`, `system`) under the plugin's key with the plugin's
+  user as author; the message's content is the comment's body, and
+  its attachments ride the comment (`screenshot` for an image,
+  `other` otherwise), as the caller.
+- One turn row per message, under the plugin's key: `turn` is the
+  message's `seq`, so the thread order is the old order, and every
+  fact is copied as it stands — status, thinking, tool calls, tokens,
+  cost, error, model, tier, request id, finish reason, outcome — with
+  the message's original time in `source_created_at`. A message still
+  `streaming` is copied as `stopped`: a row still streaming is not a
+  live turn.
+
+The copy is idempotent and resumable: a session whose ticket already
+holds as many turn rows as the session has messages is skipped, and a
+session an earlier run left part-way is resumed — the messages past
+the ticket's highest copied turn are copied, and the earlier rows are
+left alone. The reply counts what happened: `{ copied, skipped,
+failed }`, with `failed` naming each session the copy could not
+finish (`{session_id, messages, copied}`); a later run resumes it.
+
+`chat.conversations.pending` is the operator's report on the import:
+every person with old sessions, how many the copy has finished and
+how many are still pending. It reads under the plugin's own key — no
+caller token — and is not in `roles.txt`; operators run it.
+
+The old rows stay in place: the copy never writes or deletes
+`ChatSessions` or `ChatMessages`. Dropping them and the `session_id`
+turn path is a later Plan that needs the owner's approval.
 
 ## Permissions
 
@@ -152,13 +201,14 @@ workflowstates`: the Conversations workflow's states resolve by kind
 and name, the caller's grant need not reach the workflow tables, and
 the plugin resolves the state names and ids itself.
 
-`roles.txt` `[chat_user]` is what the caller holds: it invokes the five
+`roles.txt` `[chat_user]` is what the caller holds: it invokes the six
 handlers, reads `tickets`, and holds read/write/subscribe on
 `conversations`, `ticketcomments` and `ticketattachments` plus
-`transition conversations` — the person's ticket create, comments and
-attachments run under these. It deliberately has **no** `write
-ticketcommentturns` (read and subscribe only): turn rows are the
-model's facts, written only by the chat plugin under its own key, and a
+`transition conversations` — the person's ticket create, comments,
+attachments and the import's caller-side writes run under these. It
+deliberately has **no** `write ticketcommentturns` (read and subscribe
+only): turn rows are the model's facts, written only by the chat
+plugin under its own key — the import's turn rows included — and a
 person holding the write grant could mark their own comment as an
 assistant reply or rewrite cost and model.
 
