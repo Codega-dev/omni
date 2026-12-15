@@ -44,14 +44,16 @@ func TestManifestPinned(t *testing.T) {
 	want := []File{
 		{Name: "encoder.int8.onnx", Size: 653312901, SHA256: "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8"},
 		{Name: "decoder.int8.onnx", Size: 11845274, SHA256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"},
-		{Name: "joiner.int8.onnx", Size: 6355277, SHA256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9b7007d253fc98"},
+		{Name: "joiner.int8.onnx", Size: 6355277, SHA256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"},
 		{Name: "tokens.txt", Size: 93939, SHA256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"},
 	}
-	if PinnedManifest.Version != Version {
-		t.Errorf("version = %q, want %q", PinnedManifest.Version, Version)
+	const wantVersion = "parakeet-tdt-0.6b-v3-int8-1"
+	if Version != wantVersion || PinnedManifest.Version != wantVersion {
+		t.Errorf("version = %q / %q, want %q", Version, PinnedManifest.Version, wantVersion)
 	}
-	if PinnedManifest.BaseURL != BaseURL {
-		t.Errorf("base URL = %q, want %q", PinnedManifest.BaseURL, BaseURL)
+	const wantBase = "https://github.com/Codega-dev/omni-models/releases/download/parakeet-tdt-0.6b-v3-int8-1"
+	if BaseURL != wantBase || PinnedManifest.BaseURL != wantBase {
+		t.Errorf("base URL = %q / %q, want %q", BaseURL, PinnedManifest.BaseURL, wantBase)
 	}
 	if len(PinnedManifest.Files) != len(want) {
 		t.Fatalf("got %d files, want %d", len(PinnedManifest.Files), len(want))
