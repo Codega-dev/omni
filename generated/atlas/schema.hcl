@@ -1984,10 +1984,6 @@ table "templatetickets" {
     null = false
     type = uuid
   }
-  column "description" {
-    null = true
-    type = text
-  }
   column "data" {
     null = false
     type = jsonb
@@ -2931,6 +2927,10 @@ table "tickets" {
   }
   column "title" {
     null = false
+    type = text
+  }
+  column "description" {
+    null = true
     type = text
   }
   column "state_id" {
