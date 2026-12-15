@@ -24,39 +24,6 @@ RELEASE=${2:-$(git rev-list --count HEAD)}
 
 mkdir -p build/models dist ~/rpmbuild/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 
-# ── Web app (the garnish designer, compiled to wasm) ─────────────────────────
-# Rebuild from a sibling garnish checkout so the omni RPM never ships a stale
-# wasm; otherwise use whatever is already staged in webapp/. GARNISH_DIR
-# overrides the default ../garnish; SKIP_WEBAPP_REBUILD=1 skips the rebuild
-# (the fast path — avoids the ~1 min Brotli step).
-GARNISH_DIR="${GARNISH_DIR:-$(cd .. && pwd)/garnish}"
-if [ "${SKIP_WEBAPP_REBUILD:-0}" = 1 ]; then
-    echo "--> SKIP_WEBAPP_REBUILD=1 — using staged webapp/ as-is"
-elif [ -f "${GARNISH_DIR}/scripts/build-webapp.sh" ]; then
-    echo "--> Rebuilding web app from ${GARNISH_DIR}"
-    ( cd "${GARNISH_DIR}" && bash scripts/build-webapp.sh )
-    mkdir -p webapp
-    rm -f webapp/garnish.*.wasm webapp/garnish.*.wasm.br webapp/index.html webapp/wasm_exec.js
-    cp -a "${GARNISH_DIR}/web/dist/." webapp/
-else
-    echo "--> garnish not found at ${GARNISH_DIR} — using staged webapp/ (set GARNISH_DIR=...)" >&2
-fi
-[ -n "$(ls webapp/*.wasm 2>/dev/null)" ] || \
-    echo "WARNING: webapp/ has no *.wasm — the omni RPM will ship an empty web app." >&2
-
-# Guarantee a Brotli-precompressed wasm so the server serves it with
-# Content-Encoding: br instead of the raw ~60 MB. build-webapp.sh makes this when
-# brotli is installed; generate it here if it's missing (e.g. brotli wasn't on
-# the garnish-build host), and fail loudly rather than ship uncompressed.
-for w in webapp/*.wasm; do
-    [ -e "$w" ] || continue
-    [ -e "$w.br" ] && continue
-    command -v brotli >/dev/null \
-        || { echo "FATAL: brotli not found — needed to precompress ${w##*/}. Install it (dnf install brotli / apt-get install brotli)." >&2; exit 1; }
-    echo "--> Brotli-compressing ${w##*/}"
-    brotli -q 11 -k -f -o "$w.br" "$w"
-done
-
 # ── Source tarballs ───────────────────────────────────────────────────────────
 # One vendored snapshot reused for all four packages.
 echo "--> Creating vendored source snapshot"
@@ -75,12 +42,8 @@ for plug in git wiki search comms auth relay accounting chat; do
 done
 
 for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
-    # Only the omni server bundles the web app; keep the ~60 MB webapp/ out of
-    # the plugin tarballs.
-    webapp_excl=()
-    [ "$pkg" = omni ] || webapp_excl=(--exclude="omni-${VERSION}/webapp")
     tar -czf ~/rpmbuild/SOURCES/${pkg}-${VERSION}.tar.gz \
-        -C "${TMPDIR}" "${webapp_excl[@]}" \
+        -C "${TMPDIR}" \
         --transform "s|^omni-${VERSION}|${pkg}-${VERSION}|" \
         "omni-${VERSION}/"
 done

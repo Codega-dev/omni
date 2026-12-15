@@ -7,7 +7,7 @@ Summary:        Omni GraphQL server
 License:        Proprietary
 BuildArch:      x86_64
 
-# Source0: vendored source snapshot (+ webapp for the server), created by build-rpm.sh.
+# Source0: vendored source snapshot, created by build-rpm.sh.
 Source0:        omni-%{version}.tar.gz
 # NOTE: packaging/omni.repo and packaging/RPM-GPG-KEY-omni come from the
 # vendored tarball (Source0) like the other packaging/* files — no separate
@@ -52,25 +52,13 @@ install -d %{buildroot}%{_datadir}/omni/schema
 install -m 0644 schema/*.dsl \
     %{buildroot}%{_datadir}/omni/schema/
 
-# Web app (the garnish designer compiled to WebAssembly: index.html +
-# garnish.<hash>.wasm + its Brotli .wasm.br + wasm_exec.js). Populate webapp/
-# from the garnish build before rpmbuild — build-rpm.sh does this. OMNI_WEBAPP_DIR
-# points the server at the installed dir.
-#
-# Install only the web runtime files — NOT the repo's webapp/.gitignore or
-# README.md, which are dev-tree artifacts that have no business in the package.
 # Plugin roster drop-in dir. Empty here — plugin packages populate it; the
 # server upserts whatever it finds into the plugins roster on boot.
 install -d %{buildroot}%{_datadir}/omni/plugins.d
 
+# Web app directory (OMNI_WEBAPP_DIR). Empty here: the package ships no app,
+# and whatever is put in it on a server is not package-owned.
 install -d %{buildroot}%{_datadir}/omni/webapp
-if ls webapp/*.wasm >/dev/null 2>&1; then
-    install -m 0644 webapp/index.html webapp/wasm_exec.js webapp/*.wasm \
-        %{buildroot}%{_datadir}/omni/webapp/
-    if ls webapp/*.wasm.br >/dev/null 2>&1; then
-        install -m 0644 webapp/*.wasm.br %{buildroot}%{_datadir}/omni/webapp/
-    fi
-fi
 
 # systemd units
 install -D -m 0644 packaging/omni.service \
@@ -212,7 +200,7 @@ systemctl daemon-reload || :
 %files
 %{_bindir}/omni
 %{_datadir}/omni/schema/
-%{_datadir}/omni/webapp/
+%dir %{_datadir}/omni/webapp
 # Owned here, populated by plugin packages: each installs a <name>.json roster
 # drop-in the server upserts on boot. Owning the directory in the base package
 # keeps it out of "unowned directory" territory when a plugin RPM drops a file in.
