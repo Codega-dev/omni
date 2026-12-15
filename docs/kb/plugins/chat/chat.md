@@ -435,9 +435,17 @@ it doubles everyone's latency.
   standard place (empty by default; the unit sets `LD_LIBRARY_PATH` to
   `/usr/lib/omni-chat`, where the RPM installs it).
 
-Voice is optional and never takes chat down. With no model source, or
-with a failed download, chat registers and serves turns as usual, and
-the reason is logged once at start. `transcribe` is registered when
+**A server with no internet access.** Copy the four files
+(`encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`,
+`tokens.txt`) from the release above onto the server by hand, check them
+against the checksums in `internal/voicemodel`, and set
+`CHAT_VOICE_MODEL_DIR` to their directory. A supplied model is loaded
+as-is and never downloaded, whatever `CHAT_VOICE_DOWNLOAD` says.
+
+Voice is optional and never takes chat down. With no model source chat
+registers and serves turns as usual and the reason is logged once at
+start; a failed download is logged once per attempt and retried with a
+growing delay (about a minute up to about an hour) while chat serves. `transcribe` is registered when
 the model is loaded at start or a download is under way; until the
 model has loaded it refuses with a message that the model is still
 downloading. A chat configuration fault still registers the plugin

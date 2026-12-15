@@ -310,9 +310,15 @@ Runtime (`internal/parakeet`, `internal/audio`; cgo). The pinned model is
 NVIDIA's parakeet-tdt-0.6b-v3 (the int8 export), distributed under
 CC-BY-4.0. Adopt a new version by publishing a new release and changing
 the manifest in `internal/voicemodel`; never change a published release.
-Voice is optional: with no model source, or a failed download, chat serves
-as usual without `transcribe`, logs the reason once at start, and
-`chat.models` reports `voice: false` with it.
+The model comes from the release
+`Codega-dev/omni-models` `parakeet-tdt-0.6b-v3-int8-1`, each file verified
+against its pinned SHA-256.
+Voice is optional: with no model source chat serves as usual without
+`transcribe`, logs the reason once at start, and `chat.models` reports
+`voice: false` with it. While a download runs (or is retried after a
+failure) `transcribe` is registered but refuses until the model loads.
+On a server with no internet access, copy the four files from the release
+by hand and set `CHAT_VOICE_MODEL_DIR` to their directory.
 Keys:
 - `CHAT_VOICE_MODEL_DIR` — the directory of a model you supply yourself:
   the encoder, decoder, joiner graphs and `tokens.txt`.
