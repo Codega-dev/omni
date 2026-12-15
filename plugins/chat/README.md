@@ -42,8 +42,8 @@ itself on every row it writes.
 ```
 client → server  POST /plugin/chat.turn.start  { ticket_id, content?, attachments?, tool_results?, model?, tier?, system? }
 server → plugin  rpc.request (+ verified identity + quota envelopes)
-plugin → server  (as caller) create the person's comment, its attachments, and the plugin's empty reply comment
-plugin → server  (as plugin) create a TicketCommentTurns row beside each comment; the reply row streams
+plugin → server  (as caller) create the person's comment and its attachments
+plugin → server  (as plugin) create the plugin's empty reply comment and a TicketCommentTurns row beside each comment; the reply row streams
 plugin → server  (as plugin) move the ticket idle → running and record the model
 plugin → client  { message_id, ticket_id }                                       (at once)
 plugin → model   POST {seat endpoint}/chat/completions  (streaming, background)
@@ -148,9 +148,9 @@ path `read tickets`, `read conversations`, `write conversations`,
 `transition conversations`, `read ticketcomments`, `write
 ticketcomments`, `read ticketcommentturns`, `write ticketcommentturns`,
 `read ticketattachments` and `write ticketattachments` — plus `read
-workflowstates`, which the plan did not list: states resolve by kind
+workflowstates`: the Conversations workflow's states resolve by kind
 and name, the caller's grant need not reach the workflow tables, and
-the plugin resolves the state names itself.
+the plugin resolves the state names and ids itself.
 
 `roles.txt` `[chat_user]` is what the caller holds: it invokes the five
 handlers, reads `tickets`, and holds read/write/subscribe on
