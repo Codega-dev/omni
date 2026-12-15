@@ -1,70 +1,65 @@
-# omni RPM repo (open B2, no VM)
+# omni RPM repo (GitHub Pages + GitHub releases, no VM)
 
 A dnf repo is static files. Nothing runs on it. The pipeline:
 
 ```
-build-rpm.sh  →  build-repo.sh  →  b2 sync  →  dnf install omni
- (build box)      (build box)      (B2)         (any Rocky box)
+build-rpm.sh  →  build-repo.sh  →  gh release create  →  workflow builds the index  →  dnf install omni
+ (build box)      (signs)          (RPMs as assets)      (GitHub Pages)                (any EL10 box)
 ```
 
-Bucket: `omni-rpms` (**public**), S3 endpoint `s3.us-east-005.backblazeb2.com`.
-Layout: `el10/x86_64/*.rpm + repodata/ + manifest.json` (el9 parallel when needed).
+The public repository `Codega-dev/omni-rpms` holds the publish workflow and the
+public key; no RPM is ever committed to it. Each release carries the signed
+RPMs of one build. On every release its workflow runs `createrepo_c` over the
+newest three releases and publishes only the index to
+`https://codega-dev.github.io/omni-rpms/el10/x86_64/`; each package entry in the
+index points at the release asset. Pages caps a site at 1 GB and the chat
+plugin's speech model alone is about half of that, so the RPMs stay off it.
 
-No credentials in `omni.repo`: the bucket is public and RPMs are verified by
+No credentials in `omni.repo`: the repo is public and RPMs are verified by
 GPG (`gpgcheck=1` with the shipped `RPM-GPG-KEY-omni`). `packaging/omni.repo`
-installs world-readable (`0644`); `rpm --import` runs in `%post`.
+installs world-readable (`0644`).
 
-The upload key (list/read/write/delete on `omni-rpms`) lives in the build-box
-env only and never ships to clients.
+The signing key stays on the build box. GitHub only ever sees signed RPMs.
 
 ## Per release (build box, Linux)
 
 ```bash
-bash build-rpm.sh            # dist/*.rpm (all ten RPMs)
-bash build-repo.sh           # signs + repo/el10/x86_64/{*.rpm,repodata/,manifest.json}
+rm -f dist/*.rpm; rm -rf repo          # build-repo.sh takes everything in dist/
+REL=$(git rev-list --count HEAD)
+bash build-rpm.sh 0.1.3 "$REL"         # dist/*.rpm (all ten RPMs)
+bash build-repo.sh                     # signs them into repo/el10/x86_64/
+rpm -K repo/el10/x86_64/*.rpm          # each: digests signatures OK
+gh release create "v0.1.3-$REL" repo/el10/x86_64/*.rpm \
+  --repo Codega-dev/omni-rpms --title "0.1.3-$REL" --notes "omni 0.1.3-$REL"
 ```
 
-Upload (upload key in env — never committed):
+Pass the version: with none, `build-rpm.sh` builds 0.1.0, which sorts below
+what is already published.
+
+## Install
 
 ```bash
-export B2_APPLICATION_KEY_ID=<upload-keyID> B2_APPLICATION_KEY=<upload-appkey>
-b2 sync --replaceNewer repo/el10/x86_64/ b2://omni-rpms/el10/x86_64/
-```
-
-`--replaceNewer` makes re-uploads safe: `createrepo_c --update` regenerates
-metadata, old NEVRAs are never overwritten (each build is a new version-release).
-
-## Test from a throwaway (never prod for the first run)
-
-Podman Rocky container or a droplet you destroy:
-
-```bash
-sudo cp packaging/RPM-GPG-KEY-omni /etc/pki/rpm-gpg/
-sudo cp packaging/omni.repo /etc/yum.repos.d/omni.repo
-sudo chmod 644 /etc/yum.repos.d/omni.repo
+sudo curl -fsSo /etc/pki/rpm-gpg/RPM-GPG-KEY-omni https://codega-dev.github.io/omni-rpms/RPM-GPG-KEY-omni
 sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-omni
-sudo dnf makecache --repo omni
+sudo curl -fsSo /etc/yum.repos.d/omni.repo https://codega-dev.github.io/omni-rpms/omni.repo
 sudo dnf install -y omni omni-backup
 ```
 
-`cloud-init.sh` does the same on every bare box: install the key + repo file,
-then `dnf install -y omni omni-backup`. `omni provision` converges the rest
-from the open repo (`dnf install -y <pkg>`).
+PostgreSQL 18 and TimescaleDB come from their own repos; `cloud-init.sh` adds
+them, then does the same install on every bare box. `omni provision` converges
+the rest from the open repo (`dnf install -y <pkg>`). A routine update is
+`sudo dnf upgrade --refresh 'omni*'`.
 
 ## Rotation
 
 - Signing key: `packaging/gen-signing-key.sh` (once; private key stays in the
   build-box keyring — back it up offline; public half is committed and shipped).
-- Bucket access: the bucket is public; to restrict, make it private and
-  re-introduce `username=`/`password=` (not currently used).
 
 ## Retention
 
-```bash
-repomanage --keep 3 --old repo/el10/x86_64 | xargs rm -f
-createrepo_c --update repo/el10/x86_64
-b2 sync --replaceNewer repo/el10/x86_64/ b2://omni-rpms/el10/x86_64/
-```
+The index covers the newest three releases. Older releases stay on GitHub and
+can be downloaded by hand; `dnf` no longer sees them. Deleting a release
+rebuilds the index without it, which is how a bad build is withdrawn.
 
 ## What this does NOT change (yet)
 
