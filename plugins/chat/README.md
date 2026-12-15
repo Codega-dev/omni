@@ -2,7 +2,10 @@
 
 Transcripts and model turns. The interactive loop runs in the client;
 this plugin is what the loop calls for a model reply, and it owns the
-transcript.
+transcript. A turn runs on a chat session (`session_id`) or on a
+Conversations ticket's thread (`ticket_id`). The session path is the
+older one; a later Plan retires it, and the ticket path is where new
+work lands.
 
 ## Flow
 
@@ -34,6 +37,39 @@ A plugin calls omni as itself and bypasses `@personal`: every handler
 checks that the session belongs to the caller and stamps `user_id`
 itself on every row it writes.
 
+### Ticket path
+
+```
+client → server  POST /plugin/chat.turn.start  { ticket_id, content?, attachments?, tool_results?, model?, tier?, system? }
+server → plugin  rpc.request (+ verified identity + quota envelopes)
+plugin → server  (as caller) create the person's comment, its attachments, and the plugin's empty reply comment
+plugin → server  (as plugin) create a TicketCommentTurns row beside each comment; the reply row streams
+plugin → server  (as plugin) move the ticket idle → running and record the model
+plugin → client  { message_id, ticket_id }                                       (at once)
+plugin → model   POST {seat endpoint}/chat/completions  (streaming, background)
+plugin → server  update TicketCommentTurns { draft_body, thinking }              (≤ every 300 ms)
+plugin → server  publish chat.<ticket_id> { stream_id, seq, delta }              (same throttle, to the owner)
+plugin → server  write the reply comment's body once + end the turn row done     (terminal write)
+plugin → server  (as plugin) move the ticket running → idle
+client           refetches the thread on each of its row or channel events
+```
+
+Who writes what under which key: the ticket create, the person's
+comments and their attachments run **as the caller**
+(`plugin.AsCaller`), under the caller's `[chat_user]` grants; the reply
+comment, every turn row, the draft rewrites, the terminal body write,
+the state moves and the model record run **under the plugin's own
+key**. Each tool result is the person's comment carrying the output
+(cut to 64 KiB) with its turn row beside it. The streaming text lives
+in the reply turn row's `draft_body` (and `thinking`), rewritten at
+most every 300 ms; the comment's body is written exactly once, with
+the terminal write — so a stop writes it once from the last draft and
+ends the row `stopped`, and the restart sweep ends every orphaned row
+`error` (`interrupted by restart`), writes its comment's body once from
+the last draft, and moves a Conversations ticket back to `idle`.
+Chunks ride `chat.<ticket_id>`: the same envelope family as the
+session path, the ticket id in place of the session id.
+
 ## Tables
 
 `ChatSessions` (owner, title, last model — written with the resolved
@@ -48,6 +84,17 @@ including `cached_input_tokens`, cost, error, and the nullable
 `ChatTurnRequests`. The fragment also declares the `chat.*` channel
 family (granted access): the worker's live stream deltas, one channel
 per session, each envelope addressed to the session owner.
+
+The ticket path writes no ChatMessages row. Its tables are core's: the
+Conversations ticket (state and model), TicketComments (the thread: the
+person's message and the plugin's reply, group audience),
+TicketCommentTurns (one row per comment a turn owns — role, status,
+`draft_body` and `thinking` while streaming, tool facts, tokens, cost,
+error, and the nullable `model`, `tier`, `request_id` and
+`finish_reason`) and TicketAttachments (the files that rode along with
+a comment, `screenshot` for an image). The turn request record
+(`ChatTurnRequests`) is shared: a ticket turn writes one like a session
+turn, under the plugin's key.
 
 ### What a turn records
 
@@ -65,7 +112,14 @@ per session, each envelope addressed to the session owner.
 - A finished row carries the provider's `finish_reason`.
 - A tool row's `outcome` (`ok` | `error` | `declined`) is written by
   the client.
-- The transcript itself is the `ChatMessages` rows.
+- The transcript itself is the `ChatMessages` rows; on the ticket
+  path, the thread itself is the TicketComments rows.
+- On the ticket path the same facts live in TicketCommentTurns: the
+  reply row names its seat (`model`, `tier`, `request_id`) from
+  creation, so failed, stopped and interrupted rows still say which
+  model they ran on; a finished row carries the provider's
+  `finish_reason`; the streamed text is the row's `draft_body`, kept in
+  step with the published chunks.
 
 System prompts and tool definitions live in rows private to the
 person, like their messages.
@@ -75,12 +129,38 @@ person, like their messages.
 | Handler | Request | Effect |
 |---|---|---|
 | `chat.models` | `{}` | `{ default, models: [{id, label}], tiers, vision, vision_tiers }` — `tiers` is `["strong"]` when the strong seat is configured, `[]` otherwise; `vision` is the configured `CHAT_VISION_MODELS` ids and `vision_tiers` the tiers whose seat's model takes images, both always arrays; `voice` (bool) and `voice_message` (string) say whether `transcribe` is registered and, when not, why |
-| `chat.turn.start` | `{ session_id, model?, tier?, system?, tools? }` | refuses `NOT_ALLOWED` / `RATE_LIMITED` / `TIER_UNAVAILABLE` / `MODEL_NOT_OFFERED` / `BUSY`; else inserts the streaming assistant row and returns `{ message_id }` |
-| `chat.turn.stop` | `{ message_id }` | checks ownership, cancels the turn, leaves the row `stopped` (no terminal envelope; the row's `stopped` event carries it) |
+| `chat.conversation.create` | `{ title?, model?, group_id? }` | as the caller: ensures the caller's personal group (named by `group_id` when given) and creates a Conversations ticket in it, default title `New chat`; returns `{ ticket_id }`. Refuses `NOT_ALLOWED` without a caller token or to a non-human identity |
+| `chat.turn.start` | `{ session_id \| ticket_id, model?, tier?, system?, tools?, content?, attachments?, tool_results? }` | exactly one of `session_id` and `ticket_id` is required, the two are mutually exclusive; refuses `NOT_ALLOWED` / `RATE_LIMITED` / `TIER_UNAVAILABLE` / `MODEL_NOT_OFFERED` / `BUSY` (and, on the ticket path, `ARCHIVED`); the session path inserts the streaming assistant row and returns `{ message_id }`, the ticket path writes the comments and turn rows the Flow above describes and returns `{ message_id, ticket_id }`. `content`, `attachments` and `tool_results` are the ticket path's |
+| `chat.turn.stop` | `{ message_id, ticket_id? }` | with `ticket_id`, reads the ticket as the caller (refusing `NOT_ALLOWED` when the caller cannot see it), cancels the turn, writes the reply comment's body once from the last draft, ends the turn row `stopped` and the Conversations ticket `idle` (no terminal envelope); without it, checks session ownership, cancels the turn and leaves the row `stopped` (no terminal envelope; the row's `stopped` event carries it) |
 | `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model, words }`; `words` is an array of `{ text, start_ms, end_ms }`, always present (`[]` when nothing was heard); refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
 
 At startup every row still `streaming` is marked `error`
-(`interrupted by a restart`).
+(`interrupted by a restart`), and every ticket turn row still streaming
+is ended the same way (`interrupted by restart`): its comment's body is
+written once from the last draft, and a Conversations ticket moves back
+to `idle`.
+
+## Permissions
+
+`permissions.txt` is what the plugin holds under its own key: `write
+aicalls` and `write channel:chat.*` for both paths, and for the ticket
+path `read tickets`, `read conversations`, `write conversations`,
+`transition conversations`, `read ticketcomments`, `write
+ticketcomments`, `read ticketcommentturns`, `write ticketcommentturns`,
+`read ticketattachments` and `write ticketattachments` — plus `read
+workflowstates`, which the plan did not list: states resolve by kind
+and name, the caller's grant need not reach the workflow tables, and
+the plugin resolves the state names itself.
+
+`roles.txt` `[chat_user]` is what the caller holds: it invokes the five
+handlers, reads `tickets`, and holds read/write/subscribe on
+`conversations`, `ticketcomments` and `ticketattachments` plus
+`transition conversations` — the person's ticket create, comments and
+attachments run under these. It deliberately has **no** `write
+ticketcommentturns` (read and subscribe only): turn rows are the
+model's facts, written only by the chat plugin under its own key, and a
+person holding the write grant could mark their own comment as an
+assistant reply or rewrite cost and model.
 
 ## Seats and tiers
 
@@ -108,11 +188,12 @@ function decides the seat for both `chat.models` and `chat.turn.start`.
 `CHAT_VISION_MODELS` lists the model ids that take images (a default,
 strong or offered id). A user row's `image/*` attachments are read as
 the caller (`plugin.AsCaller`) and sent to such a model as OpenAI
-`image_url` parts (at most 8 per row, user messages only). Any other
-MIME type is ignored. Every image problem becomes a note on its own
-line and the turn still starts: `[image <name> not sent: model <model>
-does not take images]`, `[image <name> not sent: more than 8 images]`,
-`[image <name> could not be read]`.
+`image_url` parts (at most 8 per row, user messages only); the ticket
+path reads the person's comment's attachments the same way, as the
+caller. Any other MIME type is ignored. Every image problem becomes a
+note on its own line and the turn still starts: `[image <name> not sent:
+model <model> does not take images]`, `[image <name> not sent: more than
+8 images]`, `[image <name> could not be read]`.
 
 ## Cached tokens and pricing
 
