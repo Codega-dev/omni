@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"example.com/omni/plugin"
@@ -59,6 +60,20 @@ func (f *fakeImports) plantTicket(sessionID, ticketID, groupID string, turns ...
 	defer f.mu.Unlock()
 	f.ticketsBySource[sessionID] = &ImportTicketRef{ID: ticketID, GroupID: groupID}
 	f.turns = append(f.turns, turns...)
+}
+
+// transcriptSnapshot returns the old rows as the fake holds them — the
+// sessions and every message — so a test can show the copy left them
+// in place.
+func (f *fakeImports) transcriptSnapshot() ([]ImportSession, map[string][]ImportMessage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sessions := append([]ImportSession(nil), f.sessions...)
+	messages := make(map[string][]ImportMessage, len(f.messages))
+	for id, msgs := range f.messages {
+		messages[id] = append([]ImportMessage(nil), msgs...)
+	}
+	return sessions, messages
 }
 
 func (f *fakeImports) ListUserSessions(ctx context.Context, userID string) ([]ImportSession, error) {
@@ -148,13 +163,15 @@ func (f *fakeImports) InsertImportTurn(ctx context.Context, t ImportTurn) (strin
 // ---- test helpers ----------------------------------------------------------------------
 
 // newImportServer wires one server with the ticket path and the import
-// both faked by the same fake.
-func newImportServer(t *testing.T, fi *fakeImports) *server {
+// both faked by the same fake, and returns the session-path store too:
+// a test that must show the copy left the old tables alone inspects it.
+func newImportServer(t *testing.T, fi *fakeImports) (*server, *fakeStore) {
 	t.Helper()
-	srv := newTestServer(newFakeStore(), &fakeProvider{}, testConfig())
+	fs := newFakeStore()
+	srv := newTestServer(fs, &fakeProvider{}, testConfig())
 	srv.tickets = fi
 	srv.imports = fi
-	return srv
+	return srv, fs
 }
 
 // importCtx is the caller's context: a human identity with a caller
@@ -173,6 +190,21 @@ func callKey(t *testing.T, log []fakeCall, method string) string {
 	}
 	t.Fatalf("no %s call in the log", method)
 	return ""
+}
+
+// callKeys returns the bearer of every call to method, in log order.
+func callKeys(t *testing.T, log []fakeCall, method string) []string {
+	t.Helper()
+	var keys []string
+	for _, c := range log {
+		if c.Method == method {
+			keys = append(keys, c.Key)
+		}
+	}
+	if len(keys) == 0 {
+		t.Fatalf("no %s call in the log", method)
+	}
+	return keys
 }
 
 // countCalls counts the calls to method in the log.
@@ -223,14 +255,20 @@ func TestImportCopiesSession(t *testing.T) {
 			Content: "hello", Attachments: []Attachment{{FileID: "f-1", Name: "a.png", MIME: "image/png"}}},
 		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done",
 			Content: "hi there", Model: "m-1", InputTokens: 10, CachedInputTokens: 4,
-			OutputTokens: 5, CostCents: 2, FinishReason: "stop", CreatedAt: "2024-01-01T00:00:01Z"},
+			OutputTokens: 5, CostCents: 2, FinishReason: "stop", CreatedAt: "2024-01-01T00:00:01Z",
+			ToolCalls: `[{"id":"call-1","function":{"name":"read_file"}}]`,
+			RequestID: "b7a1c2d3-4e5f-6a7b-8c9d-0e1f2a3b4c5d"},
+		ImportMessage{ID: "m-3", SessionID: "s-1", Seq: 3, Role: "user", Status: "done",
+			Content: "thanks", CreatedAt: "2024-01-01T00:00:02Z"},
 	)
 	// Another person's session: the import reads only the caller's.
 	fi.seedSession(ImportSession{ID: "s-2", UserID: "u-2", Title: "other", CreatedAt: "2024-01-02T00:00:00Z"},
-		ImportMessage{ID: "m-3", SessionID: "s-2", Seq: 1, Role: "user", Status: "done", Content: "x"},
+		ImportMessage{ID: "m-4", SessionID: "s-2", Seq: 1, Role: "user", Status: "done", Content: "x"},
 	)
+	// The old rows as they stand: the copy must leave them in place.
+	beforeSess, beforeMsgs := fi.transcriptSnapshot()
 
-	srv := newImportServer(t, fi)
+	srv, fs := newImportServer(t, fi)
 	reply := runImport(t, srv)
 	if reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
 		t.Fatalf("reply = %+v", reply)
@@ -248,8 +286,8 @@ func TestImportCopiesSession(t *testing.T) {
 	// The comments: the person's under the caller, the assistant's
 	// under the plugin's key with the plugin's user as author.
 	comments := fi.commentsSnapshot()
-	if len(comments) != 2 {
-		t.Fatalf("comments = %d, want 2", len(comments))
+	if len(comments) != 3 {
+		t.Fatalf("comments = %d, want 3", len(comments))
 	}
 	if comments[0].AuthorID != "u-1" || comments[0].Body != "hello" {
 		t.Errorf("person comment = %+v", comments[0])
@@ -257,12 +295,16 @@ func TestImportCopiesSession(t *testing.T) {
 	if comments[1].AuthorID != fi.pluginUser || comments[1].Body != "hi there" {
 		t.Errorf("assistant comment = %+v", comments[1])
 	}
-
-	// The turn rows: turn is the message's seq, every fact copied.
-	if len(fi.importTurns) != 2 {
-		t.Fatalf("import turns = %d, want 2", len(fi.importTurns))
+	if comments[2].AuthorID != "u-1" || comments[2].Body != "thanks" {
+		t.Errorf("second person comment = %+v", comments[2])
 	}
-	u, a := fi.importTurns[0], fi.importTurns[1]
+
+	// The turn rows: turn is the message's seq, so the thread order
+	// is the old order, and every fact copied.
+	if len(fi.importTurns) != 3 {
+		t.Fatalf("import turns = %d, want 3", len(fi.importTurns))
+	}
+	u, a, u2 := fi.importTurns[0], fi.importTurns[1], fi.importTurns[2]
 	if u.Turn != 1 || u.Role != "user" || u.Status != "done" || u.CommentID != comments[0].ID {
 		t.Errorf("user turn = %+v", u)
 	}
@@ -271,6 +313,16 @@ func TestImportCopiesSession(t *testing.T) {
 		a.CostCents != 2 || a.FinishReason != "stop" ||
 		a.SourceCreatedAt != "2024-01-01T00:00:01Z" || a.CommentID != comments[1].ID {
 		t.Errorf("assistant turn = %+v", a)
+	}
+	if a.ToolCalls != `[{"id":"call-1","function":{"name":"read_file"}}]` {
+		t.Errorf("assistant turn tool_calls = %q", a.ToolCalls)
+	}
+	if a.RequestID != "b7a1c2d3-4e5f-6a7b-8c9d-0e1f2a3b4c5d" {
+		t.Errorf("assistant turn request_id = %q", a.RequestID)
+	}
+	if u2.Turn != 3 || u2.Role != "user" || u2.Status != "done" ||
+		u2.SourceCreatedAt != "2024-01-01T00:00:02Z" || u2.CommentID != comments[2].ID {
+		t.Errorf("second user turn = %+v", u2)
 	}
 
 	// The attachment rides the person's comment, kind screenshot.
@@ -281,7 +333,8 @@ func TestImportCopiesSession(t *testing.T) {
 	}
 
 	// The keys: the person's writes under the caller token, the
-	// plugin's under its own.
+	// plugin's under its own. Every turn-row write runs under the
+	// plugin's key, never the caller's.
 	log := fi.callLog()
 	if k := callKey(t, log, "CreateImportTicket"); k != "caller-tok" {
 		t.Errorf("CreateImportTicket key = %q, want caller-tok", k)
@@ -289,8 +342,14 @@ func TestImportCopiesSession(t *testing.T) {
 	if k := callKey(t, log, "InsertTicketAttachment"); k != "caller-tok" {
 		t.Errorf("InsertTicketAttachment key = %q, want caller-tok", k)
 	}
-	if k := callKey(t, log, "InsertImportTurn"); k != "plugin-key" {
-		t.Errorf("InsertImportTurn key = %q, want plugin-key", k)
+	turnKeys := callKeys(t, log, "InsertImportTurn")
+	if len(turnKeys) != 3 {
+		t.Errorf("InsertImportTurn calls = %d, want 3", len(turnKeys))
+	}
+	for _, k := range turnKeys {
+		if k != "plugin-key" {
+			t.Errorf("InsertImportTurn key = %q, want plugin-key", k)
+		}
 	}
 	personKey, assistantKey := "", ""
 	for _, c := range log {
@@ -309,6 +368,21 @@ func TestImportCopiesSession(t *testing.T) {
 	if hasCall(log, "ListImportMessages", "s-2") {
 		t.Errorf("the import read another person's session")
 	}
+
+	// The old rows stay in place: the copy writes and deletes neither
+	// ChatSessions nor ChatMessages. The fake's rows are unchanged, and
+	// the session-path store — the one place a ChatSessions or
+	// ChatMessages write could land — holds nothing.
+	afterSess, afterMsgs := fi.transcriptSnapshot()
+	if !reflect.DeepEqual(beforeSess, afterSess) || !reflect.DeepEqual(beforeMsgs, afterMsgs) {
+		t.Errorf("the copy changed the old rows: %v %v → %v %v", beforeSess, beforeMsgs, afterSess, afterMsgs)
+	}
+	fs.mu.Lock()
+	fsSessions, fsMessages := len(fs.sessions), len(fs.messages)
+	fs.mu.Unlock()
+	if fsSessions != 0 || fsMessages != 0 {
+		t.Errorf("session-path store holds %d sessions, %d messages after the copy", fsSessions, fsMessages)
+	}
 }
 
 func TestImportIsIdempotent(t *testing.T) {
@@ -317,7 +391,7 @@ func TestImportIsIdempotent(t *testing.T) {
 		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "hello"},
 		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "hi"},
 	)
-	srv := newImportServer(t, fi)
+	srv, _ := newImportServer(t, fi)
 
 	if reply := runImport(t, srv); reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
 		t.Fatalf("first reply = %+v", reply)
@@ -358,7 +432,7 @@ func TestImportResumesPartialCopy(t *testing.T) {
 		ID: "tr-old", TicketID: "tk-x", Turn: 1, Role: "user", Status: "done",
 	})
 
-	srv := newImportServer(t, fi)
+	srv, _ := newImportServer(t, fi)
 	reply := runImport(t, srv)
 	if reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
 		t.Fatalf("reply = %+v", reply)
@@ -393,7 +467,7 @@ func TestImportStreamingCopiedAsStopped(t *testing.T) {
 	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
 		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "assistant", Status: "streaming", Content: "half"},
 	)
-	srv := newImportServer(t, fi)
+	srv, _ := newImportServer(t, fi)
 	reply := runImport(t, srv)
 	if reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
 		t.Fatalf("reply = %+v", reply)
@@ -409,7 +483,7 @@ func TestImportStreamingCopiedAsStopped(t *testing.T) {
 
 func TestImportRefusedWithoutCaller(t *testing.T) {
 	fi := newFakeImports(t)
-	srv := newImportServer(t, fi)
+	srv, _ := newImportServer(t, fi)
 	// A human identity without a caller token: the copy needs the
 	// person's own grants, so the handler refuses.
 	ctx := humanCtx("u-1", "bg-1", nil, nil)
@@ -442,7 +516,7 @@ func TestPendingReport(t *testing.T) {
 		fakeTurn{ID: "tr-4", TicketID: "tk-4", Turn: 1, Role: "user", Status: "done"},
 	)
 
-	srv := newImportServer(t, fi)
+	srv, _ := newImportServer(t, fi)
 	// The report reads under the plugin's own key: no caller token.
 	out, err := srv.conversationsPending(context.Background(), nil)
 	if err != nil {
