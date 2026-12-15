@@ -27,6 +27,9 @@
 # # back to the one state no transition leads into.
 # # Tickets.state_id must never be null on a live row; creation paths reject
 # # a missing workflow rather than file a stateless ticket.
+# #
+# # The anchor carries title, description, state, owner, assignee, path and
+# # parent — every kind inherits them through the flattened read view.
 
 table Tickets {
   id            uuid         pk  default(gen_random_uuid())

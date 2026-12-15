@@ -212,3 +212,77 @@ func TestTicket_TimestampsExpand(t *testing.T) {
 		t.Error("@timestamps did not expand on the ticket block")
 	}
 }
+
+// TestValidateTicketKinds_FoldsIdenticalRestatement: a ticket kind that
+// restates an anchor column with the same base type and nullability has
+// that column folded out of its own fields.
+func TestValidateTicketKinds_FoldsIdenticalRestatement(t *testing.T) {
+	src := `table Tickets {
+  id     uuid  pk default(gen_random_uuid())
+  kind   text  filter
+  title  text  filter sort
+  description text ?
+}
+` + `ticket Bugs {
+  description text ?
+}
+`
+	s, err := Parse("t.dsl", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	b, ok := s.Tables["Bugs"]
+	if !ok {
+		t.Fatal("ticket Bugs missing")
+	}
+	if b.FieldsByName["description"] != nil {
+		t.Errorf("description should be folded out of Bugs, but is present")
+	}
+	for _, f := range b.Fields {
+		if f.Name == "description" {
+			t.Errorf("description field remains in Bugs.Fields")
+		}
+	}
+}
+
+// TestValidateTicketKinds_RejectsDifferentShadow: a restatement whose base
+// type or nullability differs from the anchor column is rejected with the
+// existing shadow error.
+func TestValidateTicketKinds_RejectsDifferentShadow(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "different base type",
+			src: `table Tickets {
+  id     uuid  pk default(gen_random_uuid())
+  kind   text  filter
+  title  text  filter sort
+  description text ?
+}
+` + `ticket Bugs {
+  description int ?
+}
+`,
+		},
+		{
+			name: "different nullability",
+			src: anchorDSL + `ticket Bugs {
+  title text ?
+}
+`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Parse("t.dsl", []byte(c.src))
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), "shadows a Tickets anchor column") {
+				t.Errorf("err = %v, want contains %q", err, "shadows a Tickets anchor column")
+			}
+		})
+	}
+}

@@ -28,12 +28,12 @@ type AnchorDescriptionReport struct {
 	// from an extension table.
 	Filled int64
 	// Aliases for callers that name the count differently.
-	Backfilled int64
-	Copied     int64
-	Updated    int64
-	Count      int64
+	Backfilled   int64
+	Copied       int64
+	Updated      int64
+	Count        int64
 	RowsAffected int64
-	DryRun     bool
+	DryRun       bool
 }
 
 func (r AnchorDescriptionReport) String() string {
@@ -139,7 +139,7 @@ func BackfillAnchorDescription(ctx context.Context, db ownerDB, opts Options) (A
 	rep.Count = rep.Filled
 	rep.RowsAffected = rep.Filled
 
-	if opts.DryRun || rep.Filled == 0 {
+	if opts.DryRun {
 		return rep, tx.Rollback(ctx)
 	}
 	if err := tx.Commit(ctx); err != nil {
