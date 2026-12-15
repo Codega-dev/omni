@@ -67,6 +67,59 @@ never permissions — a one-off exception becomes a role tagged with its
 origin. See [Permissions & scoping](permissions-and-scoping.md) for the
 modes and [Plugins](plugins.md) for role templates.
 
+## Conversations — the chat ticket
+
+**Conversations** is a core typed kind for chat: a standalone chat is a
+ticket of this kind, kept in the person's personal group — the anchor's
+`@scoped` routing does the isolation. Its columns: `model` (the model id
+for the next turn; empty = the configured default), `open_scope` and
+`tab_order` (where a client has the session open as a tab — the same
+meaning the chat plugin's `ChatSessions` carries), `summary` (compacted
+context; empty until a compaction), `source_session_id` (the chat plugin's
+`ChatSessions` id this ticket was copied from — a plain column with no
+reference, null for a new chat) and `source_created_at` (the copied
+session's `created_at`; null for a new chat).
+
+The converged workflow is `idle` (entry) → `running` → `idle`, plus
+`idle` → `archived`. Omni seeds it at boot the same way it seeds the
+AccessRequests workflow. The `Start turn` (idle → running) and `End turn`
+(running → idle) edges belong to `kind:plugin` — the model only ever moves
+the ticket — and `Archive` (idle → archived) to `kind:human`. Every state
+is a human turn. `idle` carries the `is_initial` mark: every state has an
+incoming edge (`running → idle` is re-entrant), so the structural rule
+could never elect an entry, and the mark is what makes a create that names
+no state start in `idle`.
+
+Chats and comments are one thing: every message is a `TicketComments` row
+(see [Comments](#comments)). A model-written comment also gets one
+**TicketCommentTurns** row — the chat facts beside the comment: `role`
+(user, assistant, thinking, tool, approval or system), the `turn`
+position, `status` (streaming, done, error, stopped), the streaming text
+(`draft_body`, `thinking`), the tool facts (`tool_name`, `tool_call_id`,
+`tool_args`, `tool_output`, `tool_outcome`, `tool_calls`), the usage and
+cost (`input_tokens`, `cached_input_tokens`, `output_tokens`,
+`cost_cents`), the model facts (`model`, `tier`, `finish_reason`, `error`),
+`request_id` (a plain column naming the chat plugin's `ChatTurnRequests`
+row, with no reference), the approval facts (`proposal_id`,
+`proposal_name`, `proposal_summary`, `proposal_detail` — the decision is
+the comment's `resolution`) and `source_created_at` (the copied message's
+original time). `comment_id` is unique: at most one turn row per comment,
+and a comment without one is a person's. The table is `@scoped` and
+deliberately **not** `@audit` — the streaming turn rewrites `draft_body`
+about every 300 ms, and an audited table would stamp a compliance row per
+rewrite. Only the chat plugin writes turn rows, under its own key; people
+hold read and subscribe, never write.
+
+Streaming storage leaves exactly two audit rows for a finished reply: the
+comment is inserted with an empty body (audit row one), and at the end of
+the turn its `body` is written once and `draft_body` cleared in the same
+step (audit row two, the last). While the turn streams, the live text
+lives in `draft_body` and on the channel `chat.<ticket_id>`; those
+rewrites touch only the un-audited turn table. A reader shows `draft_body`
+while the turn row's `status` is `streaming` and `body` otherwise, and
+orders a thread by `turn` — a copied row keeps its original time in
+`source_created_at` for display.
+
 ## A templated ticket at a glance
 
 | Field | Meaning |
