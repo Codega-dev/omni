@@ -188,9 +188,11 @@ type TicketStore interface {
 	// row stopped, and clears the draft.
 	StopTurn(ctx context.Context, turnID, commentID, body string) error
 	// MoveTicketState moves the ticket to a named state of its kind's
-	// workflow; the server enforces the edge.
+	// workflow, through the Conversations typed mutation so the
+	// plugin's transition grant decides; the server enforces the edge.
 	MoveTicketState(ctx context.Context, ticketID, kind, toState string) error
-	// SetTicketModel records the model id the next turn runs on.
+	// SetTicketModel records the model id the next turn runs on,
+	// through the same typed mutation and the plugin's write grant.
 	SetTicketModel(ctx context.Context, ticketID, model string) error
 }
 
@@ -725,10 +727,13 @@ func (s *graphQLTicketStore) MoveTicketState(ctx context.Context, ticketID, kind
 	var out struct {
 		Update struct {
 			ID string `json:"id"`
-		} `json:"updateTickets"`
+		} `json:"updateConversations"`
 	}
+	// The typed mutation, not updateTickets: a ticket update authorizes
+	// per changed column on the kind's resource, so the state move
+	// checks `transition conversations` — the grant the manifest states.
 	if err := s.mutate(ctx,
-		`mutation($id: ID!, $in: TicketsUpdateInput!) { updateTickets(id: $id, input: $in) { id } }`,
+		`mutation($id: ID!, $in: ConversationsUpdateInput!) { updateConversations(id: $id, input: $in) { id } }`,
 		map[string]any{"id": ticketID, "in": map[string]any{"stateId": stateID}}, &out); err != nil {
 		return fmt.Errorf("chat: move ticket to %s: %w", toState, err)
 	}
@@ -739,10 +744,10 @@ func (s *graphQLTicketStore) SetTicketModel(ctx context.Context, ticketID, model
 	var out struct {
 		Update struct {
 			ID string `json:"id"`
-		} `json:"updateTickets"`
+		} `json:"updateConversations"`
 	}
 	if err := s.mutate(ctx,
-		`mutation($id: ID!, $in: TicketsUpdateInput!) { updateTickets(id: $id, input: $in) { id } }`,
+		`mutation($id: ID!, $in: ConversationsUpdateInput!) { updateConversations(id: $id, input: $in) { id } }`,
 		map[string]any{"id": ticketID, "in": map[string]any{"model": model}}, &out); err != nil {
 		return fmt.Errorf("chat: set ticket model: %w", err)
 	}
