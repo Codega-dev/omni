@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# build-repo.sh — turn dist/*.rpm into a dnf repo tree ready to sync to B2.
+# build-repo.sh — sign dist/*.rpm and lay them out as a dnf repo tree.
 #
 # No VM, no daemon: a dnf repo is static files (RPMs + repodata/). This runs
-# on the BUILD box (same Linux host as build-rpm.sh), then you upload the
-# repo/ tree to the public B2 bucket with `b2 sync` (see packaging/REPO.md).
+# on the BUILD box (same Linux host as build-rpm.sh). The signed RPMs are then
+# published as a GitHub release of Codega-dev/omni-rpms, whose workflow builds
+# the public index (see packaging/REPO.md); the index made here is for testing
+# an install locally.
 #
 # Usage:
 #   wsl bash build-repo.sh                  # signs (keyring must hold the key
@@ -42,7 +44,7 @@ for arg in "$@"; do
 done
 
 EL="${EL:-10}"                 # Rocky major version the RPMs were built for
-REPO_OUT="${REPO_OUT:-repo}"   # repo tree root (upload this to B2)
+REPO_OUT="${REPO_OUT:-repo}"   # repo tree root
 DIST="${DIST:-dist}"
 ARCHDIR="${REPO_OUT}/el${EL}/x86_64"
 
@@ -119,5 +121,5 @@ echo ""
 echo "==> repo ready in ${ARCHDIR}/"
 ls -1 "${ARCHDIR}" | head -20
 echo ""
-echo "Upload (from the build box, with B2 creds in env — see packaging/REPO.md):"
-echo "  b2 sync --replaceNewer ${ARCHDIR}/ b2://omni-rpms/el${EL}/x86_64/"
+echo "Publish (see packaging/REPO.md):"
+echo "  gh release create v<version>-<release> ${ARCHDIR}/*.rpm --repo Codega-dev/omni-rpms"
