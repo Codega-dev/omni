@@ -60,10 +60,9 @@ type server struct {
 	// It is the plugin connection's mutate in production and a recorder
 	// (or nil) in tests.
 	publish func(ctx context.Context, query string, vars map[string]any, into any) error
-	// voice serves transcribe; nil when the speech model did not load, and
-	// then voiceMessage says why.
-	voice        *transcriber
-	voiceMessage string
+	// voice serves transcribe: the controller holding the model, nil
+	// when no voice source was configured.
+	voice *voiceController
 }
 
 // turnRequestKey keys the request-row cache: rows are per person.
@@ -203,27 +202,31 @@ func (s *server) models(_ context.Context, _ []byte) ([]byte, error) {
 		}
 	}
 	return json.Marshal(map[string]any{
-		"default":      s.cfg.Default.Model,
-		"models":       offeredModels(s.cfg),
-		"tiers":        tiers,
-		"vision":       vision,
-		"vision_tiers": visionTiers,
-		// voice is true exactly when this process registered transcribe.
-		"voice":         s.voice != nil,
-		"voice_message": s.voiceReason(),
+		"default":       s.cfg.Default.Model,
+		"models":        offeredModels(s.cfg),
+		"tiers":         tiers,
+		"vision":        vision,
+		"vision_tiers":  visionTiers,
+		"voice":         s.voiceLoaded(),
+		"voice_message": s.voiceMessage(),
 	})
 }
 
-// voiceReason is chat.models' voice_message: empty when voice works,
+// voiceLoaded reports whether the speech model is loaded.
+func (s *server) voiceLoaded() bool {
+	if s.voice == nil {
+		return false
+	}
+	return s.voice.IsLoaded()
+}
+
+// voiceMessage is chat.models' voice_message: empty when voice works,
 // otherwise why it does not.
-func (s *server) voiceReason() string {
-	if s.voice != nil {
-		return ""
+func (s *server) voiceMessage() string {
+	if s.voice == nil {
+		return "voice is off: set CHAT_VOICE_DOWNLOAD = true to let the plugin download the model"
 	}
-	if s.voiceMessage == "" {
-		return "voice is not configured"
-	}
-	return s.voiceMessage
+	return s.voice.Reason()
 }
 
 // ---- identity, quota --------------------------------------------------------

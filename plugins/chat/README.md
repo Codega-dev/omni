@@ -306,14 +306,21 @@ and in the secrets file only `CHAT_STRONG_API_KEY = <opencode-go-key>`
 ## Transcription
 
 `transcribe` runs NVIDIA's Parakeet TDT in-process on the CPU through ONNX
-Runtime (`internal/parakeet`, `internal/audio`; cgo). Voice is optional:
-an empty `CHAT_VOICE_MODEL_DIR`, a missing directory or a model that fails
-to load leaves chat serving as usual without `transcribe`, logs the reason
-once at start, and `chat.models` reports `voice: false` with it. Keys:
-`CHAT_VOICE_MODEL_DIR` (the encoder, decoder, joiner graphs and
-`tokens.txt`; the RPM installs them at `/usr/lib/omni-chat/models`),
-`CHAT_VOICE_CONCURRENCY` (default 1) and `ORT_LIB_PATH`. The plugin does
-not resample: the client converts to 16 kHz mono PCM16. See
+Runtime (`internal/parakeet`, `internal/audio`; cgo). The pinned model is
+NVIDIA's parakeet-tdt-0.6b-v3 (the int8 export), distributed under
+CC-BY-4.0. Adopt a new version by publishing a new release and changing
+the manifest in `internal/voicemodel`; never change a published release.
+Voice is optional: with no model source, or a failed download, chat serves
+as usual without `transcribe`, logs the reason once at start, and
+`chat.models` reports `voice: false` with it.
+Keys:
+- `CHAT_VOICE_MODEL_DIR` — the directory of a model you supply yourself:
+  the encoder, decoder, joiner graphs and `tokens.txt`.
+- `CHAT_VOICE_DOWNLOAD` (default false) — download the pinned model into
+  the plugin's state directory when no model directory is set; about
+  670 MB once.
+- `CHAT_VOICE_CONCURRENCY` (default 1) and `ORT_LIB_PATH`.
+The plugin does not resample: the client converts to 16 kHz mono PCM16. See
 [the context page](../../docs/kb/plugins/chat/chat.md#transcription).
 
 ## Run

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"time"
 
 	"example.com/omni-plugin-chat/internal/audio"
@@ -61,25 +60,6 @@ func newTranscriber(model parakeet.Transcriber, concurrency int) *transcriber {
 		concurrency = 1
 	}
 	return &transcriber{model: model, slots: make(chan struct{}, concurrency)}
-}
-
-// loadVoice loads the speech model named by cfg. It never faults the
-// plugin: on failure it returns a nil transcriber and the reason, which
-// main logs once and chat.models reports as voice_message. The closer is
-// non-nil exactly when the transcriber is.
-func loadVoice(cfg Config) (*transcriber, func(), string) {
-	if cfg.VoiceModelDir == "" {
-		return nil, nil, "CHAT_VOICE_MODEL_DIR is not set; download the model from " + parakeet.ModelDownloadURL
-	}
-	if st, err := os.Stat(cfg.VoiceModelDir); err != nil || !st.IsDir() {
-		return nil, nil, fmt.Sprintf("CHAT_VOICE_MODEL_DIR=%s is not a directory; download the model from %s",
-			cfg.VoiceModelDir, parakeet.ModelDownloadURL)
-	}
-	model, err := parakeet.New(cfg.VoiceModelDir, cfg.ORTLibPath)
-	if err != nil {
-		return nil, nil, fmt.Sprintf("CHAT_VOICE_MODEL_DIR=%s: %v", cfg.VoiceModelDir, err)
-	}
-	return newTranscriber(model, cfg.VoiceConcurrency), model.Close, ""
 }
 
 // transcribe is the reverse-RPC handler. The client owns conversion to the

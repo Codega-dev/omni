@@ -17,6 +17,7 @@ After=omni.service
 Type=simple
 User=omni-chat
 Group=omni-chat
+StateDirectory=omni-chat
 
 # The transcribe handler loads the bundled ONNX Runtime from here.
 Environment=LD_LIBRARY_PATH=/usr/lib/omni-chat

@@ -76,21 +76,6 @@ cp build/models/model_quantized.onnx   ~/rpmbuild/SOURCES/
 cp build/models/tokenizer.json         ~/rpmbuild/SOURCES/
 cp "build/models/${ORT_SO}"            ~/rpmbuild/SOURCES/
 
-# ── Parakeet speech-to-text model (cached after first download) ───────────────
-# The sherpa-onnx export of nvidia/parakeet-tdt-0.6b-v3. A token-and-duration
-# transducer: it strides over silence rather than scoring a blank per frame,
-# which is what lets it run ~9x faster than real time on a CPU. Shipped in omni-chat-plugin for its transcribe handler.
-PARAKEET=sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
-if [ ! -f "build/models/${PARAKEET}/tokens.txt" ]; then
-    echo "--> Downloading ${PARAKEET} (~470 MB)"
-    curl -fL --progress-bar \
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${PARAKEET}.tar.bz2" \
-        | tar -xj -C build/models
-fi
-for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
-    cp "build/models/${PARAKEET}/${f}" ~/rpmbuild/SOURCES/
-done
-
 # ── Build ──────────────────────────────────────────────────────────────────────
 # The omni repo is open (no credentials); see packaging/REPO.md.
 for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do

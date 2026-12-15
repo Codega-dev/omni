@@ -151,8 +151,10 @@ person, like their messages: `ChatTurnRequests` is
   `{ message_id }` without waiting for the model.
 - `chat.turn.stop { message_id }` — checks ownership, cancels the
   worker, leaves the row `stopped`.
-- `transcribe { wav }` — speech to text, registered only when the
-  speech model loaded; see [Transcription](#transcription).
+- `transcribe { wav }` — speech to text, registered when the model
+  is loaded at start or a download is under way; until the model has
+  loaded it refuses with a message that the model is still
+  downloading. See [Transcription](#transcription).
 
 At startup the plugin marks every row still `streaming` as `error`
 (`interrupted by a restart`), for turns the previous process orphaned.
@@ -405,11 +407,15 @@ confident wrong transcript. Rejecting at the door turns that into an
 error naming the field that differs. The chunk walk still tolerates the
 `fmt ` variants the RIFF spec allows.
 
-**The model.** NVIDIA's Parakeet TDT (the sherpa-onnx int8 export of
-`parakeet-tdt-0.6b-v3`) runs in-process on the CPU through ONNX
-Runtime — no network call and no second service. Measured on a Ryzen
-3900X: 7.7 s of speech in 868 ms (real-time factor 0.11); loading the
-model costs ~5 s once at startup.
+**The model.** NVIDIA's Parakeet TDT (the int8 export of
+`parakeet-tdt-0.6b-v3`), distributed under CC-BY-4.0. The pinned model
+is downloaded from its release (`Codega-dev/omni-models`) and verified
+against the pinned checksums in `internal/voicemodel`; adopt a new
+version by publishing a new release and changing the manifest, never by
+changing a published release. It runs in-process on the CPU through
+ONNX Runtime — no network call and no second service. Measured on a
+Ryzen 3900X: 7.7 s of speech in 868 ms (real-time factor 0.11); loading
+the model costs ~5 s once at startup.
 
 **Concurrency.** Inference runs through a slot semaphore of
 `CHAT_VOICE_CONCURRENCY` (default 1): ONNX Runtime already spreads one
@@ -418,26 +424,30 @@ it doubles everyone's latency.
 
 **Configuration.** Three keys in the chat ini:
 
-- `CHAT_VOICE_MODEL_DIR` — the Parakeet model directory: encoder,
-  decoder and joiner graphs plus `tokens.txt` (each graph with or
-  without the `.int8` suffix). The RPM installs them at
-  `/usr/lib/omni-chat/models`, the shipped value.
+- `CHAT_VOICE_MODEL_DIR` — the directory of a model you supply
+  yourself: encoder, decoder and joiner graphs plus `tokens.txt`
+  (each graph with or without the `.int8` suffix).
+- `CHAT_VOICE_DOWNLOAD` (default false) — download the pinned model
+  into the plugin's state directory when no model directory is set;
+  about 670 MB once.
 - `CHAT_VOICE_CONCURRENCY` — simultaneous transcriptions (default 1).
 - `ORT_LIB_PATH` — the ONNX Runtime library when it is not in a
   standard place (empty by default; the unit sets `LD_LIBRARY_PATH` to
   `/usr/lib/omni-chat`, where the RPM installs it).
 
-Voice is optional and never takes chat down. An empty
-`CHAT_VOICE_MODEL_DIR`, a directory that does not exist, or a model
-that fails to load is not a configuration fault: chat registers and
-serves turns as usual, `transcribe` is simply not registered, and the
-reason is logged once at start. A chat configuration fault still
-registers the plugin unconfigured, which removes `transcribe` too.
+Voice is optional and never takes chat down. With no model source, or
+with a failed download, chat registers and serves turns as usual, and
+the reason is logged once at start. `transcribe` is registered when
+the model is loaded at start or a download is under way; until the
+model has loaded it refuses with a message that the model is still
+downloading. A chat configuration fault still registers the plugin
+unconfigured, which removes `transcribe` too.
 
 **`chat.models` says whether voice works.** Every reply carries
-`voice` (bool: true exactly when this process registered `transcribe`)
-and `voice_message` (string: empty when `voice` is true, otherwise the
-reason, such as `CHAT_VOICE_MODEL_DIR is not set` or the load error).
+`voice` (bool: true exactly when the model is loaded) and
+`voice_message` (string: empty when `voice` is true, otherwise the
+reason: off (naming `CHAT_VOICE_DOWNLOAD`), downloading with the
+percentage done, or the last error and that it will be retried).
 A client shows its microphone only when `voice` is true.
 
 ## Permissions manifest
