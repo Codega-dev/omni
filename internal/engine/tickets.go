@@ -786,8 +786,11 @@ func ValidateAccessRequestTransition(row map[string]any, mode, roleID string) er
 // workflowStateDef is one state a workflow definition seeds: its name
 // plus the reporting, lifecycle and turn classifications. Description
 // is seeded only when the WorkflowStates table carries that column.
+// initial marks the state a typed kind's creates start in; the mark is
+// seeded only when the table carries is_initial, and only on insert.
 type workflowStateDef struct {
 	name, category, stateType, turn, description string
+	initial                                      bool
 }
 
 // workflowTransitionDef is one named edge a workflow definition seeds:
@@ -830,6 +833,7 @@ func convergeWorkflowDefinition(ctx context.Context, s ir.Schema, ds DataSource,
 			}
 		}
 	}
+	hasInitial := hasIsInitialColumn(ws)
 	byName := map[string]string{}
 	existing, err := ds.List(ctx, ws, []string{"id", "name"}, ListOptions{Predicate: &Predicate{Op: OpEq, Column: "ticket_kind", Value: def.kind}})
 	if err != nil {
@@ -854,6 +858,9 @@ func convergeWorkflowDefinition(ctx context.Context, s ir.Schema, ds DataSource,
 		}
 		if hasDesc && want.description != "" {
 			vals["description"] = want.description
+		}
+		if hasInitial && want.initial {
+			vals["is_initial"] = true
 		}
 		row, err := ds.Insert(ctx, ws, vals, []string{"id"})
 		if err != nil {
@@ -918,6 +925,57 @@ func accessRequestsDefinition() workflowDefinition {
 // on (from, to, name) pairs.
 func ConvergeAccessRequestsWorkflow(ctx context.Context, s ir.Schema, ds DataSource) error {
 	return convergeWorkflowDefinition(ctx, s, ds, accessRequestsDefinition())
+}
+
+// --- Conversations workflow (Plan 1024.1) -------------------------------
+
+// Conversations workflow states, converged by the server for this kind:
+// a chat sits idle, the model starts and ends turns (idle → running →
+// idle), and a person archives the session (idle → archived). Every
+// state is a human turn: the model only ever moves the ticket.
+const (
+	ConversationsKind     = "conversations"
+	ConversationsIdle     = "idle"
+	ConversationsRunning  = "running"
+	ConversationsArchived = "archived"
+)
+
+// ConversationsStates is the converged workflow for kind conversations,
+// in order: idle, running, archived. idle is the entry state — it
+// carries is_initial so a create that names no state starts there.
+func ConversationsStates() []string {
+	return []string{ConversationsIdle, ConversationsRunning, ConversationsArchived}
+}
+
+// conversationsDefinition is the converged workflow for kind
+// conversations. Every state has an incoming edge (running → idle is
+// re-entrant), so the structural rule alone could never elect an entry;
+// idle carries the is_initial mark instead. The turn edges belong to the
+// plugin that streams the reply; Archive belongs to the person.
+func conversationsDefinition() workflowDefinition {
+	return workflowDefinition{
+		kind: ConversationsKind,
+		states: []workflowStateDef{
+			{name: ConversationsIdle, category: "open", stateType: "todo", turn: "human", initial: true},
+			{name: ConversationsRunning, category: "open", stateType: "in_progress", turn: "human"},
+			{name: ConversationsArchived, category: "done", stateType: "done", turn: "human"},
+		},
+		transitions: []workflowTransitionDef{
+			{from: ConversationsIdle, to: ConversationsRunning, name: "Start turn", roles: []string{workflow.RoleKindPlugin}},
+			{from: ConversationsRunning, to: ConversationsIdle, name: "End turn", roles: []string{workflow.RoleKindPlugin}},
+			{from: ConversationsIdle, to: ConversationsArchived, name: "Archive", roles: []string{workflow.RoleKindHuman}},
+		},
+	}
+}
+
+// ConvergeConversationsWorkflow ensures the three states and three edges
+// for kind conversations exist, idempotently, with idle marked is_initial
+// when the WorkflowStates table carries the column. It runs at boot (and
+// in tests) through the DataSource so schemas without a WorkflowStates
+// table skip it. States match on (ticket_kind, name); transitions match
+// on (from, to, name) pairs. It never updates and never deletes.
+func ConvergeConversationsWorkflow(ctx context.Context, s ir.Schema, ds DataSource) error {
+	return convergeWorkflowDefinition(ctx, s, ds, conversationsDefinition())
 }
 
 // ticketWorkflowDefinition is the converged workflow for the plain
