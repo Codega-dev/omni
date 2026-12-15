@@ -699,6 +699,14 @@ func main() {
 	if err := engine.ConvergeTicketWorkflow(context.Background(), ir, engine.NewPgxSource(pool)); err != nil {
 		obs.Logger.Warn("converge ticket workflow", "err", err)
 	}
+	// Conversations workflow: converge the idle → running → idle and
+	// idle → archived states at boot (idempotent), the same way.
+	// Warn-and-continue: chat tickets cannot be filed until the
+	// workflow exists, but the server must still boot on a schema that
+	// predates the kind.
+	if err := engine.ConvergeConversationsWorkflow(context.Background(), ir, engine.NewPgxSource(pool)); err != nil {
+		obs.Logger.Warn("converge conversations workflow", "err", err)
+	}
 
 	// Observed-plugins table (Plugins, part of the DSL schema —
 	// created by the self-migrate above): populated when a plugin announces
