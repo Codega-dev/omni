@@ -546,6 +546,25 @@ func TestAppTokenGuard(t *testing.T) {
 	if gotClient != "client-accounting" || gotBody != "client_id=client-accounting&grant_type=authorization_code&code=abc" {
 		t.Errorf("body not handed back untouched: client %q body %q", gotClient, gotBody)
 	}
+
+	// A body past the cap is refused before it is read whole; a body at
+	// the cap still passes.
+	const prefix = "client_id=client-accounting&grant_type=authorization_code&code="
+	gotBody = ""
+	if w := post(prefix + strings.Repeat("c", appTokenBodyLimit)); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized body: %d, want 400", w.Code)
+	} else if !strings.Contains(w.Body.String(), "invalid_request") {
+		t.Errorf("oversized body: %s, want invalid_request", w.Body.String())
+	}
+	if gotBody != "" {
+		t.Errorf("oversized body reached the endpoint (%d bytes read)", len(gotBody))
+	}
+	atCap := prefix + strings.Repeat("c", appTokenBodyLimit-len(prefix))
+	if w := post(atCap); w.Code != http.StatusOK {
+		t.Errorf("body at the cap: %d, want 200", w.Code)
+	} else if len(gotBody) != appTokenBodyLimit {
+		t.Errorf("body at the cap read %d bytes, want %d", len(gotBody), appTokenBodyLimit)
+	}
 }
 
 // appBoundFakeDB is the fake group row the bound-lookup tests answer

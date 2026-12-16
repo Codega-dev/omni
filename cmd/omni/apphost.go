@@ -444,6 +444,12 @@ func appSubscriptionsHandler(route appRoute, a *auth.Authenticator, ws http.Hand
 	})
 }
 
+// appTokenBodyLimit is the most a token request body may be for the guard
+// to buffer it: an OAuth form with PKCE parameters is a few hundred bytes,
+// and a body past the cap is refused before it is read whole, so a client
+// cannot make the app host buffer an unbounded request.
+const appTokenBodyLimit = 64 << 10
+
 // appTokenGuard answers the token endpoint for one app's client only: a
 // request carrying any other client_id is refused before the endpoint
 // sees it, so an app host never mints another client's tokens. The body
@@ -451,12 +457,16 @@ func appSubscriptionsHandler(route appRoute, a *auth.Authenticator, ws http.Hand
 // the main host.
 func appTokenGuard(clientID string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
+		raw, err := io.ReadAll(io.LimitReader(r.Body, appTokenBodyLimit+1))
 		if err != nil {
 			next.ServeHTTP(w, r) // the endpoint reports the read error itself
 			return
 		}
 		_ = r.Body.Close()
+		if len(raw) > appTokenBodyLimit {
+			oauthError(w, http.StatusBadRequest, "invalid_request", "request body too large")
+			return
+		}
 		restore := func() {
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			r.ContentLength = int64(len(raw))
