@@ -91,7 +91,15 @@ func pluginEnrollHandler(store *pluginStore) http.Handler {
 			auditAdmin(req.Context(), store.audit, nil, adminAuditEvent{Action: "plugin.enroll", ResourceType: "plugins", Result: "denied", Message: "enroll refused for " + name + ": " + reason, Source: "auth", RequestIP: req.RemoteAddr})
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 		}
-		ok, err := store.ConsumeEnrollToken(req.Context(), name, body.Token)
+		// A plugin enrols under its account name, "<plugin>-plugin", while an
+		// operator mints the token for the plugin as the plugins page names
+		// it. Both mean the same row.
+		row := name
+		ok, err := store.ConsumeEnrollToken(req.Context(), row, body.Token)
+		if short := strings.TrimSuffix(name, "-plugin"); err == nil && !ok && short != name && short != "" {
+			row = short
+			ok, err = store.ConsumeEnrollToken(req.Context(), row, body.Token)
+		}
 		if err != nil {
 			http.Error(w, `{"error":"enroll failed"}`, http.StatusInternalServerError)
 			return
@@ -110,7 +118,7 @@ func pluginEnrollHandler(store *pluginStore) http.Handler {
 		// bound row keeps the identity the operator approved).
 		if _, err := store.pool.Exec(req.Context(),
 			`UPDATE plugins SET identity = $2 WHERE name = $1 AND (identity IS NULL OR identity = '')`,
-			name, userID); err != nil {
+			row, userID); err != nil {
 			http.Error(w, `{"error":"enroll failed"}`, http.StatusInternalServerError)
 			return
 		}

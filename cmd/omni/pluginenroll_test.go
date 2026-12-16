@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // enrollStubDB answers plugin-row id lookups for one known row (name,
@@ -216,5 +217,46 @@ func TestPluginRotate_BootstrapIdentityConflict(t *testing.T) {
 		if strings.Contains(st, "INSERT INTO apikeys") {
 			t.Errorf("rotate minted a stored key for a bootstrap identity")
 		}
+	}
+}
+
+// enrollRowDB holds one plugins row with an outstanding token.
+type enrollRowDB struct {
+	recordingDB
+	row   string
+	bound string
+}
+
+func (d *enrollRowDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "enroll_token_hash = NULL") && args[0].(string) != d.row {
+		return fakeRow{scan: func(...any) error { return pgx.ErrNoRows }}
+	}
+	return d.recordingDB.QueryRow(ctx, sql, args...)
+}
+
+func (d *enrollRowDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if strings.Contains(sql, "SET identity") {
+		d.bound = args[0].(string)
+	}
+	return d.recordingDB.Exec(ctx, sql, args...)
+}
+
+// The operator mints a token for "search"; the plugin enrols under its account
+// name, "search-plugin".
+func TestPluginEnroll_AccountNameFindsThePluginRow(t *testing.T) {
+	db := &enrollRowDB{row: "search"}
+	s := newPluginStore(db, slog.Default())
+	s.audit = db
+	post := func(name string) int {
+		w := httptest.NewRecorder()
+		pluginEnrollHandler(s).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/plugin/enroll",
+			strings.NewReader(`{"name":"`+name+`","token":"t"}`)))
+		return w.Code
+	}
+	if code := post("search-plugin"); code != http.StatusOK || db.bound != "search" {
+		t.Errorf("search-plugin: code=%d, bound row %q, want 200 and search", code, db.bound)
+	}
+	if code := post("wiki-plugin"); code != http.StatusForbidden {
+		t.Errorf("another plugin with this token: code=%d, want 403", code)
 	}
 }
