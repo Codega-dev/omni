@@ -1336,7 +1336,8 @@ func main() {
 		appsDomain := strings.ToLower(strings.TrimSpace(cfg.AppsDomain))
 		oauthSrv := &oauthServer{oauthMetadata: oauthMeta, store: pgOAuthStore{db: pool}, log: obs.Logger,
 			oidc: oidc, authenticate: authenticator.Authenticate, issuer: issuer, userState: versionLookup(pool), auditDB: pool,
-			appsDomain: appsDomain, appClientOrigin: appClientOriginLookup(pool, oauthMeta.origin, appsDomain)}
+			appsDomain: appsDomain, appClientOrigin: appClientOriginLookup(pool, oauthMeta.origin, appsDomain),
+			appClientGroup: appClientGroupLookup(pool, appsDomain)}
 		appOAuthServer = oauthSrv
 		http.Handle("GET /oauth/authorize", obs.HTTPMiddleware("oauth-authorize", http.HandlerFunc(oauthSrv.authorize)))
 		http.Handle("GET /oauth/continue", obs.HTTPMiddleware("oauth-continue", http.HandlerFunc(oauthSrv.continueFlow)))

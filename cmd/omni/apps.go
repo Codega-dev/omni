@@ -435,6 +435,33 @@ func appClientOriginLookup(db appPublishDB, publicOrigin, appsDomain string) fun
 	}
 }
 
+// appClientGroupLookup answers, for an OAuth client id, the name of the
+// group whose app's webapps row carries that client_id — the consent page
+// for an app's client names the group the app acts inside. A client no app
+// row names is not an app's client. Group apps off (empty domain) answers
+// not ok without touching the database.
+func appClientGroupLookup(db appPublishDB, appsDomain string) func(context.Context, string) (string, bool, error) {
+	return func(ctx context.Context, clientID string) (string, bool, error) {
+		if appsDomain == "" || clientID == "" {
+			return "", false, nil
+		}
+		var name string
+		err := db.QueryRow(ctx,
+			`SELECT coalesce(g.name, '') FROM webapps wa JOIN groups g ON g.id = wa.group_id WHERE wa.client_id = $1`,
+			clientID).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("apps: app client group lookup: %w", err)
+		}
+		if name == "" {
+			return "", false, nil
+		}
+		return name, true, nil
+	}
+}
+
 // validDNSLabel reports whether h is a valid DNS label: 1-63 characters
 // of lowercase letters, digits and interior hyphens (RFC 1035). Group
 // handles are constrained further by the groups plane; this is the check

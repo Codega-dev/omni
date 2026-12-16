@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +139,50 @@ func TestAuthorizeAppClient(t *testing.T) {
 	}
 	if !h.redirectAllowed("http://127.0.0.1:9999/cb") {
 		t.Error("redirectAllowed refused a loopback address")
+	}
+}
+
+// consentGet is a GET /oauth/continue carrying the sealed pending
+// authorization and a signed-in session.
+func consentGet(t *testing.T, g *oauthRig, pending *http.Cookie) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/oauth/continue", nil)
+	if pending != nil {
+		req.AddCookie(pending)
+	}
+	req.AddCookie(g.signInAs(t, "user-1"))
+	return req
+}
+
+func TestConsentNamesGroup(t *testing.T) {
+	g := newAppOAuthRig(t)
+	g.o.appClientGroup = func(_ context.Context, clientID string) (string, bool, error) {
+		if clientID == appOAuthClient {
+			return "Accounting", true, nil
+		}
+		return "", false, nil
+	}
+
+	// The app client's consent page names the app, the group it acts
+	// inside, and the limit on it.
+	rec := do(g.o.authorize, httptest.NewRequest("GET", appAuthorizeURL(appOAuthClient, appOAuthOrigin+"/", appOAuthOrigin), nil))
+	page := do(g.o.continueFlow, consentGet(t, g, cookieNamed(rec, oauthPendingCookie)))
+	body := page.Body.String()
+	if page.Code != http.StatusOK ||
+		!strings.Contains(body, "<strong>the Accounting app</strong>") ||
+		!strings.Contains(body, "inside <strong>Accounting</strong> and the groups beneath it?") ||
+		!strings.Contains(body, "It cannot see or change anything else.") {
+		t.Errorf("app consent page: %d %s", page.Code, body)
+	}
+
+	// Another client's page is unchanged.
+	rec = do(g.o.authorize, httptest.NewRequest("GET", g.authorizeURL(nil), nil))
+	page = do(g.o.continueFlow, consentGet(t, g, cookieNamed(rec, oauthPendingCookie)))
+	body = page.Body.String()
+	if page.Code != http.StatusOK ||
+		!strings.Contains(body, "on omni?") ||
+		!strings.Contains(body, "It will be able to do whatever you can, until you revoke it.") ||
+		strings.Contains(body, "cannot see or change") {
+		t.Errorf("ordinary consent page changed: %d %s", page.Code, body)
 	}
 }

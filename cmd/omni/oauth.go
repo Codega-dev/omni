@@ -49,6 +49,10 @@ type oauthServer struct {
 	// group app that client belongs to, ok=false when the client is not an
 	// app's client. Nil behaves like empty: no client is an app's.
 	appClientOrigin func(ctx context.Context, clientID string) (origin string, ok bool, err error)
+	// appClientGroup answers, for an OAuth client id, the name of the group
+	// whose app the client belongs to, ok=false when the client is not an
+	// app's client. The consent page names that group for an app's client.
+	appClientGroup func(ctx context.Context, clientID string) (name string, ok bool, err error)
 }
 
 // oauthMetadata holds the public origin the discovery documents derive from.

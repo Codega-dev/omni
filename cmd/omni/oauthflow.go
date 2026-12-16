@@ -171,6 +171,16 @@ func (o *oauthServer) appClientOf(ctx context.Context, clientID string) (string,
 	return o.appClientOrigin(ctx, clientID)
 }
 
+// appClientGroupOf answers, for a client id, the name of the group whose
+// app the client belongs to. A nil lookup — group apps off, tests —
+// answers ok=false: every client is an ordinary one.
+func (o *oauthServer) appClientGroupOf(ctx context.Context, clientID string) (string, bool, error) {
+	if o.appClientGroup == nil {
+		return "", false, nil
+	}
+	return o.appClientGroup(ctx, clientID)
+}
+
 // redirectOwnedByClient reports whether a client may be sent back to
 // redirectURI. An address on omni's own hosts belongs to omni, not to a
 // registered client: a host under the apps domain may only receive the code
@@ -291,9 +301,20 @@ func (o *oauthServer) continueFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
+		// An app's client consents inside its group and the groups beneath
+		// it, and can see or change nothing else: the page says so, naming
+		// the group. Every other client keeps the whatever-you-can text.
+		group := ""
+		if name, isApp, err := o.appClientGroupOf(r.Context(), pending.ClientID); err != nil {
+			o.log.Error("oauth: app client group lookup failed", "err", err)
+			oauthPage(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
+			return
+		} else if isApp {
+			group = name
+		}
 		oauthHeaders(w)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = consentTemplate.Execute(w, map[string]string{"Client": client.Name, "Email": email, "Nonce": pending.Nonce})
+		_ = consentTemplate.Execute(w, map[string]string{"Client": client.Name, "Email": email, "Nonce": pending.Nonce, "Group": group})
 		return
 	}
 	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostFormValue("nonce")), []byte(pending.Nonce)) != 1 {
@@ -366,10 +387,19 @@ const oauthPageHead = `<!doctype html>
 var messageTemplate = template.Must(template.New("message").Parse(oauthPageHead + `
 <h1>{{.Title}}</h1><p>{{.Message}}</p></body></html>`))
 
+// consentTemplate is the consent page. For a group app's client (Group
+// set) it says the app acts inside its group and the groups beneath it and
+// can see or change nothing else; every other client keeps the
+// whatever-you-can wording.
 var consentTemplate = template.Must(template.New("consent").Parse(oauthPageHead + `
 <h1>Allow access?</h1>
+{{if .Group}}
+<p>Allow <strong>the {{.Client}}</strong> to act as <strong>{{.Email}}</strong> inside <strong>{{.Group}}</strong> and the groups beneath it?</p>
+<p>It cannot see or change anything else.</p>
+{{else}}
 <p>Allow <strong>{{.Client}}</strong> to act as <strong>{{.Email}}</strong> on omni?</p>
 <p>It will be able to do whatever you can, until you revoke it.</p>
+{{end}}
 <form method="post" action="/oauth/continue">
 <input type="hidden" name="nonce" value="{{.Nonce}}">
 <button type="submit" name="decision" value="allow">Allow</button>
