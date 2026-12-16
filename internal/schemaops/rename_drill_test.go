@@ -10,7 +10,11 @@
 //	OMNI_RENAME_DRILL_FRAGMENT  a path to the schema fragment file whose
 //	                          rename block renames a ticket kind's table
 //
-// On the database the drill lays the "before" shape — the old ticket
+// On a database restored from a backup of a running omni the drill uses the
+// schema stored in it (rename_drill_restored_test.go): the file replaces the
+// fragment of the same name (mci.dsl replaces mci), as an approval would.
+//
+// On an empty database the drill lays the "before" shape — the old ticket
 // kind plus a ticket of it, a comment, a second ticket and a link —
 // then applies the fragment's rename. It checks that only rename ops
 // were planned and that every ticket id, comment, link and count of the
@@ -25,6 +29,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -94,12 +99,20 @@ func TestRenameDrill(t *testing.T) {
 	if dsn == "" || fragPath == "" {
 		t.Skip("set OMNI_RENAME_DRILL (a database DSN) and OMNI_RENAME_DRILL_FRAGMENT (a fragment file) to run the rename drill")
 	}
-	if db := dsnDatabase(dsn); db == "omni" {
-		t.Fatalf("the rename drill refuses to run against the live %q database (got %q)", "omni", db)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to the drill database: %v", err)
 	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+	refuseLive(t, ctx, conn)
 	frag, err := os.ReadFile(fragPath)
 	if err != nil {
 		t.Fatalf("read the rename fragment %s: %v", fragPath, err)
+	}
+	if restored(t, ctx, conn) {
+		rehearseRestored(t, ctx, conn, strings.TrimSuffix(filepath.Base(fragPath), ".dsl"), string(frag))
+		return
 	}
 	v2, err := parser.Parse(fragPath, frag)
 	if err != nil {
@@ -118,13 +131,6 @@ func TestRenameDrill(t *testing.T) {
 	newCol := strings.ToLower(rn.Columns[0].To)
 	oldData := oldKind + "_data"
 	newData := newKind + "_data"
-
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect to the drill database (named %q): %v", dsnDatabase(dsn), err)
-	}
-	t.Cleanup(func() { _ = conn.Close(ctx) })
 
 	// The before shape: the old kind, then representative rows — a
 	// ticket of the renamed kind, a comment on it, a second ticket and
@@ -347,22 +353,4 @@ func rowCounts(t *testing.T, ctx context.Context, conn *pgx.Conn) int {
 		t.Fatalf("count rows: %v", err)
 	}
 	return nTickets*1000000 + nComments*1000 + nLinks
-}
-
-// dsnDatabase extracts the database name from a postgres DSN — the path
-// component of `postgres://host:port/<db>[?query]`, or the query's dbname.
-// It returns "" when no database is named.
-func dsnDatabase(dsn string) string {
-	base, query, _ := strings.Cut(dsn, "?")
-	if i := strings.LastIndex(base, "/"); i >= 0 {
-		if db := base[i+1:]; db != "" {
-			return db
-		}
-	}
-	for _, part := range strings.Split(query, "&") {
-		if k, v, ok := strings.Cut(part, "="); ok && k == "dbname" {
-			return v
-		}
-	}
-	return ""
 }

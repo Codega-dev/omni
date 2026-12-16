@@ -73,6 +73,34 @@ func countRenameRows(ctx context.Context, conn rowCounter, rr RenameRows) (int64
 	return n, true
 }
 
+// countable says which row renames can be counted on the database as it is:
+// not one whose table is absent, or whose matched column this plan adds or
+// renames into place. Counting those fails, and inside Migrate's transaction
+// one failed query aborts every statement after it, so a fresh database could
+// not be created. Uncounted renames are kept.
+func countable(current Schema, ops []Op) func(RenameRows) bool {
+	pending := map[[2]string]bool{}
+	for _, op := range ops {
+		switch o := op.(type) {
+		case AddColumn:
+			pending[[2]string{o.Table, o.Column.Name}] = true
+		case RenameColumn:
+			pending[[2]string{o.Table, o.To}] = true
+		}
+	}
+	return func(rr RenameRows) bool {
+		if current.FindTable(rr.Table) == nil {
+			return false
+		}
+		for _, m := range rr.Match {
+			if pending[[2]string{rr.Table, m.Column}] {
+				return false
+			}
+		}
+		return true
+	}
+}
+
 // feedsPrior reports whether prior's SET lands exactly where next's
 // WHERE looks: same table, and every assignment in next.Match has the
 // same column with the same value in prior.Set, with at least one such
@@ -122,7 +150,7 @@ func feedsPrior(prior, next RenameRows) bool {
 //     first rename feeds it and its counted Rows carry forward.
 //   - Non-standing ops pass through untouched; only RenameRows with
 //     Standing() true are candidates.
-func filterSettledRenames(ctx context.Context, conn rowCounter, ops []Op) []Op {
+func filterSettledRenames(ctx context.Context, conn rowCounter, canCount func(RenameRows) bool, ops []Op) []Op {
 	kept := make([]Op, 0, len(ops))
 	var countedRenames []RenameRows
 	for _, op := range ops {
@@ -131,7 +159,11 @@ func filterSettledRenames(ctx context.Context, conn rowCounter, ops []Op) []Op {
 			kept = append(kept, op)
 			continue
 		}
-		live, counted := countRenameRows(ctx, conn, rr)
+		var live int64
+		counted := false
+		if canCount == nil || canCount(rr) {
+			live, counted = countRenameRows(ctx, conn, rr)
+		}
 		var effective int64 = live
 		for _, prior := range countedRenames {
 			if feedsPrior(prior, rr) && prior.Rows > effective {
@@ -200,7 +232,7 @@ func Plan(ctx context.Context, conn PGConn, schema ir.Schema, opts PlanOptions) 
 	// name before the rows carry it.
 	ops = append(ops, identityOps...)
 	ops = append(ops, RenameOps(schema)...)
-	ops = filterSettledRenames(ctx, conn, ops)
+	ops = filterSettledRenames(ctx, conn, countable(current, ops), ops)
 	if !opts.AllowDestructive {
 		var destructive []Op
 		for _, op := range ops {
