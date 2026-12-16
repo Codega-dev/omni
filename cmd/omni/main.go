@@ -1054,12 +1054,15 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
-	// /apps/publish: the web app publish route — a version of the root
+	// /apps/publish: the web app publish route — a version of the
 	// group's app goes live: its confirmed files are copied into
 	// OMNI_APPS_DIR, the live pointer flips in one transaction, the
 	// trail records app.publish, and serving switches (see apps.go).
-	// The caller needs write on webapps reaching the version's group;
-	// only the root group's app can publish. Mounted behind
+	// The caller needs write on webapps reaching the version's group.
+	// OMNI_APPS_DOMAIN empty: only the root group's app can publish.
+	// Set: a version in any group publishes there as a group app, once
+	// the group's handle names an app host the public origin and
+	// OAUTH_ALLOWED_REDIRECTS do not already claim. Mounted behind
 	// authenticator.Middleware like the other caller routes;
 	// TestCallerRoutesMountBehindAuthenticator pins this wiring.
 	rootLive := &liveApps{}
@@ -1067,13 +1070,15 @@ func main() {
 	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
 		authenticator.Middleware(rateLimit(limiter,
 			appPublishHandler(&appPublisher{
-				db:      pool,
-				gate:    writeScopeGate(pool, permEngine),
-				store:   appStore,
-				appsDir: cfg.AppsDir,
-				origin:  cfg.OAuthRedirectBase,
-				live:    rootLive,
-				log:     obs.Logger,
+				db:               pool,
+				gate:             writeScopeGate(pool, permEngine),
+				store:            appStore,
+				appsDir:          cfg.AppsDir,
+				origin:           cfg.OAuthRedirectBase,
+				live:             rootLive,
+				log:              obs.Logger,
+				appsDomain:       cfg.AppsDomain,
+				allowedRedirects: cfg.OAuthAllowedRedirects,
 			})))))
 	http.Handle("/plugins/disable", obs.HTTPMiddleware("plugins-disable",
 		pluginDisableHandler(killGate, registrations, pluginReattach, pluginChanged)))

@@ -34,6 +34,14 @@ type publishDB struct {
 	files          []appFile
 	filesByVersion map[string][]appFile
 
+	// The group-app plane's answers: the version's group name and
+	// handle (groupIdentity), and the client_id stored on the webapps
+	// row (appClient's SELECT; the fake's oauthclients insert sets it,
+	// standing in for commitPublish storing it).
+	groupName   string
+	groupHandle string
+	clientID    string
+
 	stmts []string
 	args  [][]any
 	tx    *publishTx
@@ -52,6 +60,22 @@ func (d *publishDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 		g := d.versionGroup
 		return fakeRow{scan: func(dest ...any) error {
 			*dest[0].(*string) = g
+			return nil
+		}}
+	case strings.Contains(sql, "coalesce(handle, '')"):
+		name, handle := d.groupName, d.groupHandle
+		return fakeRow{scan: func(dest ...any) error {
+			*dest[0].(*string) = name
+			*dest[1].(*string) = handle
+			return nil
+		}}
+	case strings.Contains(sql, "SELECT client_id FROM webapps"):
+		if d.clientID == "" {
+			return fakeRow{scan: func(...any) error { return pgx.ErrNoRows }}
+		}
+		v := d.clientID
+		return fakeRow{scan: func(dest ...any) error {
+			*(dest[0].(**string)) = &v
 			return nil
 		}}
 	case strings.Contains(sql, "FROM webapps"):
@@ -87,6 +111,11 @@ func (d *publishDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows,
 func (d *publishDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	d.stmts = append(d.stmts, sql)
 	d.args = append(d.args, args)
+	if strings.Contains(sql, "INSERT INTO oauthclients") {
+		if id, ok := args[0].(string); ok {
+			d.clientID = id
+		}
+	}
 	return pgconn.CommandTag{}, nil
 }
 
