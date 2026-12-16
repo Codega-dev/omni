@@ -67,6 +67,89 @@ func (o DropTable) SQL() string         { return "DROP TABLE " + quoteIdent(o.Na
 func (o DropTable) Description() string { return "drop table " + o.Name }
 func (o DropTable) Destructive() bool   { return true }
 
+// RenameTable renames a table in place: ALTER TABLE a RENAME TO b.
+// The rename is declared by a `table <OldName>` line inside a
+// `rename NewName { ... }` block (see tablerenames.go), never
+// inferred — Diff stays purely structural and still reports an
+// undeclared rename as drop+add. Postgres carries the rows, the
+// constraints, the indexes, and the FKs pointing at the table along
+// with it, and rewrites view definitions to the renamed relation, so
+// the data survives; the constraint and index names that embed the
+// old table name are moved onto the desired names by the
+// RenameConstraint and RenameIndex ops TableRenameOps emits beside
+// this one.
+type RenameTable struct {
+	From string
+	To   string
+}
+
+func (o RenameTable) SQL() string {
+	return "ALTER TABLE " + quoteIdent(o.From) + " RENAME TO " + quoteIdent(o.To)
+}
+
+func (o RenameTable) Description() string {
+	return "rename table " + o.From + " → " + o.To
+}
+
+func (o RenameTable) Destructive() bool { return false }
+
+// RenameConstraint renames a table constraint (primary key, foreign
+// key, or check) in place. Emitted by TableRenameOps when a table
+// rename moves the constraint off its desired name — constraint
+// names embed the table name.
+type RenameConstraint struct {
+	Table string
+	From  string
+	To    string
+}
+
+func (o RenameConstraint) SQL() string {
+	return "ALTER TABLE " + quoteIdent(o.Table) +
+		" RENAME CONSTRAINT " + quoteIdent(o.From) +
+		" TO " + quoteIdent(o.To)
+}
+
+func (o RenameConstraint) Description() string {
+	return "rename constraint " + o.Table + "." + o.From + " → " + o.To
+}
+
+func (o RenameConstraint) Destructive() bool { return false }
+
+// RenameIndex renames an index in place. Emitted by TableRenameOps
+// when a table rename moves the index off its desired name — index
+// names embed the table name. The index backing a constraint is
+// renamed with the constraint (PG keeps one name for both), so
+// TableRenameOps skips it here.
+type RenameIndex struct {
+	From string
+	To   string
+}
+
+func (o RenameIndex) SQL() string {
+	return "ALTER INDEX " + quoteIdent(o.From) + " RENAME TO " + quoteIdent(o.To)
+}
+
+func (o RenameIndex) Description() string {
+	return "rename index " + o.From + " → " + o.To
+}
+
+func (o RenameIndex) Destructive() bool { return false }
+
+// DropView drops a read view if present. TableRenameOps emits it for
+// the old bare name of a renamed ticket kind: PG rebinds the old
+// view to the renamed extension table automatically, so leaving it
+// would keep a second view over the same data under the dead kind's
+// name. Not destructive: a view holds no data, and the declared
+// rename is the authorization — the view at the old name is obsolete
+// by definition.
+type DropView struct {
+	Name string
+}
+
+func (o DropView) SQL() string         { return "DROP VIEW IF EXISTS " + quoteIdent(o.Name) }
+func (o DropView) Description() string { return "drop view " + o.Name }
+func (o DropView) Destructive() bool   { return false }
+
 // ----------------------------------------------------------------------
 // Column ops
 // ----------------------------------------------------------------------

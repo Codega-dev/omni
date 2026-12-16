@@ -157,9 +157,11 @@ func filterSettledRenames(ctx context.Context, conn rowCounter, ops []Op) []Op {
 // in line with `schema`. It does NOT execute them — Apply does that.
 // Plan is safe to run as a dry-run preview.
 //
-// Column renames from the schema's `rename` blocks run first as a
-// pre-pass (ColumnRenameOps rewrites the introspected shape so Diff
-// sees no drop/add); DDL comes from Diff (drops → alters → creates,
+// Table renames from the schema's `rename` blocks run first as a
+// pre-pass (TableRenameOps renames the physical table and adopts the
+// desired constraint and index names, so Diff sees no drop/add);
+// column renames run next (ColumnRenameOps rewrites the introspected
+// shape the same way); DDL comes from Diff (drops → alters → creates,
 // per its ordering); row renames from the same blocks append after
 // all DDL in DSL declaration order, so widened constraints accept
 // the new values in the same transaction (see renames.go).
@@ -172,9 +174,14 @@ func Plan(ctx context.Context, conn PGConn, schema ir.Schema, opts PlanOptions) 
 	if err != nil {
 		return nil, fmt.Errorf("introspect: %w", err)
 	}
-	columnOps, rewritten := ColumnRenameOps(schema, current)
+	tableOps, afterTables, err := TableRenameOps(schema, current)
+	if err != nil {
+		return nil, err
+	}
+	columnOps, rewritten := ColumnRenameOps(schema, afterTables)
 	desired := BuildDesired(schema)
-	ops := append(columnOps, Diff(desired, rewritten)...)
+	ops := append(tableOps, columnOps...)
+	ops = append(ops, Diff(desired, rewritten)...)
 	ops = append(ops, RenameOps(schema)...)
 	ops = filterSettledRenames(ctx, conn, ops)
 	if !opts.AllowDestructive {
