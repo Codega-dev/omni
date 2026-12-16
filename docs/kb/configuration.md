@@ -179,6 +179,7 @@ lost on the next rebuild of the environment.
 | `OMNI_SCHEMA_DIR` | Directory the engine seeds the IR from at startup. Once `schema_versions` is populated, the DB is authoritative and this is only the first-boot seed path. | **required** (fatal if unset) |
 | `OMNI_WEBAPP_DIR` | Static directory served at `/` until a published web app version goes live; see [Web apps](web-apps.md). | unset |
 | `OMNI_APPS_DIR` | Where published web app versions are staged and served from. Empty disables publishing — `POST /apps/publish` answers `503`; see [Web apps](web-apps.md). | `/var/lib/omni/apps` (production ini); empty in dev |
+| `OMNI_APPS_DOMAIN` | The domain that gives each group's published app its own host, `<group handle>.<domain>`; the app origin is that host with the scheme and port of `OAUTH_REDIRECT_BASE`. Empty (the default) turns group apps off; see [Web apps](web-apps.md). | unset |
 | `DATABASE_URL` | Postgres DSN for the runtime (DML) pool. Never carries a password in the ini; a passworded role takes it from the `PGPASSWORD` secret. | `postgres://postgres:postgres@localhost:5432/omni?sslmode=disable` (stock local Postgres) |
 | `PORT` | Plain-HTTP listen port. | `8080` |
 | `BIND_ADDR` | Address the plain-HTTP listener binds: loopback in production, all interfaces in dev (`configs/omni.dev.ini`). | `127.0.0.1` |

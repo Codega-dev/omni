@@ -1,6 +1,8 @@
 # Web apps
 
-omni serves one web app — the *main app* — at its `/` catch-all. The app is
+omni serves one web app — the *main app* — at its `/` catch-all, and when
+`OMNI_APPS_DOMAIN` is set, one web app per group at its own host
+([group apps](#group-apps)). The app is
 stored as versions: a client uploads the app's files through the ordinary
 [files](files-and-storage.md) flow, and a publish flips a version live in one
 transaction. Serving switches the moment the transaction commits, a restart
@@ -21,7 +23,8 @@ the app fast; everything else stays signed and direct.
 
 - **`WebApps`** — one row per group (`group_id` unique), holding the
   `live_version_id` pointer. Only the root group's row ever carries a live
-  version: publishing is a root-group operation.
+  version — publishing the main app is a root-group operation — unless
+  [group apps](#group-apps) are on, when each group's row may carry its own.
 - **`WebAppVersions`** — the versions: a label, who published
   (`created_by`), and `published_at`, stamped when the version goes live.
 - **`WebAppFiles`** — a `file` block (`@storage(backblaze, bucket=garnish,
@@ -41,8 +44,9 @@ live only through the publish route; the trail is the only writer.
 
 ## Publishing
 
-`POST /apps/publish {"version_id": "<uuid>"}` publishes one version of the
-main app. The refusal order is the contract:
+`POST /apps/publish {"version_id": "<uuid>"}` publishes one version of a
+group's app: the main app from the root group, or a [group app](#group-apps)
+from any group once `OMNI_APPS_DOMAIN` is set. The refusal order is the contract:
 
 From a build machine, use the CLI instead of calling the route by hand:
 
@@ -66,7 +70,7 @@ To roll back, publish again with an earlier build directory, or call
 | `400` | missing `version_id` |
 | `404` | the version does not exist |
 | `403` | the caller lacks `write` on `webapps` reaching the version's group |
-| `400` | the version belongs to a group other than the root group — only the main app can be published |
+| `400` | the version belongs to a group other than the root group and `OMNI_APPS_DOMAIN` is empty — only the main app can be published |
 | `400` | an unsafe path (traversal, absolute, backslash, empty), a path claimed by two rows, an unconfirmed upload, or a set with no `index.html` |
 
 On success, in order: the version's confirmed files are downloaded out of
@@ -109,11 +113,103 @@ pins the app's API origin.
 
 ---
 
+## Group apps
+
+When `OMNI_APPS_DOMAIN` is set, every group can publish its own app. The
+setting names the domain: a group's app host is `<group handle>.<domain>`,
+and the app origin is that host with the scheme and port of
+`OAUTH_REDIRECT_BASE`. The group's handle must name a valid DNS label, and
+the host must not equal the public origin's host or a host listed in
+`OAUTH_ALLOWED_REDIRECTS` — a publish that cannot name the host answers
+`400` saying why. The operator needs a wildcard DNS record for
+`*.<domain>`; the wildcard certificate omni already issues for the public
+domain covers these hosts. Empty (the default) turns group apps off: no
+request is routed by host, and `POST /apps/publish` keeps refusing a
+non-root group.
+
+Publishing is the same route under the same rule — the caller holds `write`
+on `webapps` reaching the version's group — so the publish right is granted
+to a group's role exactly like every other scoped write
+([permissions](permissions-and-scoping.md)). The first publish creates the
+app's OAuth client, named `<group name> app`, whose only redirect address
+is the app origin; later publishes keep it. The version's files stage and
+flip like the main app's, and the reply's `url` is the app origin plus `/`.
+
+### What the app host serves
+
+The app host answers a fixed list and nothing else. Every other path that
+is not one of the app's files answers `404`, and a file in the app named
+like one of the fixed routes never stands in for it — the fixed routes are
+dispatched first:
+
+| Route | What it is |
+|---|---|
+| `GET /omni-app.json` | the app's sign-in descriptor |
+| `POST /oauth/token` | the token endpoint, answering only for this app's client |
+| `POST /query` | GraphQL, with the main host's rate limiting, mounted through `MiddlewareOnly(<app origin>)` |
+| `/subscriptions` | the WebSocket endpoint; the connection's authentication accepts only the app origin |
+| `/files/…` | durable file downloads, as on the main host |
+| everything else | the app's files from its live version directory |
+
+The main host's `/auth/`, `/oauth/authorize`, `/oauth/continue`,
+`/oauth/register`, `/oauth/grants`, `/apps/publish`, `/mcp`, `/plugin/`,
+`/plugins/`, `/schema/`, `/scim/`, `/v1/`, `/audit/`, `/accessrequests/`,
+`/metrics` and `/health/` are the main host's; an app host has none of
+them. The API surface refuses an API key, an audience-less session, a
+delegated token, an `/mcp` token and another app's token each with `401`.
+
+### The sign-in an app must implement
+
+`GET /omni-app.json` names the whole flow: the app's `client_id`, the
+authorize endpoint — sign-in always happens on the main host, the public
+origin's `/oauth/authorize` — this app host's `token_url`, the `resource`
+the issued token carries (the app origin), and the group's id, name and
+handle. The app runs the ordinary authorization-code + PKCE flow against
+those, asking for its own origin as the resource: an app client asking for
+`/mcp`, or any other client asking for an app origin, is refused with
+`invalid_target`, and a redirect address on the main host or under the apps
+domain is accepted only for the app client that owns that origin.
+
+The consent page names the app and the limit: "Allow the Accounting app to
+act as `<email>` inside Accounting and the groups beneath it? It cannot
+see or change anything else." The access token lives one hour and carries
+the app origin as its audience; refresh rotates as always, and the grant
+appears in the person's `GET /oauth/grants` list under the client's name,
+revocable there.
+
+On an https public origin the sign-in cookies — the state cookie and the
+two OAuth flow cookies — carry the `__Host-` prefix with `Path=/`, `Secure`
+and no `Domain`, and only those names are accepted, so an app host under
+the apps domain cannot plant a sign-in cookie for the main host. On http
+the names are today's.
+
+### What a group app can and cannot do
+
+The app acts inside its group, not beyond it: a token whose audience is the
+app origin resolves to the group's ltree path, and the query surface sees
+only the `@scoped` tables of that group and the groups beneath it.
+Personal tables, unscoped tables and plugin calls stay refused; opening
+any of them is a later decision per table or handler. Every write the app
+makes is audited with `source = app` and a message naming the group's
+handle ([audit](audit-trail.md)). An app whose group is deleted or loses
+its handle answers an error, so its tokens stop working.
+
+Publishing to a group is close to being admin of that group for those who
+open it: the app acts as its opener inside the group and the groups beneath
+it, the bound group counts as that opener's direct group, and the app's
+queries see every `@scoped` table of the scope — nothing outside it.
+Whoever holds the publish right shapes what runs on that host for everyone
+who opens it, so grant `write` on `webapps` reaching the group only to the
+roles that should be able to ship an app for that group.
+
+---
+
 ## Configuration
 
 | Name | Meaning | Default |
 |---|---|---|
 | `OMNI_APPS_DIR` | Where published versions are staged and served from. Empty disables publishing — the route answers `503`. | `/var/lib/omni/apps` (production ini); empty in dev |
+| `OMNI_APPS_DOMAIN` | The domain that gives each group's published app its own host, `<group handle>.<domain>`. Empty (the default) turns group apps off — see [Group apps](#group-apps). | unset |
 | `OMNI_WEBAPP_DIR` | The static directory served until a version goes live. | unset |
 
 `OMNI_APPS_DIR` lives under `/var/lib/omni`, which the service unit already
@@ -125,6 +221,7 @@ publishing to work.
 ## See also
 
 - [Files & storage](files-and-storage.md) — the upload flow `WebAppFiles` uses.
+- [Auth and identity](auth-and-identity.md) — the OAuth flow an app's sign-in runs.
 - [Permissions & scoping](permissions-and-scoping.md) — how the group anchor decides who may write.
 - [Audit trail](audit-trail.md) — the `app.publish` row.
 - [Configuration](configuration.md) and [Deployment](deployment.md) — the ini keys and the appliance layout.
