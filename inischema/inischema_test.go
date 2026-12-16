@@ -409,6 +409,7 @@ func TestParseIniSchema_RealFiles(t *testing.T) {
 			"MIGRATE_DATABASE_URL":    {Label: "Migration database URL", Type: ConfigString},
 			"OMNI_PLUGINS_DIR":        {Label: "Plugin drop-in directory", Type: ConfigString},
 			"OMNI_WEBAPP_DIR":         {Label: "Webapp directory", Type: ConfigString},
+			"OMNI_APPS_DIR":           {Label: "Web apps directory", Type: ConfigString},
 			"B2_BUCKET":               {Label: "B2 bucket", Type: ConfigString},
 			"OAUTH_REDIRECT_BASE":     {Label: "OAuth redirect base", Type: ConfigString},
 			"OAUTH_ALLOWED_REDIRECTS": {Label: "OAuth allowed redirects", Type: ConfigString},

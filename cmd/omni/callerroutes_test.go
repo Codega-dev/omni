@@ -22,7 +22,7 @@ import (
 // without it no user is ever attached and every request is refused (the
 // bug these routes shipped with), and under MiddlewareFor(DelegatedAudience)
 // a plugin acting for a person could enable modules or decide access.
-var callerRoutes = []string{"/plugins/enable", "/accessrequests/approve", "/accessrequests/deny"}
+var callerRoutes = []string{"/plugins/enable", "/accessrequests/approve", "/accessrequests/deny", "/apps/publish"}
 
 // TestCallerRoutesMountBehindAuthenticator reads main.go's mounts: each
 // caller route's handler chain contains authenticator.Middleware and never

@@ -165,7 +165,7 @@ Everything is FHS — there is no `/opt`.
 | `/usr/share/omni/schema/*.dsl` | schema **seed** (the DB is authoritative after first boot) |
 | `/etc/omni/omni.ini` | non-sensitive config (`%config noreplace`) |
 | `/etc/omni/backup.ini` | backup agent config (`B2_PREFIX = backups/<domain>` per customer) |
-| `/var/lib/omni` | server state |
+| `/var/lib/omni` | server state — including `apps/`, where published web app versions are staged and served from ([Web apps](web-apps.md)) |
 
 On install, the RPM `%post` creates the `omni-app` Postgres role and `omni` database
 (owned by it, with the `ltree` extension and a peer-auth line in `pg_hba.conf`),

@@ -12,16 +12,16 @@ import (
 
 // scopeDB answers writeScope's lookups from fixed tables.
 type scopeDB struct {
-	groupPath     map[string]*string    // groups.id -> path
-	groupKind     map[string]string     // groups.id -> kind
-	groupKindP    map[string]*string    // groups.id -> kind (nullable)
-	personalGroups map[string]bool      // groups.id -> personal
-	personal      map[string]bool      // groups.id -> personal
-	personalGroup map[string]bool      // groups.id -> personal
-	isPersonal    map[string]bool      // groups.id -> personal
-	memberGroup   map[string]string     // memberships.id -> group_id
-	roles         map[string][2]*string // grouproles.id -> (name, group_id)
-	permRole      map[string]string     // rolepermissions.id -> group_role_id
+	groupPath      map[string]*string    // groups.id -> path
+	groupKind      map[string]string     // groups.id -> kind
+	groupKindP     map[string]*string    // groups.id -> kind (nullable)
+	personalGroups map[string]bool       // groups.id -> personal
+	personal       map[string]bool       // groups.id -> personal
+	personalGroup  map[string]bool       // groups.id -> personal
+	isPersonal     map[string]bool       // groups.id -> personal
+	memberGroup    map[string]string     // memberships.id -> group_id
+	roles          map[string][2]*string // grouproles.id -> (name, group_id)
+	permRole       map[string]string     // rolepermissions.id -> group_role_id
 }
 
 func strp(s string) *string { return &s }
@@ -159,7 +159,7 @@ func testScope() writeScope {
 			"g-team": strp("system.acme.team"), "g-other": strp("system.other"),
 			"g-unplaced": nil,
 		},
-		groupKind: map[string]string{},
+		groupKind:   map[string]string{},
 		memberGroup: map[string]string{"m-1": "g-team"},
 		roles: map[string][2]*string{
 			"r-admin":  {strp("system_admin"), strp("g-root")},
@@ -281,6 +281,52 @@ func TestWriteScopePersonalClosure(t *testing.T) {
 	for _, c := range allowed {
 		if _, err := s.TargetPaths(ctx, c.table, c.id, c.values); err != nil {
 			t.Errorf("unexpected refusal: %s %v %v: %v", c.table, c.id, c.values, err)
+		}
+	}
+}
+
+// TestAppServerColumnsRefused pins the web app tables' server columns: a
+// GraphQL create or update that sets WebApps.live_version_id or
+// WebAppVersions.published_at is refused — the publish route writes them
+// through SQL underneath GraphQL, which never passes this gate. The
+// engine's write hook calls TargetPaths and a refused write surfaces the
+// error, so pinning TargetPaths pins the refusal. Ordinary writes to the
+// three tables still anchor at the row's group.
+func TestAppServerColumnsRefused(t *testing.T) {
+	s := testScope()
+	ctx := context.Background()
+	refused := []struct {
+		table  string
+		id     any
+		values map[string]any
+	}{
+		{"webapps", nil, map[string]any{"group_id": "g-acme", "live_version_id": "v-1"}},
+		{"webapps", "w-1", map[string]any{"live_version_id": "v-1"}},
+		{"webappversions", nil, map[string]any{"group_id": "g-acme", "published_at": "2026-01-01T00:00:00Z"}},
+		{"webappversions", "v-1", map[string]any{"published_at": "2026-01-01T00:00:00Z"}},
+	}
+	for _, c := range refused {
+		if _, err := s.TargetPaths(ctx, c.table, c.id, c.values); err == nil {
+			t.Errorf("%s %v %v: setting a server column must be refused", c.table, c.id, c.values)
+		}
+	}
+	allowed := []struct {
+		table  string
+		values map[string]any
+		want   []string
+	}{
+		{"webapps", map[string]any{"group_id": "g-acme"}, []string{"system.acme"}},
+		{"webappversions", map[string]any{"group_id": "g-team"}, []string{"system.acme.team"}},
+		{"webappfiles", map[string]any{"group_id": "g-team", "version_id": "v-1"}, []string{"system.acme.team"}},
+	}
+	for _, c := range allowed {
+		paths, err := s.TargetPaths(ctx, c.table, nil, c.values)
+		if err != nil {
+			t.Errorf("%s %v: %v", c.table, c.values, err)
+			continue
+		}
+		if !reflect.DeepEqual(paths, c.want) {
+			t.Errorf("%s %v: paths = %v, want %v", c.table, c.values, paths, c.want)
 		}
 	}
 }

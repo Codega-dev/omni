@@ -177,6 +177,8 @@ lost on the next rebuild of the environment.
 | Name | Meaning | Default |
 |---|---|---|
 | `OMNI_SCHEMA_DIR` | Directory the engine seeds the IR from at startup. Once `schema_versions` is populated, the DB is authoritative and this is only the first-boot seed path. | **required** (fatal if unset) |
+| `OMNI_WEBAPP_DIR` | Static directory served at `/` until a published web app version goes live; see [Web apps](web-apps.md). | unset |
+| `OMNI_APPS_DIR` | Where published web app versions are staged and served from. Empty disables publishing — `POST /apps/publish` answers `503`; see [Web apps](web-apps.md). | `/var/lib/omni/apps` (production ini); empty in dev |
 | `DATABASE_URL` | Postgres DSN for the runtime (DML) pool. Never carries a password in the ini; a passworded role takes it from the `PGPASSWORD` secret. | `postgres://postgres:postgres@localhost:5432/omni?sslmode=disable` (stock local Postgres) |
 | `PORT` | Plain-HTTP listen port. | `8080` |
 | `BIND_ADDR` | Address the plain-HTTP listener binds: loopback in production, all interfaces in dev (`configs/omni.dev.ini`). | `127.0.0.1` |
@@ -325,6 +327,7 @@ PORT = 8080
 DATABASE_URL = postgres:///omni?host=/var/run/postgresql&user=omni-app
 OMNI_SCHEMA_DIR = /usr/share/omni/schema
 OMNI_WEBAPP_DIR = /usr/share/omni/webapp
+OMNI_APPS_DIR = /var/lib/omni/apps
 B2_BUCKET = codega-files
 OAUTH_REDIRECT_BASE = https://codega.io
 OAUTH_ALLOWED_REDIRECTS = https://codega.io/, https://app.codega.io/

@@ -28,15 +28,18 @@ import (
 //
 // **invariant:** no field is ever read from the environment.
 type serverConfig struct {
-	Port                  string
-	DatabaseURL           string
+	Port        string
+	DatabaseURL string
 	// BindAddr is the address the plain-HTTP listener binds: loopback
 	// in production, all interfaces in dev (see configs/omni.dev.ini).
-	BindAddr              string
-	MigrateDatabaseURL    string
-	SchemaDir             string
-	PluginsDir            string
-	WebappDir             string
+	BindAddr           string
+	MigrateDatabaseURL string
+	SchemaDir          string
+	PluginsDir         string
+	WebappDir          string
+	// AppsDir is where published web app versions are copied on this
+	// server; empty disables publishing. See configs/omni.ini.
+	AppsDir               string
 	TLSCertFile           string
 	TLSKeyFile            string
 	HTTPSPort             string
@@ -127,6 +130,7 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		SchemaDir:              "schema",
 		PluginsDir:             "",
 		WebappDir:              "",
+		AppsDir:                "",
 		TLSCertFile:            "",
 		TLSKeyFile:             "",
 		HTTPSPort:              "",
@@ -170,6 +174,9 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		}
 		if v, ok := ini["OMNI_WEBAPP_DIR"]; ok && v != "" {
 			cfg.WebappDir = v
+		}
+		if v, ok := ini["OMNI_APPS_DIR"]; ok && v != "" {
+			cfg.AppsDir = v
 		}
 		if v, ok := ini["TLS_CERT_FILE"]; ok && v != "" {
 			cfg.TLSCertFile = v

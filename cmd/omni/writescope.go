@@ -68,6 +68,17 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 			}
 		}
 		return []string{rootGroupPath}, nil
+	case table == "webapps" || table == "webappversions" || table == "webappfiles":
+		// Web app tables anchor at the row's group like the other
+		// group-anchored tables: a grant held in that group or an
+		// ancestor reaches the write. live_version_id (WebApps) and
+		// published_at (WebAppVersions) are server columns — only the
+		// publish route writes them — so a client that sets either is
+		// refused before the anchor is resolved.
+		if err := rejectAppServerColumns(table, values); err != nil {
+			return nil, err
+		}
+		return s.groupColumnPaths(ctx, table, id, values)
 	case table == "memberships" || table == "signuprules" || table == "accessrequests":
 		// AccessRequests anchors at the row's group like Memberships:
 		// the anchor's group_id routes the request, so a Sales admin
@@ -223,6 +234,28 @@ func rejectServerColumns(values map[string]any) error {
 	return nil
 }
 
+// rejectAppServerColumns refuses a client write that sets a web app
+// table's server-written columns: WebApps.live_version_id (the version
+// the publish route put live) and WebAppVersions.published_at (the
+// timestamp the publish route stamps). Both describe the publish
+// transition, and the publish route writes them through SQL underneath
+// GraphQL, which never passes this gate.
+func rejectAppServerColumns(table string, values map[string]any) error {
+	var cols []string
+	switch table {
+	case "webapps":
+		cols = []string{"live_version_id"}
+	case "webappversions":
+		cols = []string{"published_at"}
+	}
+	for _, col := range cols {
+		if v, ok := values[col]; ok && v != nil && fmt.Sprint(v) != "" {
+			return fmt.Errorf("%s: %s is server-written and cannot be set by clients", table, col)
+		}
+	}
+	return nil
+}
+
 // checkReservedRole refuses a system_admin role outside the root group.
 func (s writeScope) checkReservedRole(ctx context.Context, id any, values map[string]any) error {
 	name, group := stringOrNil(values["name"]), stringOrNil(values["group_id"])
@@ -252,7 +285,6 @@ func (s writeScope) checkReservedRole(ctx context.Context, id any, values map[st
 	}
 	return nil
 }
-
 
 // isPersonalGroup reports whether groupID names a personal group.
 func (s writeScope) isPersonalGroup(ctx context.Context, groupID string) bool {

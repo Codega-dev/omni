@@ -3349,6 +3349,195 @@ table "users" {
   }
 }
 
+table "webappfiles" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "version_id" {
+    null = false
+    type = uuid
+  }
+  column "path" {
+    null = false
+    type = text
+  }
+  column "filename" {
+    null = false
+    type = text
+  }
+  column "mime_type" {
+    null = false
+    type = text
+  }
+  column "size_bytes" {
+    null = false
+    type = bigint
+  }
+  column "content_hash" {
+    null = true
+    type = text
+  }
+  column "storage_key" {
+    null = false
+    type = text
+  }
+  column "confirmed_at" {
+    null = true
+    type = timestamptz
+  }
+  column "uploaded_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "supersedes_id" {
+    null = true
+    type = uuid
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "webappfiles_group_id_idx" {
+    columns = [column.group_id]
+  }
+  index "webappfiles_version_id_idx" {
+    columns = [column.version_id]
+  }
+  index "webappfiles_supersedes_id_idx" {
+    columns = [column.supersedes_id]
+  }
+  foreign_key "webappfiles_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webappfiles_version_id_fkey" {
+    columns     = [column.version_id]
+    ref_columns = [table.webappversions.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webappfiles_supersedes_id_fkey" {
+    columns     = [column.supersedes_id]
+    ref_columns = [table.webappfiles.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+}
+
+table "webappversions" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "label" {
+    null = true
+    type = text
+  }
+  column "created_by" {
+    null = false
+    type = uuid
+  }
+  column "published_at" {
+    null = true
+    type = timestamptz
+  }
+  column "created_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "updated_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "webappversions_group_id_idx" {
+    columns = [column.group_id]
+  }
+  index "webappversions_created_by_idx" {
+    columns = [column.created_by]
+  }
+  foreign_key "webappversions_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webappversions_created_by_fkey" {
+    columns     = [column.created_by]
+    ref_columns = [table.users.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+}
+
+table "webapps" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "live_version_id" {
+    null = true
+    type = uuid
+  }
+  column "created_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "updated_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "webapps_group_id_key" {
+    unique  = true
+    columns = [column.group_id]
+  }
+  index "webapps_live_version_id_idx" {
+    columns = [column.live_version_id]
+  }
+  foreign_key "webapps_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webapps_live_version_id_fkey" {
+    columns     = [column.live_version_id]
+    ref_columns = [table.webappversions.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+}
+
 table "workflowstates" {
   schema = schema.public
   column "id" {

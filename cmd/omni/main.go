@@ -948,6 +948,27 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
+	// /apps/publish: the web app publish route — a version of the root
+	// group's app goes live: its confirmed files are copied into
+	// OMNI_APPS_DIR, the live pointer flips in one transaction, the
+	// trail records app.publish, and serving switches (see apps.go).
+	// The caller needs write on webapps reaching the version's group;
+	// only the root group's app can publish. Mounted behind
+	// authenticator.Middleware like the other caller routes;
+	// TestCallerRoutesMountBehindAuthenticator pins this wiring.
+	rootLive := &liveApps{}
+	appStore := eng.FileStorage("WebAppFiles", "backblaze")
+	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
+		authenticator.Middleware(rateLimit(limiter,
+			appPublishHandler(&appPublisher{
+				db:      pool,
+				gate:    writeScopeGate(pool, permEngine),
+				store:   appStore,
+				appsDir: cfg.AppsDir,
+				origin:  cfg.OAuthRedirectBase,
+				live:    rootLive,
+				log:     obs.Logger,
+			})))))
 	http.Handle("/plugins/disable", obs.HTTPMiddleware("plugins-disable",
 		pluginDisableHandler(killGate, registrations, pluginReattach, pluginChanged)))
 	http.Handle("/plugins/restart", obs.HTTPMiddleware("plugins-restart",
@@ -1235,20 +1256,41 @@ func main() {
 		obs.Logger.Info("mounted drive federated downloads", "prefix", prefix)
 	}
 
-	// Static web app — when OMNI_WEBAPP_DIR points at a directory, its contents
-	// (the TinyGo-compiled garnish designer: index.html + .wasm + wasm_exec.js)
-	// are served from the mux's "/" catch-all. Mounted last and on the least
-	// specific pattern, so every API route above still wins; only paths no API
+	// Static web app — "/" serves the root group's app: the live
+	// published directory (OMNI_APPS_DIR/<version_id>) once a publish has
+	// flipped the live pointer (see apps.go), the OMNI_WEBAPP_DIR directory
+	// (the TinyGo-compiled garnish designer: index.html + .wasm +
+	// wasm_exec.js) until then. Mounted last and on the least specific
+	// pattern, so every API route above still wins; only paths no API
 	// route claimed fall through to the app. Reached at app.codega.io
 	// (covered by the same wildcard TLS cert as the apex).
-	if webDir := cfg.WebappDir; webDir != "" {
-		if info, statErr := os.Stat(webDir); statErr == nil && info.IsDir() {
-			http.Handle("/", obs.HTTPMiddleware("webapp", webappHandler(webDir, cfg.OAuthRedirectBase)))
-			obs.Logger.Info("web app mounted", "dir", webDir, "path", "/")
-		} else {
-			obs.Logger.Warn("OMNI_WEBAPP_DIR set but not a directory; web app not served", "dir", webDir)
+	//
+	// Nothing is mounted at "/" when there is nothing to serve it: no
+	// OMNI_WEBAPP_DIR directory and publishing disabled (empty
+	// OMNI_APPS_DIR) — as before the publish plane existed. A
+	// non-directory OMNI_WEBAPP_DIR counts as unset. With publishing
+	// enabled the catch-all is mounted even before a version goes live:
+	// the boot restore and a runtime publish flip the pointer.
+	webappDir := cfg.WebappDir
+	if webappDir != "" {
+		if info, statErr := os.Stat(webappDir); statErr != nil || !info.IsDir() {
+			obs.Logger.Warn("OMNI_WEBAPP_DIR set but not a directory; web app not served", "dir", cfg.WebappDir)
+			webappDir = ""
 		}
 	}
+	if webappDir != "" || cfg.AppsDir != "" {
+		http.Handle("/", obs.HTTPMiddleware("webapp",
+			mainAppHandler(rootLive, webappDir, cfg.OAuthRedirectBase)))
+		obs.Logger.Info("web app catch-all mounted", "fallback_dir", webappDir, "live_dir", cfg.AppsDir)
+	}
+
+	// Boot restore runs in the background: the live-pointer lookup and,
+	// when the live version's directory is missing under OMNI_APPS_DIR,
+	// the re-fetch of its files from storage must never delay the
+	// listeners. Until it finishes, "/" serves the OMNI_WEBAPP_DIR
+	// fallback (or 404s when there is none); a failed restore is logged
+	// with the version id and retried on the next boot (see apps.go).
+	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger)
 
 	// Optional TLS listener — when TLS_CERT_FILE, TLS_KEY_FILE, and HTTPS_PORT are
 	// all set, a second listener handles external HTTPS traffic. The plain-HTTP

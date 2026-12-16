@@ -35,6 +35,9 @@ func TestServerConfigDefaults(t *testing.T) {
 	if cfg.WebappDir != "" {
 		t.Errorf("WebappDir = %q, want empty", cfg.WebappDir)
 	}
+	if cfg.AppsDir != "" {
+		t.Errorf("AppsDir = %q, want empty (publishing off by default)", cfg.AppsDir)
+	}
 	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" || cfg.HTTPSPort != "" {
 		t.Errorf("TLS trio = %q/%q/%q, want all empty", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.HTTPSPort)
 	}
@@ -85,6 +88,7 @@ func TestServerConfigIniWinsOverDefaults(t *testing.T) {
 		"OMNI_SCHEMA_DIR":         "testdata/schema",
 		"OMNI_PLUGINS_DIR":        "/tmp/plugins.d",
 		"OMNI_WEBAPP_DIR":         "/tmp/webapp",
+		"OMNI_APPS_DIR":           "/tmp/apps",
 		"TLS_CERT_FILE":           "/tmp/cert.pem",
 		"TLS_KEY_FILE":            "/tmp/key.pem",
 		"HTTPS_PORT":              "8443",
@@ -121,6 +125,9 @@ func TestServerConfigIniWinsOverDefaults(t *testing.T) {
 	}
 	if cfg.WebappDir != "/tmp/webapp" {
 		t.Errorf("WebappDir = %q", cfg.WebappDir)
+	}
+	if cfg.AppsDir != "/tmp/apps" {
+		t.Errorf("AppsDir = %q", cfg.AppsDir)
 	}
 	if cfg.TLSCertFile != "/tmp/cert.pem" || cfg.TLSKeyFile != "/tmp/key.pem" || cfg.HTTPSPort != "8443" {
 		t.Errorf("TLS trio = %q/%q/%q", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.HTTPSPort)
@@ -378,6 +385,9 @@ func TestServerConfigDevMerge(t *testing.T) {
 	}
 	if cfg.WebappDir != "" {
 		t.Errorf("WebappDir = %q, want empty", cfg.WebappDir)
+	}
+	if cfg.AppsDir != "" {
+		t.Errorf("AppsDir = %q, want empty (dev default: publishing off)", cfg.AppsDir)
 	}
 	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" || cfg.HTTPSPort != "" {
 		t.Errorf("TLS trio = %q/%q/%q, want all empty", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.HTTPSPort)
