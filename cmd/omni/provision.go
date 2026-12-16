@@ -195,8 +195,24 @@ func dopplerDownloadCmd(ctx context.Context, token string) *exec.Cmd {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	cmd.Env = append(cmd.Env, "DOPPLER_TOKEN="+token)
+	cmd.Env = withHome(append(cmd.Env, "DOPPLER_TOKEN="+token))
 	return cmd
+}
+
+// withHome adds HOME=/root when env has no usable HOME. cloud-init runs its
+// commands without one, and the doppler CLI refuses to start then.
+func withHome(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+			if v != "" {
+				return env
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "HOME=/root")
 }
 
 // chownToUser makes path owned by the named user and that user's primary group.

@@ -50,10 +50,9 @@ install -m 0644 %{SOURCE3} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-om
 install -m 0644 %{SOURCE5} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-omni-timescale
 install -m 0644 %{SOURCE7} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-omni-doppler
 
-%post
-# Trust the omni key at once so its packages verify; dnf imports the vendor
-# keys the first time it reads their repositories.
-rpm --import %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-omni 2>/dev/null || :
+# No scriptlet imports the keys: rpm holds its database lock while it runs one,
+# so `rpm --import` there can wait on itself. dnf imports each repository's key
+# (gpgkey=) the first time it needs it.
 
 %files
 # noreplace: operator edits (a mirror, a disabled repo) survive upgrades.
