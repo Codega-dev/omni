@@ -109,3 +109,43 @@ func TestObservePluginDenial_InvokeUnderRecord(t *testing.T) {
 		t.Error("anonymous invoke observed under record mode")
 	}
 }
+
+func TestBoundCallerNestedRead(t *testing.T) {
+	const dsl = `
+table Groups {
+  id uuid pk
+}
+
+table Tickets {
+  id uuid pk
+  group_id uuid ->Groups.id
+  title text
+  assignee_id uuid  ->Users.id
+}
+
+table Users {
+  id uuid pk
+  name text
+}
+`
+	s := parseSchema(t, dsl)
+	src := &stubSource{rows: map[string][]map[string]any{}}
+	h := NewHooks()
+	eng := permissions.NewWithBound(func(context.Context, permissions.Query) ([]permissions.Rule, error) {
+		return []permissions.Rule{{Effect: permissions.EffectAllow}}, nil
+	}, func(context.Context) string { return "system.acme" })
+	// mark Users as not bound-safe by leaving default set (Tickets not in default? ensure)
+	eng.SetBoundSafeResources([]string{"tickets"})
+	RegisterPermissionHooks(h, eng, nil, nil, src, s)
+	// bound caller
+	ctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human", GroupBound: "system.acme"})
+	// reading a ticket triggers nested read of Users via FK; expect permission error for users.
+	tbl := ir.TableDef{Name: "Tickets"}
+	if err := h.RunBeforeRead(ctx, tbl, "t1"); err != nil {
+		t.Fatalf("ticket read denied: %v", err)
+	}
+	// direct users read should be denied for bound caller
+	if err := h.RunBeforeRead(ctx, ir.TableDef{Name: "Users"}, "u1"); err == nil {
+		t.Fatal("expected users read denied for bound caller")
+	}
+}

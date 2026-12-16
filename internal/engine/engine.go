@@ -169,7 +169,7 @@ func New(cfg Config) (*Engine, error) {
 	if hooks == nil {
 		hooks = NewHooks()
 	}
-	schema, storages, err := cfg.buildSchema(src, hub, cfg.IR, hooks)
+	schema, storages, allowed, err := cfg.buildSchema(src, hub, cfg.IR, hooks)
 	if err != nil {
 		return nil, fmt.Errorf("engine.New: %w", err)
 	}
@@ -193,13 +193,12 @@ func New(cfg Config) (*Engine, error) {
 	}
 	e.schema.Store(&schema)
 	e.ws.BoundRootFieldGate = e.boundRootFieldError
-	expanded, _, err := ExpandTicketKinds(cfg.IR)
-	if err != nil {
-		expanded = cfg.IR
-	}
-	brf := boundSafeRootFields(expanded)
-	e.boundRootFields.Store(&brf)
+	e.boundRootFields.Store(&allowed)
 	if cfg.Permissions != nil {
+		expanded, _, err2 := ExpandTicketKinds(cfg.IR)
+		if err2 != nil {
+			expanded = cfg.IR
+		}
 		cfg.Permissions.SetBoundSafeResources(BoundSafeResources(expanded))
 	}
 	return e, nil
@@ -208,14 +207,14 @@ func New(cfg Config) (*Engine, error) {
 // buildSchema assembles the hooks, file storages, and GraphQL schema for one
 // IR. The hooks registry is supplied by the caller so New can honour a
 // pre-populated one while Reload passes a fresh registry each time.
-func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema, hooks *Hooks) (graphql.Schema, FileStorages, error) {
+func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema, hooks *Hooks) (graphql.Schema, FileStorages, map[string]bool, error) {
 	// Hooks are registered against the ticket-expanded schema: flattened
 	// kind defs get their own validation/scoped/ltree chains under the
 	// kind's name. The builder (newSchemaBuilder) performs the identical
 	// expansion itself, so passing the original schema below is correct.
 	expanded, _, err := ExpandTicketKinds(irSchema)
 	if err != nil {
-		return graphql.Schema{}, nil, fmt.Errorf("expand ticket kinds: %w", err)
+		return graphql.Schema{}, nil, nil, fmt.Errorf("expand ticket kinds: %w", err)
 	}
 	RegisterBuiltinHooks(expanded, src, hooks, WithGroupResolver(cfg.Groups), WithRoleHolders(cfg.RoleHolders))
 	if cfg.Groups != nil {
@@ -239,13 +238,13 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	RegisterAuditHooks(expanded, src, hooks, rec)
 	storages, err := BuildFileStorages(irSchema)
 	if err != nil {
-		return graphql.Schema{}, nil, fmt.Errorf("build file storages: %w", err)
+		return graphql.Schema{}, nil, nil, fmt.Errorf("build file storages: %w", err)
 	}
-	schema, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
+	schema, allowed2, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
 	if err != nil {
-		return graphql.Schema{}, nil, fmt.Errorf("build schema: %w", err)
+		return graphql.Schema{}, nil, nil, fmt.Errorf("build schema: %w", err)
 	}
-	return schema, storages, nil
+	return schema, storages, allowed2, nil
 }
 
 // Reload rebuilds the GraphQL schema from newIR and swaps it in atomically —
@@ -262,20 +261,19 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 func (e *Engine) Reload(newIR ir.Schema) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	schema, _, err := e.cfg.buildSchema(e.src, e.hub, newIR, NewHooks())
+	schema, _, allowed, err := e.cfg.buildSchema(e.src, e.hub, newIR, NewHooks())
 	if err != nil {
 		return fmt.Errorf("engine.Reload: %w", err)
 	}
 	e.cfg.IR = newIR
 	e.schema.Store(&schema)
 	e.ws.SetSchema(schema)
-	expanded, _, err2 := ExpandTicketKinds(newIR)
-	if err2 != nil {
-		expanded = newIR
-	}
-	brf := boundSafeRootFields(expanded)
-	e.boundRootFields.Store(&brf)
+	e.boundRootFields.Store(&allowed)
 	if e.cfg.Permissions != nil {
+		expanded, _, err2 := ExpandTicketKinds(newIR)
+		if err2 != nil {
+			expanded = newIR
+		}
 		e.cfg.Permissions.SetBoundSafeResources(BoundSafeResources(expanded))
 	}
 	return nil

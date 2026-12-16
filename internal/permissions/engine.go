@@ -175,15 +175,7 @@ func (e *Engine) BoundDenialReason(resourceType, action, targetPath, bound strin
 	if bound == "" {
 		return "", false
 	}
-	r := strings.ToLower(resourceType)
-	safe := false
-	if r == "webapps" || r == "webappversions" || r == "webappfiles" {
-		safe = action == ActionRead || action == ActionSubscribe
-	} else if e.boundSafeSet != nil {
-		safe = e.boundSafeSet[r]
-	} else {
-		safe = boundSafeResources[r]
-	}
+	safe := e.boundSafeFn()(resourceType, action)
 	if !safe {
 		return "caller limited to " + bound, true
 	}

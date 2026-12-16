@@ -60,6 +60,10 @@ type schemaBuilder struct {
 	// one enum instance. Per-builder for the same freshness reason
 	// as orderClauseInputs.
 	dwellColumnEnums map[string]*graphql.Enum
+	// boundRootFields collects the GraphQL root field names generated
+	// for bound-safe tables, during build, so the bound-caller gate is
+	// derived from the schema rather than reconstructed.
+	boundRootFields map[string]bool
 }
 
 // BuildGraphQLSchema converts an ir.Schema into a graphql-go schema.
@@ -79,12 +83,13 @@ type schemaBuilder struct {
 // hooks, when non-nil, runs phase-specific extension callbacks at
 // each resolver. See hooks.go for the registry semantics.
 func BuildGraphQLSchema(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks) (graphql.Schema, error) {
-	return newSchemaBuilder(s, ds, es, hooks).build()
+	sch, _, err := newSchemaBuilder(s, ds, es, hooks).build()
+	return sch, err
 }
 
-func (b *schemaBuilder) build() (graphql.Schema, error) {
+func (b *schemaBuilder) build() (graphql.Schema, map[string]bool, error) {
 	if err := b.checkEnumValues(); err != nil {
-		return graphql.Schema{}, err
+		return graphql.Schema{}, nil, err
 	}
 	// Pass 1: declare every object and input type without fields, so
 	// FK references resolve regardless of declaration order in the IR.
@@ -119,7 +124,7 @@ func (b *schemaBuilder) build() (graphql.Schema, error) {
 	mf := b.mutationFields()
 	for name, field := range b.extraMutations {
 		if _, exists := mf[name]; exists {
-			return graphql.Schema{}, fmt.Errorf("extra mutation %q collides with generated mutation", name)
+			return graphql.Schema{}, nil, fmt.Errorf("extra mutation %q collides with generated mutation", name)
 		}
 		mf[name] = field
 	}
@@ -133,7 +138,11 @@ func (b *schemaBuilder) build() (graphql.Schema, error) {
 			Fields: b.subscriptionFields(),
 		})
 	}
-	return graphql.NewSchema(cfg)
+	sch, err := graphql.NewSchema(cfg)
+	if err != nil {
+		return graphql.Schema{}, nil, err
+	}
+	return sch, b.boundRootFields, nil
 }
 
 // objectFields builds the fields of one table's output type: the
@@ -317,20 +326,27 @@ func (b *schemaBuilder) queryFields() graphql.Fields {
 	for _, name := range b.s.TableNames() {
 		t := b.s.Tables[name]
 		obj := b.objectTypes[name]
-		out[lowerFirst(name)] = b.listField(t, obj)
-		out[lowerFirst(name)+"ByID"] = b.byIDField(t, obj)
+		safe := t.Directives.Scoped && t.Directives.Personal == ""
+		add := func(key string, field *graphql.Field) {
+			out[key] = field
+			if safe {
+				b.boundRootFields[key] = true
+			}
+		}
+		add(lowerFirst(name), b.listField(t, obj))
+		add(lowerFirst(name)+"ByID", b.byIDField(t, obj))
 		bundle := b.buildAggregates(t)
-		out[lowerFirst(name)+"Aggregate"] = b.aggregateField(t, bundle)
-		out[lowerFirst(name)+"GroupedBy"] = b.groupedByField(t, bundle)
+		add(lowerFirst(name)+"Aggregate", b.aggregateField(t, bundle))
+		add(lowerFirst(name)+"GroupedBy", b.groupedByField(t, bundle))
 		if len(DwellableColumns(t)) > 0 {
-			out[lowerFirst(name)+"Dwell"] = b.dwellField(t, dwellGroup, seriesRange)
-			out[lowerFirst(name)+"Flows"] = b.flowsField(t, dwellFlow, seriesRange)
+			add(lowerFirst(name)+"Dwell", b.dwellField(t, dwellGroup, seriesRange))
+			add(lowerFirst(name)+"Flows", b.flowsField(t, dwellFlow, seriesRange))
 		}
 		if t.Series != nil {
-			out[lowerFirst(name)+"Series"] = b.seriesField(t, seriesResult, seriesRange, seriesGroupBy, seriesAgg, seriesFill)
+			add(lowerFirst(name)+"Series", b.seriesField(t, seriesResult, seriesRange, seriesGroupBy, seriesAgg, seriesFill))
 		}
 		if t.File != nil {
-			out[lowerFirst(name)+"DownloadURL"] = b.downloadURLField(t)
+			add(lowerFirst(name)+"DownloadURL", b.downloadURLField(t))
 		}
 	}
 	return out
@@ -1027,30 +1043,37 @@ func (b *schemaBuilder) mutationFields() graphql.Fields {
 	for _, name := range b.s.TableNames() {
 		t := b.s.Tables[name]
 		obj := b.objectTypes[name]
+		safe := t.Directives.Scoped && t.Directives.Personal == ""
+		add := func(key string, field *graphql.Field) {
+			out[key] = field
+			if safe {
+				b.boundRootFields[key] = true
+			}
+		}
 		if t.File != nil {
 			if uploadResp == nil {
 				uploadResp = b.uploadResponseObject()
 			}
 			reqInput := b.requestUploadInput(t)
-			out["requestUpload"+name] = b.requestUploadField(t, uploadResp, reqInput)
-			out["requestUpdate"+name] = b.requestUpdateField(t, uploadResp, reqInput)
-			out["confirmUpload"+name] = b.confirmUploadField(t, obj)
-			out["delete"+name] = b.deleteField(t)
+			add("requestUpload"+name, b.requestUploadField(t, uploadResp, reqInput))
+			add("requestUpdate"+name, b.requestUpdateField(t, uploadResp, reqInput))
+			add("confirmUpload"+name, b.confirmUploadField(t, obj))
+			add("delete"+name, b.deleteField(t))
 			continue
 		}
 		// Ticket kinds replace the generic mutations with anchor-aware
 		// resolvers (split writes across anchor + extension in one tx).
 		// No Bulk variant — bulk ticket creation has no caller yet.
 		if k, ok := b.ticketKinds[name]; ok {
-			out["create"+name] = b.createTicketField(k, obj, b.createInputs[name])
-			out["update"+name] = b.updateTicketField(k, obj, b.updateInputs[name])
-			out["delete"+name] = b.deleteTicketField(k)
+			add("create"+name, b.createTicketField(k, obj, b.createInputs[name]))
+			add("update"+name, b.updateTicketField(k, obj, b.updateInputs[name]))
+			add("delete"+name, b.deleteTicketField(k))
 			continue
 		}
-		out["create"+name] = b.createField(t, obj, b.createInputs[name])
-		out["create"+name+"Bulk"] = b.createBulkField(t, obj, b.createInputs[name])
-		out["update"+name] = b.updateField(t, obj, b.updateInputs[name])
-		out["delete"+name] = b.deleteField(t)
+		add("create"+name, b.createField(t, obj, b.createInputs[name]))
+		add("create"+name+"Bulk", b.createBulkField(t, obj, b.createInputs[name]))
+		add("update"+name, b.updateField(t, obj, b.updateInputs[name]))
+		add("delete"+name, b.deleteField(t))
 	}
 	// The ephemeral pub/sub trigger. Gated on an event system being wired,
 	// the same condition that adds the Subscription type.
@@ -1434,7 +1457,12 @@ func maybePublishSavedRowEvent(ctx context.Context, ds DataSource, t ir.TableDef
 func (b *schemaBuilder) subscriptionFields() graphql.Fields {
 	out := graphql.Fields{}
 	for _, name := range b.s.TableNames() {
-		out[lowerFirst(name)+"Events"] = b.subscriptionField(name)
+		t := b.s.Tables[name]
+		key := lowerFirst(name) + "Events"
+		out[key] = b.subscriptionField(name)
+		if t.Directives.Scoped && t.Directives.Personal == "" {
+			b.boundRootFields[key] = true
+		}
 	}
 	out["events"] = b.bulkSubscriptionField()
 	return out

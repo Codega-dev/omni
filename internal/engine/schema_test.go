@@ -11,6 +11,8 @@ import (
 
 	"example.com/omni/gen/ir"
 	"example.com/omni/gen/parser"
+
+	"example.com/omni/internal/auth"
 )
 
 // stubSource is the test DataSource. It holds preloaded rows per table
@@ -837,5 +839,74 @@ table Persons {
 	const want = `{"persons":[{"name":"Ada","role":{"label":"admin"}}]}`
 	if string(out) != want {
 		t.Errorf("data = %s\nwant   %s", out, want)
+	}
+}
+
+func TestBoundCallerRootFields(t *testing.T) {
+	const dsl = `
+table Groups {
+  id uuid pk
+}
+
+table Tickets {
+  id uuid pk
+  group_id uuid ->Groups.id
+  title text
+
+  @scoped
+}
+
+table Users {
+  id uuid pk
+  name text
+}
+`
+	s := parseSchema(t, dsl)
+	eng, err := New(Config{IR: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human", GroupBound: "system.acme"})
+	// allowed generated field
+	if err := eng.boundRootFieldError(ctx, "query { tickets { id } }", ""); err != nil {
+		t.Errorf("tickets field should be allowed: %v", err)
+	}
+	// disallowed field (users not bound-safe)
+	if err := eng.boundRootFieldError(ctx, "query { users { id } }", ""); err == nil {
+		t.Error("users field should be refused")
+	} else if be, ok := err.(boundNotAvailableError); !ok || be.Extensions()["code"] != "NOT_AVAILABLE_TO_APP" {
+		t.Errorf("wrong error: %v", err)
+	}
+	// unbound caller unaffected
+	uctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human"})
+	if err := eng.boundRootFieldError(uctx, "query { users { id } }", ""); err != nil {
+		t.Errorf("unbound should be unaffected: %v", err)
+	}
+}
+
+func TestBoundSafeResourcesGolden(t *testing.T) {
+	const dsl = `
+table Groups {
+  id uuid pk
+}
+
+table Tickets {
+  id uuid pk
+  group_id uuid ->Groups.id
+  title text
+
+  @scoped
+}
+
+table Users {
+  id uuid pk
+  name text
+}
+`
+	s := parseSchema(t, dsl)
+	got := BoundSafeResources(s)
+	want := []string{"tickets"}
+	if len(got) != len(want) || (len(got) > 0 && got[0] != want[0]) {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }
