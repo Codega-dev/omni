@@ -69,6 +69,11 @@ func restorePaths(client blobStore) error {
 		return err
 	}
 	for _, p := range paths {
+		// This runs at every start: a file already here may be newer than
+		// its backup, so only a missing one is restored.
+		if _, err := os.Lstat(p); err == nil {
+			continue
+		}
 		key := cfg.B2Prefix + "/paths/" + strings.TrimPrefix(p, "/")
 		data, err := client.Download(key)
 		if err != nil {

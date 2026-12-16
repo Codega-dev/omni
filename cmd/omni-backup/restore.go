@@ -188,25 +188,69 @@ func restoreIfNeeded(client blobStore, st *localState) error {
 	return nil
 }
 
+// ownBySQL gives every table, view, sequence and routine in public, except
+// what an extension created, to the server's role. The server connects as that
+// role and can use only what it owns, and the dump may come from a machine
+// where another role owned everything.
+const ownBySQL = `DO $$ DECLARE r record; BEGIN
+  FOR r IN
+    SELECT c.oid::regclass AS name, CASE c.relkind WHEN 'v' THEN 'VIEW'
+             WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind
+      FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i'))
+  LOOP EXECUTE format('ALTER %s %s OWNER TO "omni-app"', r.kind, r.name); END LOOP;
+  FOR r IN
+    SELECT p.oid::regprocedure AS name FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+  LOOP EXECUTE format('ALTER ROUTINE %s OWNER TO "omni-app"', r.name); END LOOP;
+END $$`
+
 // performRestore loads a dump into a side database and puts it in place of
 // the (empty) one only when every step worked, so an interrupted restore is
-// simply tried again at the next start. Objects keep the owners the dump
-// records: the server connects as its own role and can read only what it owns.
+// simply tried again at the next start.
 func performRestore(data []byte) error {
 	side := cfg.PGDatabase + "_restore"
 	conn := []string{"-h", cfg.PGHost, "-U", cfg.PGUser, "-w"}
 	psql := func(db, sql string) error {
-		args := append(append([]string{}, conn...), "-v", "ON_ERROR_STOP=1", "-d", db, "-c", sql)
+		args := append(append([]string{}, conn...), "-X", "-v", "ON_ERROR_STOP=1", "-d", db, "-c", sql)
 		if out, err := exec.Command(pgBin("psql"), args...).CombinedOutput(); err != nil {
 			return fmt.Errorf("%q: %w: %s", sql, err, out)
 		}
 		return nil
 	}
+	want, err := dumpTimescaleVersion(data)
+	if err != nil {
+		return err
+	}
+	out, err := exec.Command(pgBin("psql"), append(append([]string{}, conn...), "-X", "-A", "-t", "-d", "postgres",
+		"-c", "SELECT default_version FROM pg_available_extensions WHERE name = 'timescaledb'")...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("read the installed TimescaleDB version: %w: %s", err, out)
+	}
+	installed := strings.TrimSpace(string(out))
+	if want == "" {
+		want = installed
+	}
+	if want != installed {
+		if newerVersion(want, installed) {
+			return fmt.Errorf("the backup needs TimescaleDB %s and this server has %s: update the TimescaleDB package, then start omni-backup again", want, installed)
+		}
+		log.Printf("restore: the backup was taken with TimescaleDB %s and this server has %s: loading it under %s, then updating", want, installed, want)
+		remove, err := placeTimescale(want)
+		if err != nil {
+			return err
+		}
+		defer remove()
+	}
 	for _, step := range [][2]string{
 		{"postgres", "DROP DATABASE IF EXISTS " + side},
 		{"postgres", "CREATE DATABASE " + side + ` OWNER "omni-app"`},
 		{side, "CREATE EXTENSION IF NOT EXISTS ltree"},
-		{side, "CREATE EXTENSION IF NOT EXISTS timescaledb"},
+		{side, "CREATE EXTENSION timescaledb VERSION '" + want + "'"},
 		{side, "SELECT timescaledb_pre_restore()"},
 	} {
 		if err := psql(step[0], step[1]); err != nil {
@@ -214,7 +258,7 @@ func performRestore(data []byte) error {
 		}
 	}
 	var stderr bytes.Buffer
-	cmd := exec.Command(pgBin("pg_restore"), append(append([]string{}, conn...), "-d", side, "--no-acl")...)
+	cmd := exec.Command(pgBin("pg_restore"), append(append([]string{}, conn...), "-d", side, "--no-owner", "--no-acl")...)
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -222,7 +266,11 @@ func performRestore(data []byte) error {
 	}
 	for _, step := range [][2]string{
 		{side, "SELECT timescaledb_post_restore()"},
+		// Nothing to do when the versions already match. It must be the first
+		// command of its session, which psql -X -c makes it.
+		{side, "ALTER EXTENSION timescaledb UPDATE"},
 		{side, `GRANT ALL ON SCHEMA public TO "omni-app"`},
+		{side, ownBySQL},
 		{"postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('" + cfg.PGDatabase + "', '" + side + "') AND pid <> pg_backend_pid()"},
 		{"postgres", "DROP DATABASE IF EXISTS " + cfg.PGDatabase},
 		{"postgres", "ALTER DATABASE " + side + " RENAME TO " + cfg.PGDatabase},

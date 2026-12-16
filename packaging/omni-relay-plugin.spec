@@ -142,15 +142,6 @@ Callers reach it through the server:
 
 EOF
     ;;
-2)
-    cat <<'EOF'
-
-omni-relay-plugin upgraded. Restart the service to pick up the new binary:
-
-  systemctl restart omni-relay-plugin.service
-
-EOF
-    ;;
 esac
 
 %preun
@@ -163,6 +154,11 @@ esac
 
 %postun
 systemctl daemon-reload || :
+
+%posttrans
+# An upgrade takes effect by itself: restart the service if it is running.
+# --no-block, so a slow start never holds up the dnf transaction.
+systemctl --no-block try-restart omni-relay-plugin.service >/dev/null 2>&1 || :
 
 %files
 %{_bindir}/omni-relay-plugin

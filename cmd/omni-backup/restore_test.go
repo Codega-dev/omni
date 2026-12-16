@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -43,5 +45,30 @@ func TestRestoreOnlyIntoAnEmptyDatabase(t *testing.T) {
 				t.Errorf("restored=%v err=%v, want restored=%v error=%v", restored, err, c.restored, c.wantErr)
 			}
 		})
+	}
+}
+
+// A backed-up file that still exists may be newer than its backup.
+func TestRestorePathsKeepsExistingFiles(t *testing.T) {
+	old := cfg
+	t.Cleanup(func() { cfg = old })
+	dir := t.TempDir()
+	here, gone := filepath.Join(dir, "here"), filepath.Join(dir, "gone")
+	cfg.PathsDir = filepath.Join(dir, "paths.d")
+	if err := os.MkdirAll(cfg.PathsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, v := range map[string]string{here: "new", filepath.Join(cfg.PathsDir, "x.conf"): here + "\n" + gone + "\n"} {
+		if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := restorePaths(restoreStore{}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{here: "new", gone: "dump"} {
+		if got, _ := os.ReadFile(p); string(got) != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
+		}
 	}
 }

@@ -19,8 +19,8 @@ serving.
 - **Store:** a B2 bucket, keyed `<prefix>/db/<tier>/<UTC timestamp>.dump`.
 - **Schedule:** a GFS (grandfather-father-son) rotation across five tiers, so you keep
   fine-grained recent backups and coarse long-term ones without unbounded storage.
-- **Restore:** on startup the agent finds the newest dump across all tiers and, if it
-  is newer than what the box last restored, drops and recreates the database from it
+- **Restore:** on startup, and only when the database holds no tables of its own, the
+  agent finds the newest dump across all tiers and creates the database from it
   before the server starts.
 
 The agent is `Type=notify` and ordered `Before=omni.service`: it signals `READY=1`
@@ -163,12 +163,17 @@ is alive.
 This is automatic and is the whole point of the design. Deploy a fresh box for
 the same domain (`omni deploy <domain>` scopes `backup.ini` to
 `backups/<domain>`); the agent authorizes against B2,
-finds the newest dump under `backups/<domain>/db/`, and — since the new box
-has restored nothing — downloads it and performs the restore (terminate
-connections → `DROP DATABASE` → `CREATE DATABASE <db> OWNER "omni-app"` →
-`ltree` + `timescaledb` + `timescaledb_pre_restore()` → `pg_restore --no-owner
---no-acl` → `timescaledb_post_restore()` → `GRANT ALL ON SCHEMA public TO
-"omni-app"`) before signalling the server to start. `omni deploy` never
+finds the newest dump under `backups/<domain>/db/`, and, since the new box's
+database is empty, restores it before signalling the server to start. It loads the dump into
+`omni_restore`, gives every object to `omni-app`, and renames it to `omni` only when all of
+that worked. A restart of a box in use never restores.
+
+A dump loads only under the TimescaleDB version it was taken with. When the new box has a
+newer one, the agent downloads the older package, uses its files for the load, and then
+updates the extension. When the box has an *older* one it stops with a message: update the
+TimescaleDB package and start `omni-backup` again.
+
+`omni deploy` never
 changes an existing DNS record, so delete the old box's A record (or point it
 at the new box) before deploying; the old box must be gone first, since two
 boxes on one backup folder overwrite each other.
