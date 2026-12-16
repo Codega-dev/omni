@@ -814,7 +814,7 @@ func TestDeployFirewallAndUpdates(t *testing.T) {
 			fw = append(fw, strings.TrimPrefix(e, "run: "))
 		}
 	}
-	want := []string{"systemctl enable --now firewalld", "firewall-cmd --permanent --add-service=http", "firewall-cmd --permanent --add-service=https", "firewall-cmd --reload"}
+	want := []string{"systemctl enable --now firewalld", "firewall-cmd --permanent --add-service=http", "firewall-cmd --permanent --add-service=https", "firewall-cmd --permanent --remove-service=cockpit", "firewall-cmd --reload"}
 	if strings.Join(fw, "|") != strings.Join(want, "|") {
 		t.Errorf("firewall commands = %v, want %v", fw, want)
 	}

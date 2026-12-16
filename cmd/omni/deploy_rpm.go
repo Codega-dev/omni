@@ -28,13 +28,15 @@ emit_via = stdio
 debuglevel = 1
 `
 
-// openWebPorts enables firewalld with http and https allowed (ssh stays as it
-// is).
+// openWebPorts enables firewalld with http and https allowed and Cockpit closed
+// (ssh stays as it is).
 func openWebPorts(ctx context.Context, d deployDeps) error {
 	cmds := [][]string{
 		{"systemctl", "enable", "--now", "firewalld"},
 		{"firewall-cmd", "--permanent", "--add-service=http"},
 		{"firewall-cmd", "--permanent", "--add-service=https"},
+		// Cockpit (a root login page on :9090) is open in EL's default zone.
+		{"firewall-cmd", "--permanent", "--remove-service=cockpit"},
 		{"firewall-cmd", "--reload"},
 	}
 	for _, c := range cmds {

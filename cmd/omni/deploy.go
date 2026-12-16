@@ -275,6 +275,9 @@ func runDeployWith(ctx context.Context, d deployDeps, args []string) error {
 	for _, c := range [][]string{
 		{"systemctl", "daemon-reload"},
 		{"systemctl", "enable", "omni.target"},
+		// Enabled by the package, but only a boot would start it: without it
+		// the plugins page cannot start or stop a plugin.
+		{"systemctl", "enable", "--now", "omni-converge.path"},
 		// restart, not start: the unit is RemainAfterExit, so a rerun must
 		// really run again. Type=notify makes this wait for the server.
 		{"systemctl", "restart", "omni-provision.service"},

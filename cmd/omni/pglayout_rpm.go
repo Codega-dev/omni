@@ -29,7 +29,7 @@ const (
 	pgBinDir = "/usr/pgsql-18/bin"
 	// pgDataDir is the PGDG data directory provision initialises.
 	pgDataDir = "/var/lib/pgsql/18/data"
-	// pgSetupBin initialises a fresh cluster (pgSetupBin --initdb).
+	// pgSetupBin initialises a fresh cluster (pgSetupBin initdb).
 	pgSetupBin = "/usr/pgsql-18/bin/postgresql-18-setup"
 	// pgUnit is the systemd unit that owns the database.
 	pgUnit = "postgresql-18"
@@ -54,7 +54,7 @@ func pgHBAPath() string { return pgDataDir + "/pg_hba.conf" }
 func pgIdentPath() string { return pgDataDir + "/pg_ident.conf" }
 
 // initPostgresCluster creates the cluster on a box that has none
-// (postgresql-18-setup --initdb). A box with a populated legacy distro-16
+// (postgresql-18-setup initdb). A box with a populated legacy distro-16
 // data dir and no 18 cluster stops with the upgrade error: provision never
 // initdbs an empty 18 cluster beside a live 16 one.
 func initPostgresCluster(ctx context.Context, deps pgDeps) error {
@@ -66,5 +66,5 @@ func initPostgresCluster(ctx context.Context, deps pgDeps) error {
 			"PostgreSQL 16\"); refusing to initdb an empty 18 cluster "+
 			"beside the live 16 one", legacyPGDataDir, pgDataDir)
 	}
-	return deps.run(ctx, pgSetupBin, "--initdb")
+	return deps.run(ctx, pgSetupBin, "initdb")
 }
