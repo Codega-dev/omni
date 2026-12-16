@@ -288,6 +288,7 @@ func ensureAuditPartitions(ctx context.Context, ddl *pgxpool.Pool, log *slog.Log
 			source text,
 			request_ip text,
 			origin text NOT NULL DEFAULT 'engine' CONSTRAINT auditevents_origin_check CHECK (origin in ('engine', 'plugin-annotated')),
+			via_id text,
 			PRIMARY KEY (id, occurred_at)
 		) PARTITION BY RANGE (occurred_at)`); err != nil {
 			log.Warn("audit partitions: create partitioned failed (continuing)", "err", err)
@@ -304,6 +305,11 @@ func ensureAuditPartitions(ctx context.Context, ddl *pgxpool.Pool, log *slog.Log
 			`CREATE INDEX IF NOT EXISTS auditevents_action_idx ON auditevents (action)`,
 			`CREATE INDEX IF NOT EXISTS auditevents_result_idx ON auditevents (result)`,
 			`CREATE INDEX IF NOT EXISTS auditevents_origin_idx ON auditevents (origin)`,
+			`CREATE INDEX IF NOT EXISTS auditevents_actor_kind_idx ON auditevents (actor_kind)`,
+			`CREATE INDEX IF NOT EXISTS auditevents_actor_name_idx ON auditevents (actor_name)`,
+			`CREATE INDEX IF NOT EXISTS auditevents_group_id_idx ON auditevents (group_id)`,
+			`CREATE INDEX IF NOT EXISTS auditevents_source_idx ON auditevents (source)`,
+			`CREATE INDEX IF NOT EXISTS auditevents_via_id_idx ON auditevents (via_id)`,
 		} {
 			if _, err := tx.Exec(ctx, idx); err != nil {
 				log.Warn("audit partitions: index failed (continuing)", "index", idx, "err", err)

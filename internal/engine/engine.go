@@ -170,6 +170,7 @@ func New(cfg Config) (*Engine, error) {
 	if hooks == nil {
 		hooks = NewHooks()
 	}
+	cfg.Groups = memoGroups(cfg.Groups)
 	schema, storages, allowed, err := cfg.buildSchema(src, hub, cfg.IR, hooks)
 	if err != nil {
 		return nil, fmt.Errorf("engine.New: %w", err)
@@ -429,7 +430,7 @@ func (e *Engine) execute(ctx context.Context, query string, vars map[string]any,
 		RequestString:  query,
 		VariableValues: vars,
 		OperationName:  operationName,
-		Context:        ctx,
+		Context:        withGroupMemo(ctx, query),
 	})
 }
 

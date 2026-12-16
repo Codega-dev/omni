@@ -125,6 +125,10 @@ EOF
 
 %post
 systemd-tmpfiles --create %{_tmpfilesdir}/omni.conf || :
+# The server applies a schema file only when it is newer than the schema it has
+# recorded, and rpm gives every file the build day's midnight as its time. What
+# counts here is when the file reached this box.
+touch -c %{_datadir}/omni/schema/*.dsl || :
 
 # Create the omni-app Postgres role and database. Idempotent — safe to run
 # on an already-initialised cluster. Skipped if PostgreSQL is not running.
