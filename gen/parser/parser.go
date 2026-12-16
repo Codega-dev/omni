@@ -225,21 +225,21 @@ func (p *parser) run(lines []srcLine) (ir.Schema, error) {
 				inChannel = false
 				continue
 			}
-		if inRename {
-			hasColumns := len(curRename.Columns) > 0
-			hasTable := curRename.OldTable != ""
-			hasMatch := len(curRename.Match) > 0
-			hasSet := len(curRename.Set) > 0
-			if !hasColumns && !hasTable {
-				if !hasMatch {
-					return ir.Schema{}, p.errf(curRenameLine,
-						"rename on %q has no match line — an unguarded UPDATE would rewrite the whole table", curRename.Table)
-				}
-				if !hasSet {
-					return ir.Schema{}, p.errf(curRenameLine,
-						"rename on %q has no set line — nothing would change", curRename.Table)
-				}
-			} else {
+			if inRename {
+				hasColumns := len(curRename.Columns) > 0
+				hasTable := curRename.OldTable != ""
+				hasMatch := len(curRename.Match) > 0
+				hasSet := len(curRename.Set) > 0
+				if !hasColumns && !hasTable {
+					if !hasMatch {
+						return ir.Schema{}, p.errf(curRenameLine,
+							"rename on %q has no match line — an unguarded UPDATE would rewrite the whole table", curRename.Table)
+					}
+					if !hasSet {
+						return ir.Schema{}, p.errf(curRenameLine,
+							"rename on %q has no set line — nothing would change", curRename.Table)
+					}
+				} else {
 					if hasMatch != hasSet {
 						if !hasMatch {
 							return ir.Schema{}, p.errf(curRenameLine,

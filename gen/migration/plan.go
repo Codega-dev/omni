@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"example.com/omni/gen/ir"
 	"github.com/jackc/pgx/v5"
@@ -157,14 +158,23 @@ func filterSettledRenames(ctx context.Context, conn rowCounter, ops []Op) []Op {
 // in line with `schema`. It does NOT execute them — Apply does that.
 // Plan is safe to run as a dry-run preview.
 //
+// Before anything is planned, a ticket-kind table rename whose old
+// and new kind names both already own workflow states is refused
+// (checkWorkflowKindConflict): the identity UPDATE would collide on
+// WorkflowStates' unique (ticket_kind, name), and the plan stops
+// naming both kinds before anything is changed.
+//
 // Table renames from the schema's `rename` blocks run first as a
 // pre-pass (TableRenameOps renames the physical table and adopts the
 // desired constraint and index names, so Diff sees no drop/add);
 // column renames run next (ColumnRenameOps rewrites the introspected
 // shape the same way); DDL comes from Diff (drops → alters → creates,
-// per its ordering); row renames from the same blocks append after
-// all DDL in DSL declaration order, so widened constraints accept
-// the new values in the same transaction (see renames.go).
+// per its ordering); the ticket-kind identity UPDATEs a table rename
+// emits (tickets.kind, workflowstates.ticket_kind, role
+// permissions, saved-view and board-layout text) append after all
+// DDL, then the row renames from the same blocks in DSL declaration
+// order, so widened constraints accept the new values in the same
+// transaction (see renames.go, tablerenames.go).
 //
 // When AllowDestructive is false, Plan inspects the ops for any
 // Op.Destructive() == true and returns DestructiveError carrying
@@ -174,7 +184,10 @@ func Plan(ctx context.Context, conn PGConn, schema ir.Schema, opts PlanOptions) 
 	if err != nil {
 		return nil, fmt.Errorf("introspect: %w", err)
 	}
-	tableOps, afterTables, err := TableRenameOps(schema, current)
+	if err := checkWorkflowKindConflict(ctx, conn, current, schema); err != nil {
+		return nil, err
+	}
+	tableOps, identityOps, afterTables, err := TableRenameOps(schema, current)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +195,10 @@ func Plan(ctx context.Context, conn PGConn, schema ir.Schema, opts PlanOptions) 
 	desired := BuildDesired(schema)
 	ops := append(tableOps, columnOps...)
 	ops = append(ops, Diff(desired, rewritten)...)
+	// The ticket-kind identity UPDATEs run after all DDL, like every
+	// other row rename: a widened constraint must accept the new kind
+	// name before the rows carry it.
+	ops = append(ops, identityOps...)
 	ops = append(ops, RenameOps(schema)...)
 	ops = filterSettledRenames(ctx, conn, ops)
 	if !opts.AllowDestructive {
@@ -196,4 +213,48 @@ func Plan(ctx context.Context, conn PGConn, schema ir.Schema, opts PlanOptions) 
 		}
 	}
 	return ops, nil
+}
+
+// checkWorkflowKindConflict refuses a ticket-kind table rename in
+// flight whose old and new kind names both already own workflow
+// states: the identity UPDATE moves the old rows onto the new kind
+// name, and WorkflowStates is unique on (ticket_kind, name), so a
+// state name owned by both kinds would collide mid-transaction. The
+// plan stops naming both kinds before anything is changed; the
+// operator resolves the duplicate first. A rename that is not in
+// flight (the old table is gone — converged or never existed) owns
+// no UPDATE and is not checked. Read-only: the only conn calls are
+// counts.
+func checkWorkflowKindConflict(ctx context.Context, conn PGConn, current Schema, schema ir.Schema) error {
+	for _, r := range schema.Renames {
+		if r.OldTable == "" {
+			continue
+		}
+		t, ok := schema.Tables[r.Table]
+		if !ok || t.Ticket == nil {
+			continue
+		}
+		oldLower := strings.ToLower(r.OldTable)
+		newLower := strings.ToLower(r.Table)
+		inFlight := current.FindTable(oldLower) != nil || current.FindTable(oldLower+"_data") != nil
+		if !inFlight || current.FindTable("workflowstates") == nil {
+			continue
+		}
+		var oldN, newN int64
+		if err := conn.QueryRow(ctx,
+			`SELECT count(*) FROM workflowstates WHERE ticket_kind = $1`, oldLower).Scan(&oldN); err != nil {
+			return fmt.Errorf("rename %q: count workflow states for kind %q: %w", r.Table, oldLower, err)
+		}
+		if oldN == 0 {
+			continue
+		}
+		if err := conn.QueryRow(ctx,
+			`SELECT count(*) FROM workflowstates WHERE ticket_kind = $1`, newLower).Scan(&newN); err != nil {
+			return fmt.Errorf("rename %q: count workflow states for kind %q: %w", r.Table, newLower, err)
+		}
+		if newN > 0 {
+			return fmt.Errorf("rename %q: workflow states exist under both kind names %q and %q — the rename would collide on WorkflowStates' unique (ticket_kind, name); resolve the duplicate before renaming", r.Table, oldLower, newLower)
+		}
+	}
+	return nil
 }

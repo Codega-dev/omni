@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"example.com/omni/gen/ir"
@@ -17,10 +18,10 @@ type stubRows struct {
 	i    int
 }
 
-func (r *stubRows) Close()                       {}
-func (r *stubRows) Err() error                   { return nil }
-func (r *stubRows) Conn() *pgx.Conn              { return nil }
-func (r *stubRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+func (r *stubRows) Close()                                       {}
+func (r *stubRows) Err() error                                   { return nil }
+func (r *stubRows) Conn() *pgx.Conn                              { return nil }
+func (r *stubRows) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
 func (r *stubRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
 func (r *stubRows) Next() bool {
 	if r.i >= len(r.rows) {
@@ -111,12 +112,14 @@ func (r *stubRow) Scan(dest ...any) error {
 // stubConn is the PGConn used by the Plan tests. Its table rows drive
 // Introspect (DDL-free / fresh / pending-column-rename states); the
 // rowCounts map feeds each rename's CountSQL with its live count, keyed
-// by the exact CountSQL string, and countErr makes every count query
-// fail.
+// by the exact CountSQL string, countErr makes every count query
+// fail, and kindCounts feeds the workflow-state counts of the
+// both-kinds conflict check keyed by ticket_kind (default 0).
 type stubConn struct {
-	tables    [][]any
-	countErr  error
-	rowCounts map[string]int64
+	tables     [][]any
+	countErr   error
+	rowCounts  map[string]int64
+	kindCounts map[string]int64
 }
 
 // countsFromOps keys each unfiltered RenameRows op's CountSQL to n.
@@ -168,6 +171,12 @@ func (c *stubConn) QueryRow(_ context.Context, sql string, args ...any) pgx.Row 
 		return &stubRow{val: int64(0)}
 	}
 	// PK introspection: no primary key on these test tables.
+	// The workflow-state counts of the both-kinds conflict check
+	// pass a ticket_kind argument instead.
+	if len(args) == 1 && strings.Contains(sql, "workflowstates") {
+		kind, _ := args[0].(string)
+		return &stubRow{val: c.kindCounts[kind]}
+	}
 	return &stubRow{err: pgx.ErrNoRows}
 }
 func (c *stubConn) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
@@ -432,5 +441,96 @@ func TestPlanStillEmitsDDL(t *testing.T) {
 	}
 	if foundRename {
 		t.Fatalf("Plan emitted a rename op; want none for a schema with no renames")
+	}
+}
+
+// conflictIR is a ticket-kind table rename: kind DevPlans becomes
+// Epics in place.
+func conflictIR(t *testing.T) ir.Schema {
+	t.Helper()
+	return columnRenameIR(t, `
+table Tickets {
+  id   uuid pk default(gen_random_uuid())
+  kind text filter sort default('ticket')
+}
+
+ticket Epics {
+  stage int ? filter
+}
+
+rename Epics {
+  table DevPlans
+}
+`)
+}
+
+func TestCheckWorkflowKindConflict_RefusesBothKinds(t *testing.T) {
+	// The rename is in flight and both kind names own workflow
+	// states: the identity UPDATE would collide on WorkflowStates'
+	// unique (ticket_kind, name). The check stops the plan naming
+	// both kinds.
+	ctx := context.Background()
+	schema := conflictIR(t)
+	current := Schema{Tables: []Table{
+		{Name: "devplans_data"},
+		{Name: "workflowstates"},
+	}}
+	conn := &stubConn{kindCounts: map[string]int64{"devplans": 2, "epics": 1}}
+	err := checkWorkflowKindConflict(ctx, conn, current, schema)
+	if err == nil {
+		t.Fatal("expected a both-kinds error, got nil")
+	}
+	for _, want := range []string{"devplans", "epics"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %q", err.Error(), want)
+		}
+	}
+}
+
+func TestCheckWorkflowKindConflict_AllowsWhenOldKindEmpty(t *testing.T) {
+	// Only the old kind owns states: the UPDATE moves every row and
+	// collides with nothing.
+	ctx := context.Background()
+	schema := conflictIR(t)
+	current := Schema{Tables: []Table{
+		{Name: "devplans_data"},
+		{Name: "workflowstates"},
+	}}
+	conn := &stubConn{kindCounts: map[string]int64{"devplans": 2, "epics": 0}}
+	if err := checkWorkflowKindConflict(ctx, conn, current, schema); err != nil {
+		t.Fatalf("checkWorkflowKindConflict: %v", err)
+	}
+}
+
+func TestCheckWorkflowKindConflict_SkipsWhenNotInFlight(t *testing.T) {
+	// The old table is gone (converged or never existed): the
+	// rename emits no identity UPDATE, so there is nothing to
+	// collide — even with states under both kind names.
+	ctx := context.Background()
+	schema := conflictIR(t)
+	current := Schema{Tables: []Table{{Name: "workflowstates"}}}
+	conn := &stubConn{kindCounts: map[string]int64{"devplans": 2, "epics": 1}}
+	if err := checkWorkflowKindConflict(ctx, conn, current, schema); err != nil {
+		t.Fatalf("checkWorkflowKindConflict: %v", err)
+	}
+}
+
+func TestCheckWorkflowKindConflict_SkipsPlainRenames(t *testing.T) {
+	// A table rename that is not a ticket kind carries no identity
+	// UPDATE; workflow states are never touched.
+	ctx := context.Background()
+	schema := ir.Schema{
+		Tables: map[string]ir.TableDef{
+			"Plains": {Name: "Plains", Fields: fieldless()},
+		},
+		Renames: []ir.RenameDef{{Table: "Plains", OldTable: "OldPlains"}},
+	}
+	current := Schema{Tables: []Table{
+		{Name: "oldplains"},
+		{Name: "workflowstates"},
+	}}
+	conn := &stubConn{kindCounts: map[string]int64{"oldplains": 2, "plains": 1}}
+	if err := checkWorkflowKindConflict(ctx, conn, current, schema); err != nil {
+		t.Fatalf("checkWorkflowKindConflict: %v", err)
 	}
 }

@@ -27,7 +27,7 @@ rename Epics {
 	current := BuildDesired(old)
 	desired := BuildDesired(s)
 
-	ops, rewritten, err := TableRenameOps(s, current)
+	ops, _, rewritten, err := TableRenameOps(s, current)
 	if err != nil {
 		t.Fatalf("TableRenameOps: %v", err)
 	}
@@ -96,9 +96,27 @@ rename Epics {
 	current := BuildDesired(old)
 	desired := BuildDesired(s)
 
-	ops, rewritten, err := TableRenameOps(s, current)
+	ops, identity, rewritten, err := TableRenameOps(s, current)
 	if err != nil {
 		t.Fatalf("TableRenameOps: %v", err)
+	}
+	// The kind's identity on ticket rows moves with the table:
+	// tickets.kind devplans → epics. This schema declares no
+	// workflowstates, rolepermissions, savedviews or
+	// savedboardlayouts, so no other identity op is emitted.
+	if len(identity) != 1 {
+		t.Fatalf("identity ops = %d, want 1 (tickets.kind):\n%s", len(identity), opSummary(identity))
+	}
+	rr, ok := identity[0].(RenameRows)
+	if !ok {
+		t.Fatalf("identity[0] = %T, want RenameRows", identity[0])
+	}
+	if rr.Table != "tickets" || rr.Match[0].Column != "kind" ||
+		rr.Match[0].Value != "devplans" || rr.Set[0].Value != "epics" {
+		t.Errorf("identity op = %+v, want tickets.kind devplans → epics", rr)
+	}
+	if rr.Destructive() {
+		t.Error("identity rename must not be destructive")
 	}
 	var sawTable, sawView, sawPkey, sawFkey, sawEnum, sawIdx bool
 	for _, op := range ops {
@@ -182,7 +200,7 @@ rename Thingamajigs {
 	current := BuildDesired(old)
 	desired := BuildDesired(s)
 
-	ops, rewritten, err := TableRenameOps(s, current)
+	ops, _, rewritten, err := TableRenameOps(s, current)
 	if err != nil {
 		t.Fatalf("TableRenameOps: %v", err)
 	}
@@ -227,7 +245,7 @@ rename Epics {
 	// A fresh database: the desired schema itself, nothing else.
 	current := BuildDesired(s)
 
-	ops, rewritten, err := TableRenameOps(s, current)
+	ops, _, rewritten, err := TableRenameOps(s, current)
 	if err != nil {
 		t.Fatalf("TableRenameOps: %v", err)
 	}
@@ -256,7 +274,7 @@ rename Epics {
 	s := columnRenameIR(t, newDSL)
 	current := BuildDesired(s)
 
-	ops, _, err := TableRenameOps(s, current)
+	ops, _, _, err := TableRenameOps(s, current)
 	if err != nil {
 		t.Fatalf("TableRenameOps: %v", err)
 	}
@@ -298,7 +316,7 @@ rename Epics {
 	current.Tables = append(current.Tables, Table{Name: "devplans", Columns: []Column{{Name: "id", Type: "uuid"}}})
 	sortSchema(&current)
 
-	_, _, err := TableRenameOps(s, current)
+	_, _, _, err := TableRenameOps(s, current)
 	if err == nil {
 		t.Fatal("expected an ambiguity error, got nil")
 	}
@@ -335,12 +353,15 @@ rename Epics {
 	current.Tables = append(current.Tables, *epics)
 	sortSchema(&current)
 
-	_, _, err := TableRenameOps(s, current)
+	_, _, _, err := TableRenameOps(s, current)
 	if err == nil {
-		t.Fatal("expected a target-taken error, got nil")
+		t.Fatal("expected a both-exist error, got nil")
 	}
-	if !strings.Contains(err.Error(), "epics") {
-		t.Errorf("error = %q, want it to name %q", err.Error(), "epics")
+	// The error names both tables: the old one and the taken target.
+	for _, want := range []string{"devplans", "epics"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %q", err.Error(), want)
+		}
 	}
 }
 
@@ -370,7 +391,7 @@ rename Epics {
 	current := BuildDesired(old)
 	desired := BuildDesired(s)
 
-	tableOps, afterTables, err := TableRenameOps(s, current)
+	tableOps, _, afterTables, err := TableRenameOps(s, current)
 	if err != nil {
 		t.Fatalf("TableRenameOps: %v", err)
 	}
@@ -391,6 +412,175 @@ rename Epics {
 	}
 	if !sawTable || !sawColumn {
 		t.Errorf("want a table rename and a column rename, got: %v", opSummary(ops))
+	}
+	if diff := Diff(desired, rewritten); len(diff) != 0 {
+		t.Errorf("rewritten current still diffs (%d ops): %v", len(diff), opSummary(diff))
+	}
+}
+func TestTableRenameOps_TicketKindIdentityRewrite(t *testing.T) {
+	// The kind's identity lives beyond the table: tickets.kind,
+	// workflowstates.ticket_kind, rolepermissions.resource, and the
+	// free text of saved views and board layouts. All of it moves
+	// with the rename, as row UPDATEs that keep every id.
+	coreDSL := `
+table Tickets {
+  id   uuid pk default(gen_random_uuid())
+  kind text filter sort default('ticket')
+}
+
+table WorkflowStates {
+  id          uuid pk default(gen_random_uuid())
+  ticket_kind text ?  filter
+  name        text    filter
+}
+
+table RolePermissions {
+  id       uuid pk default(gen_random_uuid())
+  resource text    filter
+  action   text    filter
+}
+
+table SavedViews {
+  id   uuid pk default(gen_random_uuid())
+  name text filter
+}
+
+table SavedBoardLayouts {
+  id      uuid pk default(gen_random_uuid())
+  scope_key text filter
+}
+`
+	oldDSL := coreDSL + `
+ticket DevPlans {
+  level int ? filter
+}
+`
+	newDSL := coreDSL + `
+ticket Epics {
+  stage int ? filter
+}
+
+rename Epics {
+  table DevPlans
+}
+`
+	s := columnRenameIR(t, newDSL)
+	old := columnRenameIR(t, oldDSL)
+	current := BuildDesired(old)
+
+	_, identity, _, err := TableRenameOps(s, current)
+	if err != nil {
+		t.Fatalf("TableRenameOps: %v", err)
+	}
+	var sawTickets, sawWorkflow, sawRoles bool
+	var sawViews, sawLayouts int
+	for _, op := range identity {
+		if op.Destructive() {
+			t.Errorf("%s must not be destructive", op.Description())
+		}
+		switch v := op.(type) {
+		case RenameRows:
+			switch {
+			case v.Table == "tickets" && v.Match[0].Column == "kind" &&
+				v.Match[0].Value == "devplans" && v.Set[0].Value == "epics":
+				sawTickets = true
+			case v.Table == "workflowstates" && v.Match[0].Column == "ticket_kind" &&
+				v.Match[0].Value == "devplans" && v.Set[0].Value == "epics":
+				sawWorkflow = true
+			case v.Table == "rolepermissions" && v.Match[0].Column == "resource" &&
+				v.Match[0].Value == "devplans" && v.Set[0].Value == "epics":
+				sawRoles = true
+			default:
+				t.Errorf("unexpected row rename %+v", v)
+			}
+		case RewriteText:
+			if v.Replaces == nil || len(v.Replaces) != 3 {
+				t.Fatalf("%s: want 3 replacements, got %+v", v.Description(), v.Replaces)
+			}
+			if v.Replaces[0].From != "DevPlans" || v.Replaces[0].To != "Epics" ||
+				v.Replaces[1].From != "devplans" || v.Replaces[1].To != "epics" ||
+				v.Replaces[2].From != "devPlans" || v.Replaces[2].To != "epics" {
+				t.Errorf("%s: replacements = %+v", v.Description(), v.Replaces)
+			}
+			switch v.Table {
+			case "savedviews":
+				if v.Column != "name" && v.Column != "title" && v.Column != "source" {
+					t.Errorf("savedviews rewrite on unexpected column %q", v.Column)
+				}
+				sawViews++
+			case "savedboardlayouts":
+				if v.Column != "layout" {
+					t.Errorf("savedboardlayouts rewrite on unexpected column %q", v.Column)
+				}
+				sawLayouts++
+			default:
+				t.Errorf("unexpected text rewrite on %q", v.Table)
+			}
+		default:
+			t.Errorf("unexpected identity op %T: %s", op, op.Description())
+		}
+	}
+	if !sawTickets {
+		t.Error("missing tickets.kind devplans → epics rename")
+	}
+	if !sawWorkflow {
+		t.Error("missing workflowstates.ticket_kind devplans → epics rename")
+	}
+	if !sawRoles {
+		t.Error("missing rolepermissions.resource devplans → epics rename")
+	}
+	if sawViews != 3 {
+		t.Errorf("savedviews rewrites = %d, want 3 (name, title, source)", sawViews)
+	}
+	if sawLayouts != 1 {
+		t.Errorf("savedboardlayouts rewrites = %d, want 1 (layout)", sawLayouts)
+	}
+}
+
+func TestTableRenameOps_SelfReferencingFKKeepsItsName(t *testing.T) {
+	// A self-referencing FK on the renamed table: PG carries it
+	// along on RENAME, and the desired side already points at the
+	// new name, so the pre-pass must rewrite the current RefTable
+	// BEFORE pairing constraints — otherwise the FK keeps its old
+	// name and Diff emits a destructive drop+add instead of a
+	// rename.
+	oldDSL := `
+table Nodes {
+  id        uuid pk default(gen_random_uuid())
+  parent_id uuid ? ->Nodes.id
+}
+`
+	newDSL := `
+table Leaves {
+  id        uuid pk default(gen_random_uuid())
+  parent_id uuid ? ->Leaves.id
+}
+
+rename Leaves {
+  table Nodes
+}
+`
+	s := columnRenameIR(t, newDSL)
+	old := columnRenameIR(t, oldDSL)
+	current := BuildDesired(old)
+	desired := BuildDesired(s)
+
+	ops, _, rewritten, err := TableRenameOps(s, current)
+	if err != nil {
+		t.Fatalf("TableRenameOps: %v", err)
+	}
+	var sawFkey bool
+	for _, op := range ops {
+		if op.Destructive() {
+			t.Errorf("%s must not be destructive", op.Description())
+		}
+		if rc, ok := op.(RenameConstraint); ok &&
+			rc.From == "nodes_parent_id_fkey" && rc.To == "leaves_parent_id_fkey" {
+			sawFkey = true
+		}
+	}
+	if !sawFkey {
+		t.Errorf("missing the self-referencing FK rename, got:\n%s", opSummary(ops))
 	}
 	if diff := Diff(desired, rewritten); len(diff) != 0 {
 		t.Errorf("rewritten current still diffs (%d ops): %v", len(diff), opSummary(diff))
