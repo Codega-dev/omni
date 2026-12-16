@@ -31,6 +31,7 @@ var commands = []command{
 	{"migrate-ticket-owner", "one-off ticket owner migration"},
 	{"dev", "run a development server with its plugins"},
 	{"project-server", "run or register a project server"},
+	{"app", "publish a built web app to the server (app publish)"},
 	{"help", "show this list"},
 }
 
