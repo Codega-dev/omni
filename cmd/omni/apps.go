@@ -314,9 +314,13 @@ func appPathSafe(p string) bool {
 // appsDir/<version_id>. The rename is the atomic flip: a served
 // directory is never half-populated. A republish (the destination
 // already exists) swaps the old directory aside first. A failed stage
-// leaves nothing behind. The publish route and the boot restore share
-// it.
+// leaves nothing behind. appsDir is created when it is missing: no package
+// ships it, so a fresh server's first publish finds only its parent. The
+// publish route and the boot restore share it.
 func stageVersionFiles(ctx context.Context, appsDir, versionID string, files []appFile, st storage.Storage) (string, error) {
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		return "", err
+	}
 	tmp, err := os.MkdirTemp(appsDir, ".publish-")
 	if err != nil {
 		return "", err

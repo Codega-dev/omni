@@ -641,7 +641,8 @@ func TestBootRestoresLiveApp(t *testing.T) {
 	})
 
 	t.Run("missing directory re-fetched from storage", func(t *testing.T) {
-		base := t.TempDir()
+		// A fresh server has no OMNI_APPS_DIR yet: staging creates it.
+		base := filepath.Join(t.TempDir(), "apps")
 		body := "<html>refetched</html>"
 		release := make(chan struct{})
 		var once sync.Once
