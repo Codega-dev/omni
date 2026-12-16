@@ -164,6 +164,7 @@ var adminAuditRoutes = []adminRoute{
 	{Route: "/plugins/approve", Handler: "pluginApproveHandler", Kind: "explicit", Event: "plugin.verdict"},
 	{Route: "/accessrequests/approve", Handler: "accessRequestsApproveHandler", Kind: "explicit", Event: "accessrequests.approve"},
 	{Route: "/accessrequests/deny", Handler: "accessRequestsDenyHandler", Kind: "explicit", Event: "accessrequests.deny"},
+	{Route: "/apps/publish", Handler: "appPublishHandler", Kind: "explicit", Event: "app.publish"},
 	{Route: "/schema/apply", Handler: "schemaServer.handleApply", Kind: "explicit", Event: "schema.apply"},
 	{Route: "plugin config sets", Handler: "pluginStore.Registered", Kind: "explicit", Event: "plugin.config"},
 	{Route: "bootstrap user creation", Handler: "ensureBootstrapPluginUser", Kind: "explicit", Event: "bootstrap.user"},

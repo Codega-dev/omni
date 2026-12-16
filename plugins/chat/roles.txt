@@ -3,11 +3,22 @@
 # client writes its own user rows and refetches the assistant row on
 # every event. Transcript rows are @personal, delivered to their owner
 # alone.
+#
+# The ticket chat path: a chat user files chats as Conversations tickets
+# in their personal group and comments on them; the plugin writes the
+# person's comments and the ticket itself under the caller's grants from
+# this role. [chat_user] deliberately holds read and subscribe on
+# TicketCommentTurns but never write: turn rows are the model's facts,
+# written only by the chat plugin under its own key, and a person
+# holding the grant could mark their own comment as an assistant reply
+# or rewrite cost and model.
 
 [chat_user]
 invoke chat.models
+invoke chat.conversation.create
 invoke chat.turn.start
 invoke chat.turn.stop
+invoke chat.conversations.import
 invoke transcribe
 read chatsessions
 write chatsessions
@@ -17,4 +28,17 @@ read chatmessages
 write chatmessages
 delete chatmessages
 subscribe chatmessages
+read tickets
+read conversations
+write conversations
+subscribe conversations
+transition conversations
+read ticketcomments
+write ticketcomments
+subscribe ticketcomments
+read ticketcommentturns
+subscribe ticketcommentturns
+read ticketattachments
+write ticketattachments
+subscribe ticketattachments
 subscribe channel:chat.*

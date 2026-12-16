@@ -499,6 +499,17 @@ func main() {
 	// the environment. Configuration is never read from env either:
 	// loadServerConfig reads the ini files, and `omni dev` passes its
 	// per-child values as --dev-* flags.
+	// A first word that is no subcommand is a typo: say so and exit rather
+	// than start a server against the configured database.
+	switch classifyCLI(os.Args[1:]) {
+	case cliHelp:
+		printUsage(os.Stdout)
+		return
+	case cliUnknown:
+		fmt.Fprintf(os.Stderr, "omni: unknown command %q\n\n", os.Args[1])
+		printUsage(os.Stderr)
+		os.Exit(2)
+	}
 	launch = parseDevLaunch(os.Args[1:])
 
 	// `server bootstrap [...]` seeds the database and `server apikey
@@ -536,6 +547,10 @@ func main() {
 		runProvision(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "deploy" {
+		runDeploy(os.Args[2:])
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "scim-token" {
 		runSCIMToken(os.Args[2:])
 		return
@@ -562,6 +577,12 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "project-server" {
 		runProjectServer(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "app" {
+		if err := runApp(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 
@@ -593,6 +614,8 @@ func main() {
 	// Storage credentials come from the secrets file; the engine builds its
 	// file storages inside engine.New below.
 	storage.SetCredentials(secrets.Storage)
+	// The deployment's bucket and region (blank = the schema's own).
+	storage.SetBackblazeOverride(cfg.B2Bucket, cfg.B2Region)
 
 	// Parse the DSN so a query tracer can be attached — every DB
 	// query's duration is then recorded in the observability registry.
@@ -702,6 +725,16 @@ func main() {
 		obs.Logger.Warn("backfill transition roles", "err", err)
 	}
 
+	// Give every ticket its description from the kind extension table that
+	// still carries it, BEFORE the schema is planned: the new schema moves
+	// description onto the Tickets anchor and drops the extension column,
+	// so no text may reach the drop un-copied. Idempotent; never overwrites
+	// a non-null anchor value; no-op on fresh installs and once the
+	// extension columns are gone.
+	if _, err := ticketmigrate.BackfillAnchorDescription(context.Background(), ddlPool, ticketmigrate.Options{}); err != nil {
+		obs.Logger.Warn("backfill anchor description", "err", err)
+	}
+
 	// Source of truth: the DB (schema_versions) when a DDL pool is wired,
 	// else disk. loadSchemaIR seeds the table from OMNI_SCHEMA_DIR on first
 	// boot, so existing deployments are unaffected.
@@ -781,6 +814,14 @@ func main() {
 	// server must still boot on a schema that predates the kind.
 	if err := engine.ConvergeTicketWorkflow(context.Background(), ir, engine.NewPgxSource(pool)); err != nil {
 		obs.Logger.Warn("converge ticket workflow", "err", err)
+	}
+	// Conversations workflow: converge the idle → running → idle and
+	// idle → archived states at boot (idempotent), the same way.
+	// Warn-and-continue: chat tickets cannot be filed until the
+	// workflow exists, but the server must still boot on a schema that
+	// predates the kind.
+	if err := engine.ConvergeConversationsWorkflow(context.Background(), ir, engine.NewPgxSource(pool)); err != nil {
+		obs.Logger.Warn("converge conversations workflow", "err", err)
 	}
 
 	// Observed-plugins table (Plugins, part of the DSL schema —
@@ -1013,6 +1054,27 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
+	// /apps/publish: the web app publish route — a version of the root
+	// group's app goes live: its confirmed files are copied into
+	// OMNI_APPS_DIR, the live pointer flips in one transaction, the
+	// trail records app.publish, and serving switches (see apps.go).
+	// The caller needs write on webapps reaching the version's group;
+	// only the root group's app can publish. Mounted behind
+	// authenticator.Middleware like the other caller routes;
+	// TestCallerRoutesMountBehindAuthenticator pins this wiring.
+	rootLive := &liveApps{}
+	appStore := eng.FileStorage("WebAppFiles", "backblaze")
+	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
+		authenticator.Middleware(rateLimit(limiter,
+			appPublishHandler(&appPublisher{
+				db:      pool,
+				gate:    writeScopeGate(pool, permEngine),
+				store:   appStore,
+				appsDir: cfg.AppsDir,
+				origin:  cfg.OAuthRedirectBase,
+				live:    rootLive,
+				log:     obs.Logger,
+			})))))
 	http.Handle("/plugins/disable", obs.HTTPMiddleware("plugins-disable",
 		pluginDisableHandler(killGate, registrations, pluginReattach, pluginChanged)))
 	http.Handle("/plugins/restart", obs.HTTPMiddleware("plugins-restart",
@@ -1300,20 +1362,41 @@ func main() {
 		obs.Logger.Info("mounted drive federated downloads", "prefix", prefix)
 	}
 
-	// Static web app — when OMNI_WEBAPP_DIR points at a directory, its contents
-	// (the TinyGo-compiled garnish designer: index.html + .wasm + wasm_exec.js)
-	// are served from the mux's "/" catch-all. Mounted last and on the least
-	// specific pattern, so every API route above still wins; only paths no API
+	// Static web app — "/" serves the root group's app: the live
+	// published directory (OMNI_APPS_DIR/<version_id>) once a publish has
+	// flipped the live pointer (see apps.go), the OMNI_WEBAPP_DIR directory
+	// (the TinyGo-compiled garnish designer: index.html + .wasm +
+	// wasm_exec.js) until then. Mounted last and on the least specific
+	// pattern, so every API route above still wins; only paths no API
 	// route claimed fall through to the app. Reached at app.codega.io
 	// (covered by the same wildcard TLS cert as the apex).
-	if webDir := cfg.WebappDir; webDir != "" {
-		if info, statErr := os.Stat(webDir); statErr == nil && info.IsDir() {
-			http.Handle("/", obs.HTTPMiddleware("webapp", webappHandler(webDir, cfg.OAuthRedirectBase)))
-			obs.Logger.Info("web app mounted", "dir", webDir, "path", "/")
-		} else {
-			obs.Logger.Warn("OMNI_WEBAPP_DIR set but not a directory; web app not served", "dir", webDir)
+	//
+	// Nothing is mounted at "/" when there is nothing to serve it: no
+	// OMNI_WEBAPP_DIR directory and publishing disabled (empty
+	// OMNI_APPS_DIR) — as before the publish plane existed. A
+	// non-directory OMNI_WEBAPP_DIR counts as unset. With publishing
+	// enabled the catch-all is mounted even before a version goes live:
+	// the boot restore and a runtime publish flip the pointer.
+	webappDir := cfg.WebappDir
+	if webappDir != "" {
+		if info, statErr := os.Stat(webappDir); statErr != nil || !info.IsDir() {
+			obs.Logger.Warn("OMNI_WEBAPP_DIR set but not a directory; web app not served", "dir", cfg.WebappDir)
+			webappDir = ""
 		}
 	}
+	if webappDir != "" || cfg.AppsDir != "" {
+		http.Handle("/", obs.HTTPMiddleware("webapp",
+			mainAppHandler(rootLive, webappDir, cfg.OAuthRedirectBase)))
+		obs.Logger.Info("web app catch-all mounted", "fallback_dir", webappDir, "live_dir", cfg.AppsDir)
+	}
+
+	// Boot restore runs in the background: the live-pointer lookup and,
+	// when the live version's directory is missing under OMNI_APPS_DIR,
+	// the re-fetch of its files from storage must never delay the
+	// listeners. Until it finishes, "/" serves the OMNI_WEBAPP_DIR
+	// fallback (or 404s when there is none); a failed restore is logged
+	// with the version id and retried on the next boot (see apps.go).
+	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger)
 
 	// Optional TLS listener — when TLS_CERT_FILE, TLS_KEY_FILE, and HTTPS_PORT are
 	// all set, a second listener handles external HTTPS traffic. The plain-HTTP

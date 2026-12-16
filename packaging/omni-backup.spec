@@ -16,6 +16,9 @@ Requires:       systemd
 # postgresql18 (PGDG client) provides pg_dump, pg_restore, and psql.
 # PGDG 18 is required for --compress=zstd support in pg_dump.
 Requires:       postgresql18
+# A restore may need the files of an older TimescaleDB package.
+Requires:       dnf-plugins-core
+Requires:       cpio
 
 %description
 omni-backup is a long-running GFS (Grandfather-Father-Son) backup daemon for
@@ -99,14 +102,6 @@ Start the stack (includes omni-backup via WantedBy=omni.target):
 
 EOF
     ;;
-2)
-    cat <<'EOF'
-
-omni-backup upgraded. Restart to pick up the new binary:
-  systemctl restart omni-backup.service
-
-EOF
-    ;;
 esac
 
 %preun
@@ -118,6 +113,11 @@ esac
 
 %postun
 systemctl daemon-reload || :
+
+%posttrans
+# An upgrade takes effect by itself: restart the service if it is running.
+# --no-block, so a slow start never holds up the dnf transaction.
+systemctl --no-block try-restart omni-backup.service >/dev/null 2>&1 || :
 
 %files
 %{_bindir}/omni-backup

@@ -122,6 +122,26 @@ func TestDeclareValues_MatchIniSchema(t *testing.T) {
 			t.Errorf("%s type = %q, want secret", secret, byName[secret])
 		}
 	}
+	// CHAT_VOICE_DOWNLOAD is a bool, default false, label "Download the
+	// voice model".
+	var voiceDownload *plugin.ConfigField
+	for i, f := range fields {
+		if f.Name == "CHAT_VOICE_DOWNLOAD" {
+			voiceDownload = &fields[i]
+		}
+	}
+	if voiceDownload == nil {
+		t.Fatal("schema lacks CHAT_VOICE_DOWNLOAD")
+	}
+	if byName["CHAT_VOICE_DOWNLOAD"] != string(plugin.ConfigBool) {
+		t.Errorf("CHAT_VOICE_DOWNLOAD type = %q, want bool", byName["CHAT_VOICE_DOWNLOAD"])
+	}
+	if voiceDownload.Label != "Download the voice model" {
+		t.Errorf("CHAT_VOICE_DOWNLOAD label = %q", voiceDownload.Label)
+	}
+	if d, ok := voiceDownload.Default.(bool); !ok || d != false {
+		t.Errorf("CHAT_VOICE_DOWNLOAD default = %#v, want false", voiceDownload.Default)
+	}
 	for _, price := range []string{"CHAT_CACHED_INPUT_PRICE_PER_MILLION", "CHAT_STRONG_INPUT_PRICE_PER_MILLION", "CHAT_STRONG_CACHED_INPUT_PRICE_PER_MILLION", "CHAT_STRONG_OUTPUT_PRICE_PER_MILLION"} {
 		if byName[price] != string(plugin.ConfigFloat) {
 			t.Errorf("%s type = %q, want float", price, byName[price])

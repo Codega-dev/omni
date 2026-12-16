@@ -169,10 +169,6 @@ EOF
 2)
     cat <<'EOF'
 
-omni-search-plugin upgraded. Restart the service to pick up the new binary:
-
-  systemctl restart omni-search-plugin.service
-
 If this upgrade moves vectors into PostgreSQL (pgvector 0.8.0 or later), the
 corpus is re-embedded on the next sweep, and any old vecstore directory under
 /var/lib/omni-search is unused and may be deleted.
@@ -191,6 +187,11 @@ esac
 
 %postun
 systemctl daemon-reload || :
+
+%posttrans
+# An upgrade takes effect by itself: restart the service if it is running.
+# --no-block, so a slow start never holds up the dnf transaction.
+systemctl --no-block try-restart omni-search-plugin.service >/dev/null 2>&1 || :
 
 %files
 %{_bindir}/omni-search-plugin

@@ -35,6 +35,9 @@ func TestServerConfigDefaults(t *testing.T) {
 	if cfg.WebappDir != "" {
 		t.Errorf("WebappDir = %q, want empty", cfg.WebappDir)
 	}
+	if cfg.AppsDir != "" {
+		t.Errorf("AppsDir = %q, want empty (publishing off by default)", cfg.AppsDir)
+	}
 	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" || cfg.HTTPSPort != "" {
 		t.Errorf("TLS trio = %q/%q/%q, want all empty", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.HTTPSPort)
 	}
@@ -85,6 +88,7 @@ func TestServerConfigIniWinsOverDefaults(t *testing.T) {
 		"OMNI_SCHEMA_DIR":         "testdata/schema",
 		"OMNI_PLUGINS_DIR":        "/tmp/plugins.d",
 		"OMNI_WEBAPP_DIR":         "/tmp/webapp",
+		"OMNI_APPS_DIR":           "/tmp/apps",
 		"TLS_CERT_FILE":           "/tmp/cert.pem",
 		"TLS_KEY_FILE":            "/tmp/key.pem",
 		"HTTPS_PORT":              "8443",
@@ -121,6 +125,9 @@ func TestServerConfigIniWinsOverDefaults(t *testing.T) {
 	}
 	if cfg.WebappDir != "/tmp/webapp" {
 		t.Errorf("WebappDir = %q", cfg.WebappDir)
+	}
+	if cfg.AppsDir != "/tmp/apps" {
+		t.Errorf("AppsDir = %q", cfg.AppsDir)
 	}
 	if cfg.TLSCertFile != "/tmp/cert.pem" || cfg.TLSKeyFile != "/tmp/key.pem" || cfg.HTTPSPort != "8443" {
 		t.Errorf("TLS trio = %q/%q/%q", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.HTTPSPort)
@@ -379,6 +386,9 @@ func TestServerConfigDevMerge(t *testing.T) {
 	if cfg.WebappDir != "" {
 		t.Errorf("WebappDir = %q, want empty", cfg.WebappDir)
 	}
+	if cfg.AppsDir != "" {
+		t.Errorf("AppsDir = %q, want empty (dev default: publishing off)", cfg.AppsDir)
+	}
 	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" || cfg.HTTPSPort != "" {
 		t.Errorf("TLS trio = %q/%q/%q, want all empty", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.HTTPSPort)
 	}
@@ -466,6 +476,30 @@ func TestServerConfigQueryReplyLimit(t *testing.T) {
 	for _, tc := range cases {
 		if got := serverConfigFrom(tc.ini).QueryReplyLimit; got != tc.want {
 			t.Errorf("%s: QueryReplyLimit = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// B2_BUCKET and B2_REGION are read from the ini, blank by default: a dev
+// checkout (omni.ini, omni.dev.ini) must keep using the schema's own bucket.
+func TestServerConfigB2Override(t *testing.T) {
+	cfg := serverConfigFrom(map[string]string{"B2_BUCKET": " newfiles ", "B2_REGION": "us-west-004"})
+	if cfg.B2Bucket != "newfiles" || cfg.B2Region != "us-west-004" {
+		t.Errorf("bucket/region = %q/%q", cfg.B2Bucket, cfg.B2Region)
+	}
+	if cfg := serverConfigFrom(map[string]string{}); cfg.B2Bucket != "" || cfg.B2Region != "" {
+		t.Errorf("unset keys must stay blank, got %q/%q", cfg.B2Bucket, cfg.B2Region)
+	}
+}
+
+func TestShippedIniLeavesTheSchemaBucketAlone(t *testing.T) {
+	for _, files := range [][]string{
+		{"../../configs/omni.ini"},
+		{"../../configs/omni.dev.ini", "../../configs/omni.ini"},
+	} {
+		cfg := serverConfigFrom(inischema.ReadConfigMerged(files...))
+		if cfg.B2Bucket != "" || cfg.B2Region != "" {
+			t.Errorf("%v: B2_BUCKET/B2_REGION = %q/%q; shipped config must leave the schema's storage alone", files, cfg.B2Bucket, cfg.B2Region)
 		}
 	}
 }

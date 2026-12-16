@@ -32,7 +32,18 @@ const interruptedByRestart = "interrupted by a restart"
 // **invariant:** strong is nil unless cfg.StrongConfigured; resolveSeat is
 // the only reader of either provider field.
 type server struct {
-	store    Store
+	store Store
+	// tickets is the ticket path's persistence: the Conversations
+	// ticket, its comment thread, the turn rows and the attachments.
+	// Nil when a test fakes only the session path; ticket handlers
+	// report an internal error in that case, and the restart sweep
+	// tolerates it.
+	tickets TicketStore
+	// imports is the conversations import's persistence: the old
+	// transcript tables' reads and the copy's writes beyond
+	// TicketStore's methods. Nil when the ticket path is not
+	// configured, like tickets.
+	imports  importStore
 	provider provider.Provider // the default seat
 	strong   provider.Provider // the strong seat; nil when not configured
 	images   imageSource
@@ -40,7 +51,7 @@ type server struct {
 	rootCtx  context.Context
 
 	mu     sync.Mutex
-	cancel map[string]context.CancelFunc // message id → turn cancel
+	cancel map[string]context.CancelFunc // row id → turn cancel; a session message id or a ticket reply comment id
 	// requests maps (person, digest) to a ChatTurnRequests row id so a
 	// conversation's later turns do not query again. Guarded by mu;
 	// cleared when it reaches turnRequestCacheCap.
@@ -49,10 +60,9 @@ type server struct {
 	// It is the plugin connection's mutate in production and a recorder
 	// (or nil) in tests.
 	publish func(ctx context.Context, query string, vars map[string]any, into any) error
-	// voice serves transcribe; nil when the speech model did not load, and
-	// then voiceMessage says why.
-	voice        *transcriber
-	voiceMessage string
+	// voice serves transcribe: the controller holding the model, nil
+	// when no voice source was configured.
+	voice *voiceController
 }
 
 // turnRequestKey keys the request-row cache: rows are per person.
@@ -192,27 +202,31 @@ func (s *server) models(_ context.Context, _ []byte) ([]byte, error) {
 		}
 	}
 	return json.Marshal(map[string]any{
-		"default":      s.cfg.Default.Model,
-		"models":       offeredModels(s.cfg),
-		"tiers":        tiers,
-		"vision":       vision,
-		"vision_tiers": visionTiers,
-		// voice is true exactly when this process registered transcribe.
-		"voice":         s.voice != nil,
-		"voice_message": s.voiceReason(),
+		"default":       s.cfg.Default.Model,
+		"models":        offeredModels(s.cfg),
+		"tiers":         tiers,
+		"vision":        vision,
+		"vision_tiers":  visionTiers,
+		"voice":         s.voiceLoaded(),
+		"voice_message": s.voiceMessage(),
 	})
 }
 
-// voiceReason is chat.models' voice_message: empty when voice works,
+// voiceLoaded reports whether the speech model is loaded.
+func (s *server) voiceLoaded() bool {
+	if s.voice == nil {
+		return false
+	}
+	return s.voice.IsLoaded()
+}
+
+// voiceMessage is chat.models' voice_message: empty when voice works,
 // otherwise why it does not.
-func (s *server) voiceReason() string {
-	if s.voice != nil {
-		return ""
+func (s *server) voiceMessage() string {
+	if s.voice == nil {
+		return "voice is off: set CHAT_VOICE_DOWNLOAD = true to let the plugin download the model"
 	}
-	if s.voiceMessage == "" {
-		return "voice is not configured"
-	}
-	return s.voiceMessage
+	return s.voice.Reason()
 }
 
 // ---- identity, quota --------------------------------------------------------
@@ -252,11 +266,34 @@ type turnTool struct {
 }
 
 type turnStartRequest struct {
-	SessionID string     `json:"session_id"`
-	Model     string     `json:"model"`
-	Tier      string     `json:"tier"`
-	System    string     `json:"system"`
-	Tools     []turnTool `json:"tools"`
+	// Exactly one of SessionID and TicketID names what the turn runs
+	// on: a chat session, or a Conversations ticket's thread.
+	SessionID   string           `json:"session_id"`
+	TicketID    string           `json:"ticket_id"`
+	Content     string           `json:"content"`
+	Attachments []turnAttachment `json:"attachments"`
+	ToolResults []turnToolResult `json:"tool_results"`
+	Model       string           `json:"model"`
+	Tier        string           `json:"tier"`
+	System      string           `json:"system"`
+	Tools       []turnTool       `json:"tools"`
+}
+
+// turnAttachment is one file riding along with the person's ticket
+// message; Name is the file's display name, MIME its declared type.
+type turnAttachment struct {
+	FileID string `json:"file_id"`
+	Name   string `json:"name"`
+	MIME   string `json:"mime"`
+}
+
+// turnToolResult is one tool call's outcome the client hands the ticket
+// path back; Outcome is ok, error or declined.
+type turnToolResult struct {
+	ToolCallID string `json:"tool_call_id"`
+	ToolName   string `json:"tool_name"`
+	Output     string `json:"output"`
+	Outcome    string `json:"outcome"`
 }
 
 func (s *server) turnStart(ctx context.Context, body []byte) ([]byte, error) {
@@ -264,8 +301,14 @@ func (s *server) turnStart(ctx context.Context, body []byte) ([]byte, error) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.SessionID) == "" {
-		return nil, fmt.Errorf("chat: session_id is required")
+	if strings.TrimSpace(req.SessionID) == "" && strings.TrimSpace(req.TicketID) == "" {
+		return nil, fmt.Errorf("chat: exactly one of session_id and ticket_id is required")
+	}
+	if strings.TrimSpace(req.SessionID) != "" && strings.TrimSpace(req.TicketID) != "" {
+		return nil, fmt.Errorf("chat: session_id and ticket_id are mutually exclusive")
+	}
+	if strings.TrimSpace(req.TicketID) != "" {
+		return s.turnStartTicket(ctx, req)
 	}
 	userID, _, err := caller(ctx)
 	if err != nil {
@@ -686,6 +729,9 @@ func priceCents(inputTokens, cachedInputTokens, outputTokens int, seat Seat) int
 
 type turnStopRequest struct {
 	MessageID string `json:"message_id"`
+	// TicketID names the ticket the message_id's reply comment sits
+	// on; empty keeps today's session path.
+	TicketID string `json:"ticket_id"`
 }
 
 func (s *server) turnStop(ctx context.Context, body []byte) ([]byte, error) {
@@ -699,6 +745,9 @@ func (s *server) turnStop(ctx context.Context, body []byte) ([]byte, error) {
 	userID, _, err := caller(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(req.TicketID) != "" {
+		return s.turnStopTicket(ctx, req, userID)
 	}
 
 	msg, err := s.store.GetMessage(ctx, req.MessageID)

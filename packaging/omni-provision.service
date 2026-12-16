@@ -1,8 +1,13 @@
 [Unit]
 Description=Omni appliance provisioner (one-shot: brings the stack up, then exits)
 Documentation=https://github.com/techcyte/garnish/tree/main/omni
-After=network-online.target cloud-init.target
+# No ordering against cloud-init: `omni deploy` may run from cloud-init's own
+# runcmd (inside cloud-final), so waiting on cloud-init.target here would wait
+# on the very command that started this unit. The token file always exists
+# before this starts, because deploy writes it first.
+After=network-online.target omni-metadata-guard.service
 Wants=network-online.target
+Requires=omni-metadata-guard.service
 
 [Service]
 Type=notify
@@ -12,12 +17,11 @@ NotifyAccess=main
 # postgresql-18-setup initdb for a bare box. It is the ONE privileged step — omni.service itself stays unprivileged.
 User=root
 
-# The single injected secret. The ~4 real secrets (B2 keys, OAuth client secret)
-# are pulled from Doppler at runtime; JWT/admin-token are generated and stored in
-# the DB. Replaces the ~18 values create-vm.sh used to bake into cloud-init.
-# It is a file, /etc/omni/doppler.token (root, mode 0600; cloud-init writes it
-# once), that `omni provision` reads itself — never an EnvironmentFile. No file
-# means a dev/no-Doppler box, which still boots.
+# The single injected secret is a file, /etc/omni/doppler.token (root, mode
+# 0600; `omni deploy` writes it, or user data does), that `omni provision` reads
+# itself — never an EnvironmentFile. The real secrets (B2 keys, OAuth client
+# secret) are pulled from Doppler at runtime; JWT/admin-token are generated and
+# stored in the DB. No file means a dev/no-Doppler box, which still boots.
 ExecStart=/usr/bin/omni provision
 RemainAfterExit=yes
 
@@ -28,7 +32,8 @@ TimeoutStartSec=1200
 
 # NOT Restart=: this is a converge-once unit, not a daemon. systemd keeps the
 # *services* alive (each has its own Restart=/WatchdogSec=). Re-converging a
-# live box is an explicit `systemctl start omni-provision`.
+# live box is an explicit `systemctl restart omni-provision` (RemainAfterExit
+# keeps the unit active, so `start` would do nothing).
 
 [Install]
 WantedBy=omni.target

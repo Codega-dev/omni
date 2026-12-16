@@ -27,14 +27,14 @@ type beginner interface {
 // actions on ticket kinds (see ticketResources), EXCEPT the compliance
 // trail (see readOnlyResources): the server is the trail's sole writer, so
 // no write/delete grant exists for any role whatsoever.
-var resources = []string{"accessrequests", "aicalls", "apikeys", "auditevents", "fileacls", "files", "folders", "groupmappings", "grouproles", "grouptemplatefields", "grouptemplates", "groups", "idempotencykeys", "memberships", "notifications", "oauthclients", "oauthgrants", "oauthidentities", "plans", "pluginhealth", "plugins", "queryusage", "rolepermissions", "savedboardlayouts", "savedtreefilterdefaults", "savedtreefilters", "savedviews", "signuprules", "storagedelta", "templatetickets", "ticketattachments", "ticketcommentanchors", "ticketcommentmentions", "ticketcomments", "ticketlinks", "ticketlog", "tickettags", "tickettemplatefields", "tickettemplatehistory", "tickettemplates", "tickets", "users", "workflowstates", "workflowtransitions"}
+var resources = []string{"accessrequests", "aicalls", "apikeys", "auditevents", "conversations", "fileacls", "files", "folders", "groupmappings", "grouproles", "grouptemplatefields", "grouptemplates", "groups", "idempotencykeys", "memberships", "notifications", "oauthclients", "oauthgrants", "oauthidentities", "plans", "pluginhealth", "plugins", "queryusage", "rolepermissions", "savedboardlayouts", "savedtreefilterdefaults", "savedtreefilters", "savedviews", "signuprules", "storagedelta", "templatetickets", "ticketattachments", "ticketcommentanchors", "ticketcommentmentions", "ticketcommentturns", "ticketcomments", "ticketlinks", "ticketlog", "tickettags", "tickettemplatefields", "tickettemplatehistory", "tickettemplates", "tickets", "users", "webappfiles", "webappversions", "webapps", "workflowstates", "workflowtransitions"}
 
 // ticketResources names the ticket-kind resources: the Tickets anchor and
 // every ticket block (lowercased). Only these carry the transition, assign
 // and change_owner actions; any other resource with those actions would be
 // meaningless. Seeded roles holding write on a ticket kind also hold the
 // three, so existing behaviour is unchanged until an admin narrows a role.
-var ticketResources = map[string]bool{"accessrequests": true, "templatetickets": true, "tickets": true}
+var ticketResources = map[string]bool{"accessrequests": true, "conversations": true, "templatetickets": true, "tickets": true}
 
 // readOnlyResources names the resources the bootstrap seeds read-only for
 // system_admin (read + subscribe so the GUI binds and live-updates; never

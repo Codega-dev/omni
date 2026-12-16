@@ -24,6 +24,7 @@ table Tickets {
   path         ltree       filter sort
   parent_id    uuid    ?   ->Tickets.id  filter
   title        text        filter sort
+  description  text    ?
   owner_user_id  uuid    ?   ->Users.id  filter
 }
 
@@ -348,4 +349,42 @@ func TestTickets_EmptyExtension(t *testing.T) {
 		t.Errorf("epics read: %s", out)
 	}
 	h.queryOK(fmt.Sprintf(`mutation { deleteEpics(id: %q) }`, id))
+}
+
+// TestTickets_DescriptionLivesOnAnchor: description is an anchor field;
+// a value written through a kind's create lands on tickets.description,
+// reads back through both the anchor and the kind, and an update through
+// the kind moves it on the anchor.
+func TestTickets_DescriptionLivesOnAnchor(t *testing.T) {
+	h := newHarness(t, ticketTestDSL)
+	data := h.queryOK(`mutation { createRequirements(input: {title: "t", description: "body"}) { id description } }`)
+	id := jsonField(t, data, "createRequirements", "id")
+	if !strings.Contains(data, `"description":"body"`) {
+		t.Fatalf("create response: %s", data)
+	}
+	var desc *string
+	if err := h.pool.QueryRow(context.Background(),
+		`SELECT description FROM tickets WHERE id = $1`, id).Scan(&desc); err != nil {
+		t.Fatalf("anchor row: %v", err)
+	}
+	if desc == nil || *desc != "body" {
+		t.Fatalf("anchor description = %v", desc)
+	}
+	q1 := h.queryOK(`{ tickets { description } }`)
+	if !strings.Contains(q1, `"description":"body"`) {
+		t.Errorf("tickets query: %s", q1)
+	}
+	q2 := h.queryOK(`{ requirements { description } }`)
+	if !strings.Contains(q2, `"description":"body"`) {
+		t.Errorf("requirements query: %s", q2)
+	}
+	h.queryOK(fmt.Sprintf(`mutation { updateRequirements(id: %q, input: {description: "changed"}) { description } }`, id))
+	var desc2 *string
+	if err := h.pool.QueryRow(context.Background(),
+		`SELECT description FROM tickets WHERE id = $1`, id).Scan(&desc2); err != nil {
+		t.Fatalf("anchor row: %v", err)
+	}
+	if desc2 == nil || *desc2 != "changed" {
+		t.Fatalf("anchor description after update = %v", desc2)
+	}
 }

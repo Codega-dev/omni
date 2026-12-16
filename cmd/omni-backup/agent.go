@@ -41,7 +41,9 @@ func runAgent() error {
 	// Restore check must finish before signaling READY=1 so that omni.service
 	// and the plugin services start against a consistent database.
 	if err := restoreIfNeeded(client, st); err != nil {
-		log.Printf("restore: %v (continuing)", err)
+		// Stop here rather than go on: with an empty database the server
+		// would start blank and its backups would become the newest ones.
+		return fmt.Errorf("restore: %w", err)
 	}
 	if err := restorePaths(client); err != nil {
 		log.Printf("restore paths: %v (continuing)", err)

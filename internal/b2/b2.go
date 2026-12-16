@@ -1,5 +1,5 @@
 // Package b2 is a minimal Backblaze B2 native-API client shared by the backup
-// agent (dump upload / restore) and the provisioner (plugin RPM download).
+// agent (dump upload / restore) and the server (file storage).
 //
 // **invariant:** none — see individual exported symbols.
 package b2

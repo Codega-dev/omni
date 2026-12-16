@@ -356,6 +356,12 @@ func ticketAnchorField() ir.FieldDef {
 // resolves the relation to the kind's flattened view so the related row's
 // typed columns are selectable. Referencing any other ticket column is
 // rejected — only `id` is the stable, unique key.
+//
+// Transitional fold: an extension field whose name matches an anchor field
+// with the same base type and nullability is removed from the kind's fields
+// (folded into the anchor) instead of rejected. This exists so a plugin
+// fragment that still restates an anchor column keeps converging; remove
+// it once no fragment restates an anchor column.
 func (p *parser) validateTicketKinds() error {
 	anchor, anchorOK := p.schema.Tables[ir.TicketAnchorTable]
 	for _, name := range p.schema.TableNames() {
@@ -367,16 +373,39 @@ func (p *parser) validateTicketKinds() error {
 			return fmt.Errorf("%s: ticket %q requires a %q anchor table in the schema",
 				p.filename, name, ir.TicketAnchorTable)
 		}
+		// Transitional fold: an extension field that restates an anchor
+		// field with the same base type and nullability is not a shadow —
+		// it is the same column declared twice (a plugin fragment that
+		// still restates `description`, for instance). Drop it from the
+		// kind so the anchor's column wins and the flattened view keeps
+		// one column. This exists so a plugin fragment that still restates
+		// an anchor column keeps converging; remove it once no fragment
+		// restates an anchor column.
+		var kept []ir.FieldDef
 		for i := range t.Fields {
-			f := &t.Fields[i]
+			f := t.Fields[i]
 			if f.Name == "id" {
+				kept = append(kept, f)
 				continue
 			}
-			if _, clash := anchor.FieldsByName[f.Name]; clash {
-				return fmt.Errorf("%s: ticket %q field %q shadows a %s anchor column — rename it (the flattened view exposes both)",
-					p.filename, name, f.Name, ir.TicketAnchorTable)
+			af, clash := anchor.FieldsByName[f.Name]
+			if !clash {
+				kept = append(kept, f)
+				continue
 			}
+			if f.Type.Base == af.Type.Base && f.Nullable == af.Nullable {
+				// Folded into the anchor: skip.
+				continue
+			}
+			return fmt.Errorf("%s: ticket %q field %q shadows a %s anchor column — rename it (the flattened view exposes both)",
+				p.filename, name, f.Name, ir.TicketAnchorTable)
 		}
+		t.Fields = kept
+		t.FieldsByName = make(map[string]*ir.FieldDef, len(kept))
+		for i := range t.Fields {
+			t.FieldsByName[t.Fields[i].Name] = &t.Fields[i]
+		}
+		p.schema.Tables[name] = t
 	}
 	for _, fk := range p.fks {
 		ref := p.schema.Tables[fk.table].FieldsByName[fk.field].References

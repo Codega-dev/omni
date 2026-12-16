@@ -83,6 +83,7 @@ Read the orientation pages first; the rest is reference you can dip into.
   hot-reload.
 - **[Configuration](configuration.md)** — environment and ini configuration.
 - **[Deployment](deployment.md)** — the appliance model and the Docker Compose path for self-hosting.
+- **[Web apps](web-apps.md)** — versioned web app publishing: the live pointer, `POST /apps/publish`, and how `/` serves the main app.
 - **[Backup & recovery](backup-and-recovery.md)** — the backup strategy and restore
   drills.
 - **[Agent entry files](agent-entry-files.md)** — `CLAUDE.md` and `AGENTS.md` are pointers into this kb, kept so by `TestClaudeMdIsAPointer`.

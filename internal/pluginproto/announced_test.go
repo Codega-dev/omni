@@ -195,7 +195,10 @@ func TestAnnouncedFragment_ObjectivesContract(t *testing.T) {
 
 // TestAnnouncedFragment_SftTrainingsContract: run identity is required,
 // stage outputs are null until their stage runs, and holdout scores are
-// a typed table keyed by run — ported from the schema suite.
+// a typed table keyed by run — ported from the schema suite. The run's
+// description lives on the Tickets anchor, which every kind shares: the
+// fragment's restated description folds into the anchor, so it is not
+// among SftTrainings' own fields.
 func TestAnnouncedFragment_SftTrainingsContract(t *testing.T) {
 	s := mergedMCISchema(t)
 	byName := fieldsByName(mergedTable(t, s, "SftTrainings"))
@@ -203,10 +206,24 @@ func TestAnnouncedFragment_SftTrainingsContract(t *testing.T) {
 		"dataset", "base", "out_dir", "min_class_accuracy",
 		"holdout", "baseline_compile", "baseline_score",
 		"tuned_compile", "tuned_score", "worst_class", "worst_class_accuracy",
-		"misfits_open", "description",
+		"misfits_open",
 	} {
 		if _, ok := byName[name]; !ok {
 			t.Errorf("SftTrainings has no %s column — the field is unbindable in jsonb", name)
+		}
+	}
+	if _, ok := byName["description"]; ok {
+		t.Error("SftTrainings carries its own description column — it must fold into the Tickets anchor")
+	}
+	anchor := fieldsByName(mergedTable(t, s, "Tickets"))
+	if f, ok := anchor["description"]; !ok {
+		t.Error("Tickets anchor has no description column — every kind shares it there")
+	} else {
+		if f.Type.Base != "text" {
+			t.Errorf("Tickets.description is %s, want text", f.Type.Base)
+		}
+		if !f.Nullable {
+			t.Error("Tickets.description is NOT NULL, want nullable")
 		}
 	}
 	for _, name := range []string{"dataset", "base", "out_dir"} {

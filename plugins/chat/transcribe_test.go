@@ -204,17 +204,19 @@ func TestModelsReportsVoice(t *testing.T) {
 		t.Fatal(reason)
 	}
 
-	with := &server{cfg: cfg, voice: newTranscriber(parakeet.Fake{Text: "x"}, 1)}
+	with := &server{cfg: cfg, voice: newVoiceController(cfg, "")}
+	vc := with.voice
+	vc.setLoaded(newTranscriber(parakeet.Fake{Text: "x"}, 1), nil)
 	if voice, msg := decode(t, with); !voice || msg != "" {
 		t.Errorf("with a transcriber: voice=%v voice_message=%q, want true and empty", voice, msg)
 	}
 
-	without := &server{cfg: cfg, voiceMessage: "CHAT_VOICE_MODEL_DIR is not set"}
+	without := &server{cfg: cfg, voice: newVoiceController(cfg, "")}
 	if voice, msg := decode(t, without); voice || msg == "" {
 		t.Errorf("without a transcriber: voice=%v voice_message=%q, want false and a reason", voice, msg)
 	}
 	if voice, msg := decode(t, &server{cfg: cfg}); voice || msg == "" {
-		t.Errorf("without a transcriber or reason: voice=%v voice_message=%q, want false and a reason", voice, msg)
+		t.Errorf("without a transcriber or controller: voice=%v voice_message=%q, want false and a reason", voice, msg)
 	}
 }
 
@@ -226,23 +228,33 @@ func TestVoiceConfigIsOptional(t *testing.T) {
 	} {
 		cfg, reason := loadChatConfigFrom(values, map[string]string{})
 		if reason != "" {
-			t.Errorf("values %v: reason = %q, want none", values, reason)
+			t.Errorf("values %v: reason = %q", values, reason)
 		}
 		if cfg.VoiceModelDir != "" {
 			t.Errorf("values %v: VoiceModelDir = %q", values, cfg.VoiceModelDir)
 		}
-		v, closer, msg := loadVoice(cfg)
-		if v != nil || closer != nil || !strings.Contains(msg, "CHAT_VOICE_MODEL_DIR is not set") {
-			t.Errorf("loadVoice = %v, %v, %q; want no transcriber and the reason", v, closer != nil, msg)
+		vc := newVoiceController(cfg, "")
+		vc.start(context.Background())
+		if vc.IsLoaded() {
+			t.Errorf("values %v: voice loaded without a model directory or download", values)
+		}
+		msg := vc.Reason()
+		if !strings.Contains(msg, "CHAT_VOICE_DOWNLOAD") {
+			t.Errorf("values %v: reason %q does not name CHAT_VOICE_DOWNLOAD", values, msg)
 		}
 	}
-	// A directory that does not exist is no fault either: loadVoice reports
-	// it and chat still runs.
+	// A directory that does not exist is no fault either: with the
+	// download off the voice is off with a reason.
 	cfg, reason := loadChatConfigFrom(map[string]string{"CHAT_VOICE_MODEL_DIR": "/nonexistent/models"}, map[string]string{})
 	if reason != "" {
-		t.Errorf("missing dir: reason = %q, want none", reason)
+		t.Errorf("missing dir: reason = %q", reason)
 	}
-	if v, _, msg := loadVoice(cfg); v != nil || msg == "" {
-		t.Errorf("missing dir: loadVoice = %v, %q; want no transcriber and a reason", v, msg)
+	vc := newVoiceController(cfg, "")
+	vc.start(context.Background())
+	if vc.IsLoaded() {
+		t.Error("missing dir: voice loaded")
+	}
+	if msg := vc.Reason(); !strings.Contains(msg, "CHAT_VOICE_DOWNLOAD") {
+		t.Errorf("missing dir: reason %q does not name CHAT_VOICE_DOWNLOAD", msg)
 	}
 }

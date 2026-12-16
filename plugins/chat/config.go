@@ -119,9 +119,11 @@ type Config struct {
 	TurnTimeoutSecs int
 
 	// Voice (the transcribe handler) is optional: none of these is ever a
-	// configuration fault. An empty or unloadable VoiceModelDir leaves chat
-	// serving without transcribe; see loadVoice.
+	// configuration fault. With no model source, or a failed download,
+	// chat serves without the model; the controller and chat.models
+	// report the reason.
 	VoiceModelDir    string
+	VoiceDownload    bool
 	VoiceConcurrency int
 	ORTLibPath       string
 }
@@ -234,6 +236,7 @@ func loadChatConfigFrom(values map[string]string, secrets map[string]string) (Co
 		TurnTimeoutSecs: mapInt(values, "CHAT_TURN_TIMEOUT_SECS", defaultTurnTimeout),
 
 		VoiceModelDir:    get("CHAT_VOICE_MODEL_DIR"),
+		VoiceDownload:    mapBool(values, "CHAT_VOICE_DOWNLOAD", false),
 		VoiceConcurrency: mapInt(values, "CHAT_VOICE_CONCURRENCY", defaultVoiceConc),
 		ORTLibPath:       get("ORT_LIB_PATH"),
 	}
@@ -311,6 +314,21 @@ func mapInt(values map[string]string, key string, fallback int) int {
 }
 
 // mapFloat is the lenient float read for the running Config.
+// mapBool reads a bool ini value, falling back on unset or unparsable
+// input. Strict validation of the value lives in the ini schema and the
+// loadChatConfigFrom strict parse below.
+func mapBool(values map[string]string, key string, fallback bool) bool {
+	raw := strings.TrimSpace(values[key])
+	if raw == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return b
+}
+
 func mapFloat(values map[string]string, key string, fallback float64) float64 {
 	if raw := strings.TrimSpace(values[key]); raw != "" {
 		if f, err := strconv.ParseFloat(raw, 64); err == nil {
@@ -392,6 +410,7 @@ func declareValues(cfg Config) map[string]any {
 		"CHAT_REASONING_EFFORT":                      cfg.Default.ReasoningEffort,
 		"CHAT_STRONG_REASONING_EFFORT":               cfg.Strong.ReasoningEffort,
 		"CHAT_VOICE_MODEL_DIR":                       cfg.VoiceModelDir,
+		"CHAT_VOICE_DOWNLOAD":                        cfg.VoiceDownload,
 		"CHAT_VOICE_CONCURRENCY":                     cfg.VoiceConcurrency,
 		"ORT_LIB_PATH":                               cfg.ORTLibPath,
 	}

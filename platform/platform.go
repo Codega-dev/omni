@@ -43,6 +43,12 @@ func StateDirectory() string {
 	return first
 }
 
+// GitBashExePath returns the value Git Bash (the MSYS launcher) exports as
+// EXEPATH to every process it starts, pointing at the Git program directory
+// (for example C:\Program Files\Git\bin). It is returned exactly as read,
+// with no trimming or slash conversion, and is "" outside Git Bash.
+func GitBashExePath() string { return os.Getenv("EXEPATH") }
+
 // Environ returns a copy of the environment the process inherited, in
 // "KEY=value" form, for handing to a child process (exec.Cmd.Env), with
 // entries added, replaced or dropped as the child needs. It is never for

@@ -288,6 +288,60 @@ table "auditevents" {
   }
 }
 
+table "conversations" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+  }
+  column "model" {
+    null = true
+    type = text
+  }
+  column "open_scope" {
+    null = true
+    type = text
+  }
+  column "tab_order" {
+    null = true
+    type = bigint
+  }
+  column "summary" {
+    null = true
+    type = text
+  }
+  column "source_session_id" {
+    null = true
+    type = uuid
+  }
+  column "source_created_at" {
+    null = true
+    type = timestamptz
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "conversations_source_session_id_key" {
+    unique  = true
+    columns = [column.source_session_id]
+  }
+  index "conversations_id_idx" {
+    columns = [column.id]
+  }
+  index "conversations_open_scope_idx" {
+    columns = [column.open_scope]
+  }
+  index "conversations_tab_order_idx" {
+    columns = [column.tab_order]
+  }
+  foreign_key "conversations_id_fkey" {
+    columns     = [column.id]
+    ref_columns = [table.tickets.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+}
+
 table "fileacls" {
   schema = schema.public
   column "id" {
@@ -1984,10 +2038,6 @@ table "templatetickets" {
     null = false
     type = uuid
   }
-  column "description" {
-    null = true
-    type = text
-  }
   column "data" {
     null = false
     type = jsonb
@@ -2293,6 +2343,197 @@ table "ticketcommentmentions" {
     ref_columns = [table.users.column.id]
     on_update   = NO_ACTION
     on_delete   = NO_ACTION
+  }
+}
+
+table "ticketcommentturns" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "comment_id" {
+    null = false
+    type = uuid
+  }
+  column "ticket_id" {
+    null = false
+    type = uuid
+  }
+  column "role" {
+    null = false
+    type = text
+  }
+  column "turn" {
+    null = false
+    type = bigint
+  }
+  column "status" {
+    null = false
+    type = text
+  }
+  column "draft_body" {
+    null = true
+    type = text
+  }
+  column "thinking" {
+    null = true
+    type = text
+  }
+  column "tool_name" {
+    null = true
+    type = text
+  }
+  column "tool_call_id" {
+    null = true
+    type = text
+  }
+  column "tool_args" {
+    null = true
+    type = jsonb
+  }
+  column "tool_output" {
+    null = true
+    type = text
+  }
+  column "tool_outcome" {
+    null = true
+    type = text
+  }
+  column "tool_calls" {
+    null = true
+    type = jsonb
+  }
+  column "input_tokens" {
+    null = true
+    type = bigint
+  }
+  column "cached_input_tokens" {
+    null = true
+    type = bigint
+  }
+  column "output_tokens" {
+    null = true
+    type = bigint
+  }
+  column "cost_cents" {
+    null = true
+    type = bigint
+  }
+  column "model" {
+    null = true
+    type = text
+  }
+  column "tier" {
+    null = true
+    type = text
+  }
+  column "finish_reason" {
+    null = true
+    type = text
+  }
+  column "error" {
+    null = true
+    type = text
+  }
+  column "request_id" {
+    null = true
+    type = uuid
+  }
+  column "proposal_id" {
+    null = true
+    type = text
+  }
+  column "proposal_name" {
+    null = true
+    type = text
+  }
+  column "proposal_summary" {
+    null = true
+    type = text
+  }
+  column "proposal_detail" {
+    null = true
+    type = text
+  }
+  column "source_created_at" {
+    null = true
+    type = timestamptz
+  }
+  column "created_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "updated_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "ticketcommentturns_comment_id_key" {
+    unique  = true
+    columns = [column.comment_id]
+  }
+  index "ticketcommentturns_group_id_idx" {
+    columns = [column.group_id]
+  }
+  index "ticketcommentturns_ticket_id_idx" {
+    columns = [column.ticket_id]
+  }
+  index "ticketcommentturns_role_idx" {
+    columns = [column.role]
+  }
+  index "ticketcommentturns_turn_idx" {
+    columns = [column.turn]
+  }
+  index "ticketcommentturns_status_idx" {
+    columns = [column.status]
+  }
+  index "ticketcommentturns_tool_outcome_idx" {
+    columns = [column.tool_outcome]
+  }
+  index "ticketcommentturns_tool_args_gin" {
+    type    = GIN
+    columns = [column.tool_args]
+  }
+  index "ticketcommentturns_tool_calls_gin" {
+    type    = GIN
+    columns = [column.tool_calls]
+  }
+  foreign_key "ticketcommentturns_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "ticketcommentturns_comment_id_fkey" {
+    columns     = [column.comment_id]
+    ref_columns = [table.ticketcomments.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "ticketcommentturns_ticket_id_fkey" {
+    columns     = [column.ticket_id]
+    ref_columns = [table.tickets.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  check "ticketcommentturns_role_enum" {
+    expr = "role IN ('user', 'assistant', 'thinking', 'tool', 'approval', 'system')"
+  }
+  check "ticketcommentturns_status_enum" {
+    expr = "status IN ('streaming', 'done', 'error', 'stopped')"
+  }
+  check "ticketcommentturns_tool_outcome_enum" {
+    expr = "tool_outcome IN ('running', 'ok', 'error', 'declined')"
   }
 }
 
@@ -2933,6 +3174,10 @@ table "tickets" {
     null = false
     type = text
   }
+  column "description" {
+    null = true
+    type = text
+  }
   column "state_id" {
     null = true
     type = uuid
@@ -3101,6 +3346,195 @@ table "users" {
   }
   check "users_kind_enum" {
     expr = "kind IN ('human', 'plugin', 'service')"
+  }
+}
+
+table "webappfiles" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "version_id" {
+    null = false
+    type = uuid
+  }
+  column "path" {
+    null = false
+    type = text
+  }
+  column "filename" {
+    null = false
+    type = text
+  }
+  column "mime_type" {
+    null = false
+    type = text
+  }
+  column "size_bytes" {
+    null = false
+    type = bigint
+  }
+  column "content_hash" {
+    null = true
+    type = text
+  }
+  column "storage_key" {
+    null = false
+    type = text
+  }
+  column "confirmed_at" {
+    null = true
+    type = timestamptz
+  }
+  column "uploaded_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "supersedes_id" {
+    null = true
+    type = uuid
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "webappfiles_group_id_idx" {
+    columns = [column.group_id]
+  }
+  index "webappfiles_version_id_idx" {
+    columns = [column.version_id]
+  }
+  index "webappfiles_supersedes_id_idx" {
+    columns = [column.supersedes_id]
+  }
+  foreign_key "webappfiles_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webappfiles_version_id_fkey" {
+    columns     = [column.version_id]
+    ref_columns = [table.webappversions.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webappfiles_supersedes_id_fkey" {
+    columns     = [column.supersedes_id]
+    ref_columns = [table.webappfiles.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+}
+
+table "webappversions" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "label" {
+    null = true
+    type = text
+  }
+  column "created_by" {
+    null = false
+    type = uuid
+  }
+  column "published_at" {
+    null = true
+    type = timestamptz
+  }
+  column "created_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "updated_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "webappversions_group_id_idx" {
+    columns = [column.group_id]
+  }
+  index "webappversions_created_by_idx" {
+    columns = [column.created_by]
+  }
+  foreign_key "webappversions_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webappversions_created_by_fkey" {
+    columns     = [column.created_by]
+    ref_columns = [table.users.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+}
+
+table "webapps" {
+  schema = schema.public
+  column "id" {
+    null = false
+    type = uuid
+    default = sql("gen_random_uuid()")
+  }
+  column "group_id" {
+    null = false
+    type = uuid
+  }
+  column "live_version_id" {
+    null = true
+    type = uuid
+  }
+  column "created_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  column "updated_at" {
+    null = false
+    type = timestamptz
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  index "webapps_group_id_key" {
+    unique  = true
+    columns = [column.group_id]
+  }
+  index "webapps_live_version_id_idx" {
+    columns = [column.live_version_id]
+  }
+  foreign_key "webapps_group_id_fkey" {
+    columns     = [column.group_id]
+    ref_columns = [table.groups.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
+  }
+  foreign_key "webapps_live_version_id_fkey" {
+    columns     = [column.live_version_id]
+    ref_columns = [table.webappversions.column.id]
+    on_update   = NO_ACTION
+    on_delete   = NO_ACTION
   }
 }
 

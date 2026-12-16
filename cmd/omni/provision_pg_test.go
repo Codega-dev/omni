@@ -82,8 +82,8 @@ func TestEnsurePostgresWith_FreshBox(t *testing.T) {
 	if len(f.runs) == 0 {
 		t.Fatal("fresh box ran nothing; want initdb first")
 	}
-	if got := f.runs[0]; len(got) != 2 || got[0] != pgSetupBin || got[1] != "--initdb" {
-		t.Errorf("first run = %v, want [%s --initdb]", got, pgSetupBin)
+	if got := f.runs[0]; len(got) != 2 || got[0] != pgSetupBin || got[1] != "initdb" {
+		t.Errorf("first run = %v, want [%s initdb]", got, pgSetupBin)
 	}
 	// Drives the PGDG unit, never the bare distro one.
 	if got := f.runArgs(pgUnit); len(got) == 0 {

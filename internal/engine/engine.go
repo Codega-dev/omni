@@ -23,6 +23,7 @@ import (
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/eventbus"
 	"example.com/omni/internal/permissions"
+	"example.com/omni/internal/storage"
 	"example.com/omni/internal/ticketmigrate"
 )
 
@@ -311,6 +312,18 @@ func (e *Engine) LocalFileHandlers() map[string]http.Handler {
 // auth chain.
 func (e *Engine) DriveFileHandlers() map[string]http.Handler {
 	return e.storages.FederatedHandlers()
+}
+
+// FileStorage returns the storage backend one file block declared, keyed
+// the way BuildFileStorages keys them: the DSL table name, then the
+// adapter name from its @storage directive. cmd/omni's web app publish
+// route reads version bytes through it; nil when the block or adapter is
+// absent.
+func (e *Engine) FileStorage(table, adapter string) storage.Storage {
+	if inner, ok := e.storages[table]; ok {
+		return inner[adapter]
+	}
+	return nil
 }
 
 // HTTPHandler returns the http.Handler that serves POST /query (or

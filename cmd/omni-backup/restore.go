@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"example.com/omni/internal/b2"
@@ -104,14 +105,66 @@ func saveState(st *localState) error {
 	return os.Rename(tmp, cfg.StateFile)
 }
 
+// dbExistsSQL reports whether a database exists.
+const dbExistsSQL = "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '%s')"
+
+// dbHasTablesSQL reports whether the database holds any table of its own
+// (tables an extension created do not count).
+const dbHasTablesSQL = `SELECT EXISTS (
+  SELECT 1 FROM pg_class c
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+     AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                      WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'))`
+
+// databaseInUseFunc reports whether the database already holds tables. A
+// variable so tests can answer without a server.
+var databaseInUseFunc = func() (bool, error) {
+	ask := func(db, sql string) (bool, error) {
+		out, err := exec.Command(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w",
+			"-X", "-A", "-t", "-d", db, "-c", sql).CombinedOutput()
+		if err != nil {
+			return false, fmt.Errorf("%w: %s", err, out)
+		}
+		switch v := strings.TrimSpace(string(out)); v {
+		case "t":
+			return true, nil
+		case "f":
+			return false, nil
+		default:
+			return false, fmt.Errorf("unexpected answer %q", v)
+		}
+	}
+	exists, err := ask("postgres", fmt.Sprintf(dbExistsSQL, cfg.PGDatabase))
+	if err != nil || !exists {
+		return false, err
+	}
+	return ask(cfg.PGDatabase, dbHasTablesSQL)
+}
+
+// performRestoreFunc is performRestore; tests replace it.
+var performRestoreFunc = performRestore
+
+// restoreIfNeeded restores the newest backup into a box whose database is
+// empty, and only then. It runs at every start of the agent, so on a live
+// box it must do nothing: replacing a database in use would throw away
+// everything written since the last backup. When it cannot tell, it does not
+// restore.
 func restoreIfNeeded(client blobStore, st *localState) error {
+	inUse, err := databaseInUseFunc()
+	if err != nil {
+		return fmt.Errorf("cannot tell whether the database is empty, so not restoring: %w", err)
+	}
+	if inUse {
+		log.Println("restore: the database already holds data, nothing to restore")
+		return nil
+	}
 	// Find the most recent backup across all tiers.
 	var latest *b2.File
 	for _, t := range gfsTiers {
 		f, err := client.LatestFile(cfg.B2Prefix + "/db/" + t.name + "/")
 		if err != nil {
-			log.Printf("restore check/%s: %v", t.name, err)
-			continue
+			// A tier that cannot be listed may hold the newest backup.
+			return fmt.Errorf("look for %s backups: %w", t.name, err)
 		}
 		if f != nil && (latest == nil || f.UploadTimestamp > latest.UploadTimestamp) {
 			latest = f
@@ -121,17 +174,12 @@ func restoreIfNeeded(client blobStore, st *localState) error {
 		log.Println("restore: no backup found in B2, starting fresh")
 		return nil
 	}
-	latestTS := time.UnixMilli(latest.UploadTimestamp)
-	if !st.LastRestoreAt.IsZero() && !latestTS.After(st.LastRestoreAt) {
-		log.Println("restore: local state is current")
-		return nil
-	}
 	log.Printf("restore: downloading %s", latest.FileName)
 	data, err := client.Download(latest.FileName)
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	if err := performRestore(data); err != nil {
+	if err := performRestoreFunc(data); err != nil {
 		return err
 	}
 	st.LastRestoreAt = time.Now()
@@ -140,51 +188,96 @@ func restoreIfNeeded(client blobStore, st *localState) error {
 	return nil
 }
 
+// ownBySQL gives every table, view, sequence and routine in public, except
+// what an extension created, to the server's role. The server connects as that
+// role and can use only what it owns, and the dump may come from a machine
+// where another role owned everything.
+const ownBySQL = `DO $$ DECLARE r record; BEGIN
+  FOR r IN
+    SELECT c.oid::regclass AS name, CASE c.relkind WHEN 'v' THEN 'VIEW'
+             WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind
+      FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i'))
+  LOOP EXECUTE format('ALTER %s %s OWNER TO "omni-app"', r.kind, r.name); END LOOP;
+  FOR r IN
+    SELECT p.oid::regprocedure AS name FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+  LOOP EXECUTE format('ALTER ROUTINE %s OWNER TO "omni-app"', r.name); END LOOP;
+END $$`
+
+// performRestore loads a dump into a side database and puts it in place of
+// the (empty) one only when every step worked, so an interrupted restore is
+// simply tried again at the next start.
 func performRestore(data []byte) error {
-	pg := func(extra ...string) []string {
-		return append([]string{"-h", cfg.PGHost, "-U", cfg.PGUser, "-w"}, extra...)
-	}
-	// Terminate connections and drop/recreate the database owned by omni-app.
-	for _, sql := range []string{
-		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='" + cfg.PGDatabase + "' AND pid<>pg_backend_pid()",
-		"DROP DATABASE IF EXISTS " + cfg.PGDatabase,
-		"CREATE DATABASE " + cfg.PGDatabase + ` OWNER "omni-app"`,
-	} {
-		cmd := exec.Command(pgBin("psql"), pg("-d", "postgres", "-c", sql)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("restore pre-step: %w: %s", err, out)
+	side := cfg.PGDatabase + "_restore"
+	conn := []string{"-h", cfg.PGHost, "-U", cfg.PGUser, "-w"}
+	psql := func(db, sql string) error {
+		args := append(append([]string{}, conn...), "-X", "-v", "ON_ERROR_STOP=1", "-d", db, "-c", sql)
+		if out, err := exec.Command(pgBin("psql"), args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("%q: %w: %s", sql, err, out)
 		}
+		return nil
 	}
-	// TimescaleDB-aware restore: extensions must exist before pg_restore.
-	// TimescaleDB is required on an appliance; only the pre/post restore
-	// hooks are tolerated.
-	for _, sql := range []string{
-		"CREATE EXTENSION IF NOT EXISTS ltree",
-		"CREATE EXTENSION IF NOT EXISTS timescaledb",
-		"SELECT timescaledb_pre_restore()",
+	want, err := dumpTimescaleVersion(data)
+	if err != nil {
+		return err
+	}
+	out, err := exec.Command(pgBin("psql"), append(append([]string{}, conn...), "-X", "-A", "-t", "-d", "postgres",
+		"-c", "SELECT default_version FROM pg_available_extensions WHERE name = 'timescaledb'")...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("read the installed TimescaleDB version: %w: %s", err, out)
+	}
+	installed := strings.TrimSpace(string(out))
+	if want == "" {
+		want = installed
+	}
+	if want != installed {
+		if newerVersion(want, installed) {
+			return fmt.Errorf("the backup needs TimescaleDB %s and this server has %s: update the TimescaleDB package, then start omni-backup again", want, installed)
+		}
+		log.Printf("restore: the backup was taken with TimescaleDB %s and this server has %s: loading it under %s, then updating", want, installed, want)
+		remove, err := placeTimescale(want)
+		if err != nil {
+			return err
+		}
+		defer remove()
+	}
+	for _, step := range [][2]string{
+		{"postgres", "DROP DATABASE IF EXISTS " + side},
+		{"postgres", "CREATE DATABASE " + side + ` OWNER "omni-app"`},
+		{side, "CREATE EXTENSION IF NOT EXISTS ltree"},
+		{side, "CREATE EXTENSION timescaledb VERSION '" + want + "'"},
+		{side, "SELECT timescaledb_pre_restore()"},
 	} {
-		cmd := exec.Command(pgBin("psql"), pg("-d", cfg.PGDatabase, "-c", sql)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			if sql == "SELECT timescaledb_pre_restore()" {
-				continue
-			}
-			return fmt.Errorf("restore extension step: %w: %s", err, out)
+		if err := psql(step[0], step[1]); err != nil {
+			return fmt.Errorf("restore prepare: %w", err)
 		}
 	}
 	var stderr bytes.Buffer
-	cmd := exec.Command(pgBin("pg_restore"), pg("-d", cfg.PGDatabase, "--no-owner", "--no-acl")...)
+	cmd := exec.Command(pgBin("pg_restore"), append(append([]string{}, conn...), "-d", side, "--no-owner", "--no-acl")...)
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("pg_restore: %w: %s", err, stderr.String())
 	}
-	cmd = exec.Command(pgBin("psql"), pg("-d", cfg.PGDatabase, "-c", "SELECT timescaledb_post_restore()")...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		_ = out // ignored when timescaledb is not in use
-	}
-	cmd = exec.Command(pgBin("psql"), pg("-d", cfg.PGDatabase, "-c", `GRANT ALL ON SCHEMA public TO "omni-app"`)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("restore grant: %w: %s", err, out)
+	for _, step := range [][2]string{
+		{side, "SELECT timescaledb_post_restore()"},
+		// Nothing to do when the versions already match. It must be the first
+		// command of its session, which psql -X -c makes it.
+		{side, "ALTER EXTENSION timescaledb UPDATE"},
+		{side, `GRANT ALL ON SCHEMA public TO "omni-app"`},
+		{side, ownBySQL},
+		{"postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('" + cfg.PGDatabase + "', '" + side + "') AND pid <> pg_backend_pid()"},
+		{"postgres", "DROP DATABASE IF EXISTS " + cfg.PGDatabase},
+		{"postgres", "ALTER DATABASE " + side + " RENAME TO " + cfg.PGDatabase},
+	} {
+		if err := psql(step[0], step[1]); err != nil {
+			return fmt.Errorf("restore finish: %w", err)
+		}
 	}
 	return nil
 }

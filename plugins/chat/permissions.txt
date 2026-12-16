@@ -8,3 +8,21 @@ write aicalls
 # (fragment channel family); the approval of the fragment grants the
 # publish, and the manifest states it so the static check sees it.
 write channel:chat.*
+# The ticket chat path (ticket_id turns) reads and writes core's ticket
+# tables under the plugin's own key: the thread's comments and turn
+# rows, the reply comment's body, and the Conversations ticket's state
+# moves and model. The person's writes — the ticket create, the person's
+# comments, the attachments — run under the caller's grants instead,
+# from [chat_user] in roles.txt. The states resolve by kind and name,
+# so the plugin also reads the workflow states themselves.
+read tickets
+read conversations
+write conversations
+transition conversations
+read ticketcomments
+write ticketcomments
+read ticketcommentturns
+write ticketcommentturns
+read ticketattachments
+write ticketattachments
+read workflowstates

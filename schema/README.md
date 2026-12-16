@@ -23,6 +23,7 @@ parses when it runs without a DDL pool. One function, three consumers.
 | `core-auth.dsl` | identity, access control, billing |
 | `core-audit.dsl` | compliance trail — server-owned append-only AuditEvents (engine core, never a plugin) |
 | `core-collab.dsl` | the `doc.*` ephemeral channel garnish's collaborative editor rides on (plugins declare their own channels in their fragments) |
+| `core-conversations.dsl` | the Conversations chat ticket and TicketCommentTurns — the chat facts a model-written comment carries |
 | `core-files.dsl` | the `file` primitive — folder tree and ACLs |
 | `core-plugins.dsl` | observed plugin registrations and their health series |
 | `core-tickets.dsl` | the ticket primitive — anchor, workflow, comments, attachments, links, tags, templates |

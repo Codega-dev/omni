@@ -82,6 +82,17 @@ func TestNotifySocketAndStateDirectory(t *testing.T) {
 	}
 }
 
+func TestGitBashExePath(t *testing.T) {
+	t.Setenv("EXEPATH", `C:\Program Files\Git\bin`)
+	if got := GitBashExePath(); got != `C:\Program Files\Git\bin` {
+		t.Errorf("GitBashExePath = %q, want verbatim value", got)
+	}
+	t.Setenv("EXEPATH", "")
+	if got := GitBashExePath(); got != "" {
+		t.Errorf("GitBashExePath unset = %q, want empty", got)
+	}
+}
+
 // TestEnvironIsACopy: a caller building a child's environment edits its own
 // slice, never the process environment.
 func TestEnvironIsACopy(t *testing.T) {
