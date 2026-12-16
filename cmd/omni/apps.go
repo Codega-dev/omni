@@ -403,6 +403,38 @@ func appOrigin(publicOrigin, handle, domain string) string {
 	return origin
 }
 
+// appClientOriginLookup answers, for an OAuth client id, the origin of the
+// group app whose webapps row carries that client_id — the client publish
+// created for the app, so an authorize request from it may only ask for
+// that app's origin. A client no app row names is not an app's client; so
+// is one whose group was deleted or lost its handle: that app is not
+// served anywhere and its flow must stop. Group apps off (empty domain)
+// answers not ok without touching the database.
+func appClientOriginLookup(db appPublishDB, publicOrigin, appsDomain string) func(context.Context, string) (string, bool, error) {
+	return func(ctx context.Context, clientID string) (string, bool, error) {
+		if appsDomain == "" || clientID == "" {
+			return "", false, nil
+		}
+		var handle string
+		err := db.QueryRow(ctx,
+			`SELECT coalesce(g.handle, '') FROM webapps wa JOIN groups g ON g.id = wa.group_id WHERE wa.client_id = $1`,
+			clientID).Scan(&handle)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("apps: app client lookup: %w", err)
+		}
+		if handle == "" {
+			return "", false, nil
+		}
+		if origin := appOrigin(publicOrigin, handle, appsDomain); origin != "" {
+			return origin, true, nil
+		}
+		return "", false, nil
+	}
+}
+
 // validDNSLabel reports whether h is a valid DNS label: 1-63 characters
 // of lowercase letters, digits and interior hyphens (RFC 1035). Group
 // handles are constrained further by the groups plane; this is the check

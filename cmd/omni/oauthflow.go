@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -113,6 +114,19 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 		oauthPage(w, http.StatusBadRequest, "Redirect not registered", "The application asked to return to an address it did not register.")
 		return
 	}
+	// An app's client asks for its app's origin and nothing else; every other
+	// client asks for <origin>/mcp. The lookup also decides whether a
+	// redirect on omni's own hosts belongs to this client at all.
+	appOrigin, isApp, appErr := o.appClientOf(r.Context(), client.ClientID)
+	if appErr != nil {
+		o.log.Error("oauth: app client lookup failed", "err", appErr, "client_id", client.ClientID)
+		oauthPage(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
+		return
+	}
+	if !o.redirectOwnedByClient(isApp, appOrigin, redirectURI) {
+		oauthPage(w, http.StatusBadRequest, "Redirect not allowed", "The application asked to return to an address on omni's own hosts; only the app that owns an address may be sent there.")
+		return
+	}
 	refuse := func(code, desc string) {
 		oauthRedirect(w, r, redirectURI, url.Values{"error": {code}, "error_description": {desc}}, state)
 	}
@@ -129,6 +143,11 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	case state == "":
 		refuse("invalid_request", "state is required")
 		return
+	case isApp:
+		if q.Get("resource") != appOrigin {
+			refuse("invalid_target", "resource must be "+appOrigin)
+			return
+		}
 	case q.Get("resource") != o.resource():
 		refuse("invalid_target", "resource must be "+o.resource())
 		return
@@ -140,6 +159,40 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	})
 	setOAuthCookie(w, oauthPendingCookie, o.oidc.sealBytes(payload), oauthPendingTTL, httpsOrigin(o.origin))
 	o.signIn(w, r, client.Name)
+}
+
+// appClientOf answers, for a client id, the origin of the group app whose
+// OAuth client it is. A nil lookup — group apps off, tests — answers
+// ok=false: every client is an ordinary one.
+func (o *oauthServer) appClientOf(ctx context.Context, clientID string) (string, bool, error) {
+	if o.appClientOrigin == nil {
+		return "", false, nil
+	}
+	return o.appClientOrigin(ctx, clientID)
+}
+
+// redirectOwnedByClient reports whether a client may be sent back to
+// redirectURI. An address on omni's own hosts belongs to omni, not to a
+// registered client: a host under the apps domain may only receive the code
+// of the app client whose origin it is, and the public origin's own
+// host:port belongs to no app client at all. Everywhere else the registered
+// list — already checked — decides.
+func (o *oauthServer) redirectOwnedByClient(isApp bool, appOrigin, redirectURI string) bool {
+	u, err := url.Parse(redirectURI)
+	if err != nil || u.Host == "" {
+		return true // oauthRedirectMatch has already refused it
+	}
+	if underAppsDomain(u.Hostname(), o.appsDomain) {
+		if !isApp {
+			return false
+		}
+		p, err := url.Parse(appOrigin)
+		return err == nil && originOf(u) == originOf(p)
+	}
+	if p, err := url.Parse(o.origin); err == nil && p.Host != "" && hostPort(u) == hostPort(p) {
+		return false
+	}
+	return true
 }
 
 // signInPage is the chooser shown when more than one way to sign in exists.

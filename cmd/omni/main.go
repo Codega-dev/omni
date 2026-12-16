@@ -1328,8 +1328,15 @@ func main() {
 		http.Handle("GET /.well-known/oauth-protected-resource", obs.HTTPMiddleware("oauth-resource-metadata", http.HandlerFunc(oauthMeta.protectedResource)))
 		http.Handle("GET /.well-known/oauth-authorization-server", obs.HTTPMiddleware("oauth-server-metadata", http.HandlerFunc(oauthMeta.authorizationServer)))
 		mcpChain = oauthMeta.challenge(mcpChain)
+		// The OAuth server refuses to hand codes to omni's own hosts: an
+		// app's client asks for its app's origin alone (see oauthflow.go),
+		// self-registration never names an address on those hosts (see
+		// oauthregister.go), and the login hand-off never reaches one
+		// unless OAUTH_ALLOWED_REDIRECTS lists it (see oidc.go).
+		appsDomain := strings.ToLower(strings.TrimSpace(cfg.AppsDomain))
 		oauthSrv := &oauthServer{oauthMetadata: oauthMeta, store: pgOAuthStore{db: pool}, log: obs.Logger,
-			oidc: oidc, authenticate: authenticator.Authenticate, issuer: issuer, userState: versionLookup(pool), auditDB: pool}
+			oidc: oidc, authenticate: authenticator.Authenticate, issuer: issuer, userState: versionLookup(pool), auditDB: pool,
+			appsDomain: appsDomain, appClientOrigin: appClientOriginLookup(pool, oauthMeta.origin, appsDomain)}
 		appOAuthServer = oauthSrv
 		http.Handle("GET /oauth/authorize", obs.HTTPMiddleware("oauth-authorize", http.HandlerFunc(oauthSrv.authorize)))
 		http.Handle("GET /oauth/continue", obs.HTTPMiddleware("oauth-continue", http.HandlerFunc(oauthSrv.continueFlow)))

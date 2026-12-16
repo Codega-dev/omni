@@ -48,6 +48,7 @@ type oidcHandler struct {
 	issuer        *auth.Issuer
 	pool          *pgxpool.Pool
 	allowRedirect []string // additional permitted redirect prefixes (loopback is always allowed)
+	appsDomain    string   // lowercased OMNI_APPS_DOMAIN: its hosts are group app hosts, refused unless allow-listed
 	cookieKey     []byte   // per-process HMAC key sealing the state cookie
 	log           *slog.Logger
 	// redirectBase is the server's public origin (OAUTH_REDIRECT_BASE);
@@ -124,6 +125,7 @@ func newOIDCHandler(ctx context.Context, pool *pgxpool.Pool, issuer *auth.Issuer
 		issuer:        issuer,
 		pool:          pool,
 		allowRedirect: splitNonEmpty(cfg.OAuthAllowedRedirects),
+		appsDomain:    strings.ToLower(strings.TrimSpace(cfg.AppsDomain)),
 		cookieKey:     key,
 		redirectBase:  redirectBase,
 		log:           log,
@@ -790,7 +792,8 @@ func (h *oidcHandler) linkIdentity(ctx context.Context, userID, provider string,
 // redirectAllowed gates the post-login redirect target. Loopback addresses are
 // always permitted (RFC 8252 native-app pattern); any other target must match a
 // configured OAUTH_ALLOWED_REDIRECTS prefix. An open redirect here would leak the
-// minted JWT, so the default is closed.
+// minted JWT, so the default is closed. A host under OMNI_APPS_DOMAIN is an app
+// host: only an allow-listed one receives the hand-off, never a group app.
 func (h *oidcHandler) redirectAllowed(redirect string) bool {
 	if redirect == oauthContinuePath {
 		return true // the OAuth consent page on this server, reached with a cookie not a token
@@ -801,6 +804,17 @@ func (h *oidcHandler) redirectAllowed(redirect string) bool {
 	}
 	if isLoopbackRedirect(redirect) {
 		return true
+	}
+	if underAppsDomain(target.Hostname(), h.appsDomain) {
+		// The apps domain or a host beneath it: the legacy token hand-off
+		// must never deliver a credential to a group app, so only an exact
+		// OAUTH_ALLOWED_REDIRECTS entry admits one.
+		for _, allowed := range h.allowRedirect {
+			if redirectMatches(target, allowed) {
+				return true
+			}
+		}
+		return false
 	}
 	for _, allowed := range h.allowRedirect {
 		if redirectMatches(target, allowed) {

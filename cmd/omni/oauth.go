@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"example.com/omni/internal/auth"
@@ -41,6 +42,13 @@ type oauthServer struct {
 	userState func(ctx context.Context, userID string) (int, error)
 	// auditDB receives the trail rows; nil records nothing.
 	auditDB adminAuditDB
+	// appsDomain is the lowercased OMNI_APPS_DOMAIN: the domain group apps
+	// take their hosts from. Empty means group apps are off.
+	appsDomain string
+	// appClientOrigin answers, for an OAuth client id, the origin of the
+	// group app that client belongs to, ok=false when the client is not an
+	// app's client. Nil behaves like empty: no client is an app's.
+	appClientOrigin func(ctx context.Context, clientID string) (origin string, ok bool, err error)
 }
 
 // oauthMetadata holds the public origin the discovery documents derive from.
@@ -121,4 +129,44 @@ func writeOAuthJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// underAppsDomain reports whether host is the apps domain itself or a host
+// beneath it — an address the group apps own. An empty domain (group apps
+// off) answers false for every host.
+func underAppsDomain(host, appsDomain string) bool {
+	if appsDomain == "" {
+		return false
+	}
+	host = strings.ToLower(host)
+	return host == appsDomain || strings.HasSuffix(host, "."+appsDomain)
+}
+
+// originOf returns u's origin — lowercased scheme, host and port, the port
+// dropped when it is the scheme's default — so two spellings of one origin
+// compare equal.
+func originOf(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		return strings.ToLower(u.Scheme) + "://" + host
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return strings.ToLower(u.Scheme) + "://" + host
+}
+
+// hostPort returns u's host with its non-default port, lowercased: the two
+// spellings of one host:port compare equal whatever the scheme.
+func hostPort(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		return host
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return host
 }
