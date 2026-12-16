@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/omni/gen/ir"
 	"example.com/omni/internal/auth"
@@ -584,4 +585,126 @@ type errorDB struct{}
 
 func (errorDB) QueryRow(context.Context, string, ...any) pgx.Row {
 	return fakeRow{scan: func(...any) error { return errors.New("connection lost") }}
+}
+
+// auditTrailDB captures the trail rows the engine's recorder issues — the
+// recorder-DB style internal/engine's own audit tests use. Inserts resolve
+// with a fixed row id; Exec (the pg_notify publish) is recorded too.
+type auditTrailDB struct {
+	stmts []string
+	args  [][]any
+}
+
+func (f *auditTrailDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	f.stmts = append(f.stmts, sql)
+	f.args = append(f.args, args)
+	return pgconn.CommandTag{}, nil
+}
+
+func (f *auditTrailDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	f.stmts = append(f.stmts, sql)
+	f.args = append(f.args, args)
+	return fakeRow{scan: func(dest ...any) error {
+		*(dest[0].(*string)) = "audit-row"
+		return nil
+	}}
+}
+
+// appAuditDDL is the scratch database's schema for TestAppAuditSource: the
+// one scoped table the mutation writes.
+var appAuditDDL = []string{
+	`CREATE TABLE widgets(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text, group_id uuid)`,
+}
+
+// TestAppAuditSource: a write made with an app token on the app host
+// leaves an audit row whose source is "app" and whose message names the
+// group's handle. The engine runs over a scratch database; the trail
+// recorder writes into the fake above, so the row's columns are read
+// straight off the INSERT's arguments.
+func TestAppAuditSource(t *testing.T) {
+	pool := sharedScratchDB(t, "omni_appaudit_test", appAuditDDL)
+
+	fields := []ir.FieldDef{
+		{Name: "id", Type: ir.FieldType{Base: "uuid"}, PrimaryKey: true},
+		{Name: "name", Type: ir.FieldType{Base: "text"}},
+		{Name: "group_id", Type: ir.FieldType{Base: "uuid"}, Nullable: true},
+	}
+	byName := make(map[string]*ir.FieldDef, len(fields))
+	for i := range fields {
+		byName[fields[i].Name] = &fields[i]
+	}
+	// The one table an app may write: scoped, so its create is a
+	// bound-safe root field.
+	irSchema := ir.Schema{Tables: map[string]ir.TableDef{
+		"Widgets": {Name: "Widgets", Fields: fields, FieldsByName: byName, Directives: ir.TableDirectives{Scoped: true}},
+	}}
+	trail := &auditTrailDB{}
+	eng, err := engine.New(engine.Config{IR: irSchema, Pool: pool, Audit: &engine.AuditConfig{DB: trail, Log: slog.Default()}})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+
+	route := appRoute{
+		groupID:  "g-accounting",
+		handle:   "accounting",
+		name:     "Accounting",
+		clientID: "client-accounting",
+		origin:   appOrigin(appHostPublic, "accounting", appHostDomain),
+	}
+	iss := auth.NewIssuer([]byte("test-secret"), time.Hour)
+	appToken, err := iss.IssueFor(auth.User{ID: "u-app", PermissionVersion: 3, Kind: "human"}, time.Hour, route.origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := func(context.Context, string) (int, error) { return 3, nil }
+	authn := auth.NewAuthenticator(iss, versions, nil)
+	registry := newAppHosts(appHostDomain)
+	registry.Set(route)
+	authn.SetBoundLookup(appBoundLookup(registry, appBoundFakeDB{path: "system.accounting", handle: "accounting", found: true}))
+
+	live := &liveApps{}
+	live.SetGroup(route.groupID, t.TempDir())
+	handler := appHostHandler(route, appHostDeps{
+		eng:             eng,
+		limiter:         newRateLimiter(nil, time.Now, nil),
+		authenticator:   authn,
+		obs:             observability.New(io.Discard, slog.LevelInfo),
+		live:            live,
+		publicOrigin:    appHostPublic,
+		queryReplyLimit: 1 << 20,
+		log:             slog.Default(),
+	})
+
+	body := `{"query":"mutation { createWidgets(input: {name: \"app write\", groupId: \"11111111-1111-1111-1111-111111111111\"}) { id name } }"}`
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, bearer("/query", body, appToken))
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /query: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), `"errors"`) {
+		t.Fatalf("mutation failed: %s", w.Body.String())
+	}
+
+	var row []any
+	for i, s := range trail.stmts {
+		if strings.Contains(s, "INSERT INTO auditevents") {
+			row = trail.args[i]
+			break
+		}
+	}
+	if row == nil {
+		t.Fatalf("no trail row written; statements: %v", trail.stmts)
+	}
+	// auditInsertSQL's columns in order: actor_id, actor_kind, actor_name,
+	// action, resource_type, resource_id, group_id, before, after, result,
+	// message, source, request_ip, via_id.
+	if got := row[9]; got != "ok" {
+		t.Errorf("result = %v, want ok", got)
+	}
+	if got, _ := row[10].(string); !strings.Contains(got, "accounting") {
+		t.Errorf("message = %v, want it to name the group's handle", row[10])
+	}
+	if got, _ := row[11].(string); got != "app" {
+		t.Errorf("source = %v, want app", row[11])
+	}
 }
