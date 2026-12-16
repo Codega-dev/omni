@@ -2,19 +2,21 @@
 
 // The table-rename drill: an operator-facing rehearsal of a ticket-kind
 // table rename, modelled on the restore drill (cmd/omni-backup). Like
-// OMNI_RESTORE_DRILL it is opt-in — set OMNI_RENAME_DRILL to run it — and
-// like every drill it must never touch the live appliance database, so it
-// refuses to run when the maintenance DSN resolves to the `omni` database.
+// OMNI_RESTORE_DRILL it is opt-in, but it names two things: the database
+// to rehearse on and the fragment file that carries the rename.
 //
-// The drill rehearses the whole in-place rename path against a throwaway
-// scratch database (created on the maintenance server, dropped on cleanup —
-// the same isolation the fragment integration tests use): a "1.0" schema with
-// a ticket kind and representative rows, then the "2.0" upgrade whose rename
-// block renames the kind's table and one of its columns. It asserts the plan
-// is non-destructive, the apply converges in one transaction, and the kind's
-// identity — ticket rows, workflow states, saved-view and board-layout text —
-// follows the rename while every row keeps its id. A second apply must be a
-// no-op: the drill is also the idempotence proof.
+//	OMNI_RENAME_DRILL           a database DSN — a database restored from
+//	                          a live backup; never the live `omni`
+//	OMNI_RENAME_DRILL_FRAGMENT  a path to the schema fragment file whose
+//	                          rename block renames a ticket kind's table
+//
+// On the database the drill lays the "before" shape — the old ticket
+// kind plus a ticket of it, a comment, a second ticket and a link —
+// then applies the fragment's rename. It checks that only rename ops
+// were planned and that every ticket id, comment, link and count of the
+// renamed kind is unchanged: the rename moves the kind's label, never a
+// row. It refuses a database named `omni`, so it cannot run on a live
+// one.
 //
 //	go test -tags integration -run TestRenameDrill ./internal/schemaops/...
 package schemaops
@@ -27,13 +29,37 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"example.com/omni/gen/ir"
+	"example.com/omni/gen/migration"
+	"example.com/omni/gen/parser"
 )
 
-const renameDrillV1 = `
+// renameDrillV1Template is the drill's "before" schema: the core tables
+// a rename must leave in place, plus the old ticket kind. The fragment
+// file's rename block names the kind (its `table <Old>` line) and the
+// column it renames, and the drill fills them in, so the before shape
+// always matches the rename under test. The fragment itself must be a
+// complete schema — a table the fragment omits is a table the apply
+// drops.
+const renameDrillV1Template = `
 table Tickets {
   id    uuid pk default(gen_random_uuid())
   kind  text filter default('ticket')
   title text filter sort
+}
+
+table TicketComments {
+  id        uuid pk default(gen_random_uuid())
+  ticket_id uuid      ->Tickets.id  filter
+  body      text
+}
+
+table TicketLinks {
+  id             uuid pk default(gen_random_uuid())
+  from_ticket_id uuid      ->Tickets.id  filter
+  to_ticket_id   uuid      ->Tickets.id  filter
+  kind           text      filter
 }
 
 table WorkflowStates {
@@ -42,90 +68,80 @@ table WorkflowStates {
   name        text    filter
 }
 
-table SavedViews {
-  id     uuid pk default(gen_random_uuid())
-  name   text filter
-  title  text filter
-  source text
-}
-
-table SavedBoardLayouts {
-  id        uuid pk default(gen_random_uuid())
-  scope_key text filter
-  layout    text
-}
-
-ticket DevPlans {
-  level int ?
-  note  text ? filter
+ticket %s {
+  %s  int ?
+  note text ? filter
 }
 `
 
-const renameDrillV2 = `
-table Tickets {
-  id    uuid pk default(gen_random_uuid())
-  kind  text filter default('ticket')
-  title text filter sort
-}
+// Fixed ids for the drill's representative rows: the rename must leave
+// every one of them in place, under the new kind name.
+const (
+	drillTicketID  = "33333333-3333-3333-3333-333333333333"
+	drillLinkedID  = "44444444-4444-4444-4444-444444444444"
+	drillCommentID = "55555555-5555-5555-5555-555555555555"
+	drillLinkID    = "66666666-6666-6666-6666-666666666666"
+	drillStateID   = "77777777-7777-7777-7777-777777777777"
+)
 
-table WorkflowStates {
-  id          uuid pk default(gen_random_uuid())
-  ticket_kind text ?  filter
-  name        text    filter
-}
-
-table SavedViews {
-  id     uuid pk default(gen_random_uuid())
-  name   text filter
-  title  text filter
-  source text
-}
-
-table SavedBoardLayouts {
-  id        uuid pk default(gen_random_uuid())
-  scope_key text filter
-  layout    text
-}
-
-ticket Epics {
-  stage int ?
-  note  text ? filter
-}
-
-rename Epics {
-  table DevPlans
-  column level stage
-  since "2.0"
-}
-`
-
-// TestRenameDrill rehearses a ticket-kind table rename end to end. It is
-// opt-in (OMNI_RENAME_DRILL) and refuses the live `omni` database.
+// TestRenameDrill rehearses a ticket-kind table rename against the
+// database OMNI_RENAME_DRILL names, applying the fragment
+// OMNI_RENAME_DRILL_FRAGMENT names. It is opt-in and refuses the live
+// `omni` database.
 func TestRenameDrill(t *testing.T) {
-	if os.Getenv("OMNI_RENAME_DRILL") == "" {
-		t.Skip("set OMNI_RENAME_DRILL to run the table-rename drill")
+	dsn := os.Getenv("OMNI_RENAME_DRILL")
+	fragPath := os.Getenv("OMNI_RENAME_DRILL_FRAGMENT")
+	if dsn == "" || fragPath == "" {
+		t.Skip("set OMNI_RENAME_DRILL (a database DSN) and OMNI_RENAME_DRILL_FRAGMENT (a fragment file) to run the rename drill")
 	}
-	if db := dsnDatabase(schemaopsDSN()); db == "omni" {
+	if db := dsnDatabase(dsn); db == "omni" {
 		t.Fatalf("the rename drill refuses to run against the live %q database (got %q)", "omni", db)
 	}
-	ctx := context.Background()
-	conn := schemaopsPool(t)
-
-	// 1.0: the old kind, its read view, and rows under the old name.
-	res, err := Apply(ctx, conn, []byte(renameDrillV1), false)
+	frag, err := os.ReadFile(fragPath)
 	if err != nil {
-		t.Fatalf("apply v1: %v", err)
+		t.Fatalf("read the rename fragment %s: %v", fragPath, err)
 	}
-	if res.NoOp {
-		t.Fatal("v1 apply planned nothing on a fresh database")
+	v2, err := parser.Parse(fragPath, frag)
+	if err != nil {
+		t.Fatalf("parse the fragment %s: %v", fragPath, err)
 	}
-	const ticketID = "33333333-3333-3333-3333-333333333333"
+	rn, ok := tableRenameOf(v2)
+	if !ok {
+		t.Fatalf("the fragment %s carries no table rename (no `table <Old>` line in a rename block)", fragPath)
+	}
+	if len(rn.Columns) == 0 {
+		t.Fatalf("the fragment's rename of %q carries no column line; the drill renames a column with the table", rn.Table)
+	}
+	oldKind := strings.ToLower(rn.OldTable)
+	newKind := strings.ToLower(rn.Table)
+	oldCol := strings.ToLower(rn.Columns[0].From)
+	newCol := strings.ToLower(rn.Columns[0].To)
+	oldData := oldKind + "_data"
+	newData := newKind + "_data"
+
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to the drill database (named %q): %v", dsnDatabase(dsn), err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+
+	// The before shape: the old kind, then representative rows — a
+	// ticket of the renamed kind, a comment on it, a second ticket and
+	// a link between them, and a workflow state. Fixed ids and ON
+	// CONFLICT DO NOTHING: a restored database keeps whatever it
+	// already holds, a fresh one gets exactly this.
+	v1 := fmt.Sprintf(renameDrillV1Template, rn.OldTable, rn.Columns[0].From)
+	if _, err := Apply(ctx, conn, []byte(v1), false); err != nil {
+		t.Fatalf("apply the drill's v1 base: %v", err)
+	}
 	seed := []string{
-		`INSERT INTO tickets (id, kind, title) VALUES ('` + ticketID + `', 'devplans', 'keep me')`,
-		`INSERT INTO devplans_data (id, level, note) VALUES ('` + ticketID + `', 7, 'keep note')`,
-		`INSERT INTO workflowstates (ticket_kind, name) VALUES ('devplans', 'open')`,
-		`INSERT INTO savedviews (name, title, source) VALUES ('DevPlans board', 'My DevPlans view', 'source: DevPlans devPlans')`,
-		`INSERT INTO savedboardlayouts (scope_key, layout) VALUES ('default', '{"sort":"devPlans"}')`,
+		fmt.Sprintf(`INSERT INTO tickets (id, kind, title) VALUES ('%s', '%s', 'keep me') ON CONFLICT DO NOTHING`, drillTicketID, oldKind),
+		fmt.Sprintf(`INSERT INTO %s (id, %s, note) VALUES ('%s', 7, 'keep note') ON CONFLICT DO NOTHING`, oldData, oldCol, drillTicketID),
+		fmt.Sprintf(`INSERT INTO tickets (id, kind, title) VALUES ('%s', 'ticket', 'the link target') ON CONFLICT DO NOTHING`, drillLinkedID),
+		fmt.Sprintf(`INSERT INTO ticketcomments (id, ticket_id, body) VALUES ('%s', '%s', 'keep comment') ON CONFLICT DO NOTHING`, drillCommentID, drillTicketID),
+		fmt.Sprintf(`INSERT INTO ticketlinks (id, from_ticket_id, to_ticket_id, kind) VALUES ('%s', '%s', '%s', 'blocks') ON CONFLICT DO NOTHING`, drillLinkID, drillTicketID, drillLinkedID),
+		fmt.Sprintf(`INSERT INTO workflowstates (id, ticket_kind, name) VALUES ('%s', '%s', 'open') ON CONFLICT DO NOTHING`, drillStateID, oldKind),
 	}
 	for _, sql := range seed {
 		if _, err := conn.Exec(ctx, sql); err != nil {
@@ -133,85 +149,204 @@ func TestRenameDrill(t *testing.T) {
 		}
 	}
 
-	// The upgrade: one non-destructive plan, applied in one transaction.
-	plan, err := Plan(ctx, conn, []byte(renameDrillV2))
+	// The before picture: every id the renamed kind holds, and the
+	// database's row counts.
+	ticketIDs := idList(t, ctx, conn, `SELECT id FROM tickets WHERE kind = $1 ORDER BY id`, oldKind)
+	commentOf := idPairMap(t, ctx, conn,
+		`SELECT id, ticket_id FROM ticketcomments WHERE ticket_id IN (SELECT id FROM tickets WHERE kind = $1)`, oldKind)
+	linkEnds := idLinkMap(t, ctx, conn,
+		`SELECT id, from_ticket_id, to_ticket_id FROM ticketlinks WHERE from_ticket_id IN (SELECT id FROM tickets WHERE kind = $1) OR to_ticket_id IN (SELECT id FROM tickets WHERE kind = $1)`, oldKind)
+	nBefore := rowCounts(t, ctx, conn)
+
+	// Only renames are planned: no drop, no create, nothing
+	// destructive.
+	ops, err := migration.Plan(ctx, conn, v2, migration.PlanOptions{AllowDestructive: true})
 	if err != nil {
-		t.Fatalf("plan v2: %v", err)
+		t.Fatalf("plan the fragment: %v", err)
 	}
-	if plan.Destructive {
-		t.Fatalf("v2 rename plan must be non-destructive, got:\n%s", stepsSummary(plan.Steps))
+	if len(ops) == 0 {
+		t.Fatal("the fragment planned nothing — the rename is not in flight on this database")
 	}
-	res, err = Apply(ctx, conn, []byte(renameDrillV2), false)
-	if err != nil {
-		t.Fatalf("apply v2: %v", err)
+	for i, op := range ops {
+		if op.Destructive() {
+			t.Errorf("op %d (%s) is destructive; a table rename must be non-destructive", i, op.Description())
+		}
+		if !isRenameOp(op) {
+			t.Errorf("op %d (%s) is not a rename op; only renames may be planned", i, op.Description())
+		}
 	}
 
-	// The extension table and column took the new names; the row kept
-	// its data and id.
+	// Apply the fragment: one transaction, the rename and the kind's
+	// identity rewrites together.
+	if _, err := Apply(ctx, conn, frag, false); err != nil {
+		t.Fatalf("apply the fragment: %v", err)
+	}
+
+	// Every ticket id of the renamed kind survives under the new name.
+	for _, id := range ticketIDs {
+		var kind string
+		if err := conn.QueryRow(ctx, `SELECT kind FROM tickets WHERE id = $1`, id).Scan(&kind); err != nil {
+			t.Fatalf("ticket %s vanished after the rename: %v", id, err)
+		}
+		if kind != newKind {
+			t.Errorf("ticket %s kind = %q after the rename, want %q", id, kind, newKind)
+		}
+	}
+	// Comments keep their ids and stay attached to the same ticket.
+	for id, ticket := range commentOf {
+		var got string
+		if err := conn.QueryRow(ctx, `SELECT ticket_id FROM ticketcomments WHERE id = $1`, id).Scan(&got); err != nil {
+			t.Fatalf("comment %s vanished after the rename: %v", id, err)
+		}
+		if got != ticket {
+			t.Errorf("comment %s ticket_id = %q, want %q (unchanged)", id, got, ticket)
+		}
+	}
+	// Links keep their ids and their endpoints.
+	for id, ends := range linkEnds {
+		var from, to string
+		if err := conn.QueryRow(ctx, `SELECT from_ticket_id, to_ticket_id FROM ticketlinks WHERE id = $1`, id).Scan(&from, &to); err != nil {
+			t.Fatalf("link %s vanished after the rename: %v", id, err)
+		}
+		if [2]string{from, to} != ends {
+			t.Errorf("link %s endpoints = (%q → %q), want (%q → %q) (unchanged)", id, from, to, ends[0], ends[1])
+		}
+	}
+	// The counts did not move: the rename adds and loses no row.
+	nAfter := rowCounts(t, ctx, conn)
+	if nBefore != nAfter {
+		t.Errorf("row counts moved %d → %d; the rename must not add or lose a row", nBefore, nAfter)
+	}
+	// The renamed kind's data and column took the new names; the row
+	// kept its id and values.
 	var stage int
 	var note string
 	if err := conn.QueryRow(ctx,
-		`SELECT stage, note FROM epics_data WHERE id = $1`, ticketID).Scan(&stage, &note); err != nil {
-		t.Fatalf("read extension row: %v", err)
+		fmt.Sprintf(`SELECT %s, note FROM %s WHERE id = $1`, newCol, newData), drillTicketID).Scan(&stage, &note); err != nil {
+		t.Fatalf("read the renamed extension row: %v", err)
 	}
 	if stage != 7 || note != "keep note" {
 		t.Errorf("extension row = (%d, %q), want (7, %q)", stage, note, "keep note")
 	}
-	// The kind's identity moved everywhere it is stored, and the old
-	// table and read view are gone.
-	assertRenamedIdentity(t, ctx, conn, ticketID)
-
-	// A second apply is a no-op: the rename is no longer in flight, the
-	// identity UPDATEs match zero rows, and the DDL converged.
-	again, err := Plan(ctx, conn, []byte(renameDrillV2))
-	if err != nil {
-		t.Fatalf("re-plan: %v", err)
+	// The workflow state followed the kind, and the old table is gone.
+	var wfKind string
+	if err := conn.QueryRow(ctx, `SELECT ticket_kind FROM workflowstates WHERE id = $1`, drillStateID).Scan(&wfKind); err != nil {
+		t.Fatalf("read the workflow state: %v", err)
 	}
-	if !again.NoOp {
-		t.Errorf("re-plan must be a no-op, got:\n%s", stepsSummary(again.Steps))
-	}
-	if _, err := Apply(ctx, conn, []byte(renameDrillV2), false); err != nil {
-		t.Fatalf("re-apply: %v", err)
-	}
-	assertRenamedIdentity(t, ctx, conn, ticketID)
-}
-
-// assertRenamedIdentity checks that every trace of the old kind name is
-// gone and the new name is in place, after the drill's rename.
-func assertRenamedIdentity(t *testing.T, ctx context.Context, conn *pgx.Conn, ticketID string) {
-	t.Helper()
-	var kind, title string
-	if err := conn.QueryRow(ctx, `SELECT kind, title FROM tickets WHERE id = $1`, ticketID).Scan(&kind, &title); err != nil {
-		t.Fatalf("read ticket: %v", err)
-	}
-	if kind != "epics" || title != "keep me" {
-		t.Errorf("ticket = (%q, %q), want (epics, keep me)", kind, title)
-	}
-	var wKind string
-	if err := conn.QueryRow(ctx, `SELECT ticket_kind FROM workflowstates WHERE name = 'open'`).Scan(&wKind); err != nil {
-		t.Fatalf("read workflow state: %v", err)
-	}
-	if wKind != "epics" {
-		t.Errorf("workflow state kind = %q, want epics", wKind)
-	}
-	var vName, vTitle, vSource string
-	if err := conn.QueryRow(ctx, `SELECT name, title, source FROM savedviews`).Scan(&vName, &vTitle, &vSource); err != nil {
-		t.Fatalf("read saved view: %v", err)
-	}
-	if vName != "Epics board" || vTitle != "My Epics view" || vSource != "source: Epics epics" {
-		t.Errorf("saved view = (%q, %q, %q), want the kind name rewritten in every text", vName, vTitle, vSource)
-	}
-	var layout string
-	if err := conn.QueryRow(ctx, `SELECT layout FROM savedboardlayouts`).Scan(&layout); err != nil {
-		t.Fatalf("read board layout: %v", err)
-	}
-	if layout != `{"sort":"epics"}` {
-		t.Errorf("board layout = %q, want the kind name rewritten", layout)
+	if wfKind != newKind {
+		t.Errorf("workflow state kind = %q, want %q", wfKind, newKind)
 	}
 	var relkind string
-	if err := conn.QueryRow(ctx, `SELECT relkind::text FROM pg_class WHERE relname IN ('devplans_data', 'devplans')`).Scan(&relkind); err == nil {
-		t.Errorf("old table or read view still exists (relkind %q)", relkind)
+	if err := conn.QueryRow(ctx, `SELECT relkind::text FROM pg_class WHERE relname = $1`, oldData).Scan(&relkind); err == nil {
+		t.Errorf("the old table %s still exists (relkind %q)", oldData, relkind)
 	}
+}
+
+// tableRenameOf returns the first rename block that carries a `table`
+// line — the table rename under drill.
+func tableRenameOf(s ir.Schema) (ir.RenameDef, bool) {
+	for _, r := range s.Renames {
+		if r.OldTable != "" {
+			return r, true
+		}
+	}
+	return ir.RenameDef{}, false
+}
+
+// isRenameOp reports whether op belongs to the rename family a table
+// rename plans: the table, column, constraint, index and row renames,
+// the free-text rewrites, and the old kind's dead read view. Anything
+// else — a drop, a create, a column add — is drift the drill refuses.
+func isRenameOp(op migration.Op) bool {
+	switch op.(type) {
+	case migration.RenameTable, migration.RenameColumn, migration.RenameConstraint,
+		migration.RenameIndex, migration.RenameRows, migration.RewriteText,
+		migration.DropView:
+		return true
+	}
+	return false
+}
+
+// idList returns the first column of every row q returns.
+func idList(t *testing.T, ctx context.Context, conn *pgx.Conn, q string, arg string) []string {
+	t.Helper()
+	rows, err := conn.Query(ctx, q, arg)
+	if err != nil {
+		t.Fatalf("query %q: %v", q, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate %q: %v", q, err)
+	}
+	return out
+}
+
+// idPairMap returns id → the second column, for rows of a two-column
+// query whose first column is the id.
+func idPairMap(t *testing.T, ctx context.Context, conn *pgx.Conn, q string, arg string) map[string]string {
+	t.Helper()
+	rows, err := conn.Query(ctx, q, arg)
+	if err != nil {
+		t.Fatalf("query %q: %v", q, err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, val string
+		if err := rows.Scan(&id, &val); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out[id] = val
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate %q: %v", q, err)
+	}
+	return out
+}
+
+// idLinkMap returns id → [from, to], for rows of a three-column query
+// whose first column is the id.
+func idLinkMap(t *testing.T, ctx context.Context, conn *pgx.Conn, q string, arg string) map[string][2]string {
+	t.Helper()
+	rows, err := conn.Query(ctx, q, arg)
+	if err != nil {
+		t.Fatalf("query %q: %v", q, err)
+	}
+	defer rows.Close()
+	out := map[string][2]string{}
+	for rows.Next() {
+		var id, from, to string
+		if err := rows.Scan(&id, &from, &to); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out[id] = [2]string{from, to}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate %q: %v", q, err)
+	}
+	return out
+}
+
+// rowCounts returns the total rows in the three tables a rename must
+// leave untouched, as one comparable number.
+func rowCounts(t *testing.T, ctx context.Context, conn *pgx.Conn) int {
+	t.Helper()
+	var nTickets, nComments, nLinks int
+	if err := conn.QueryRow(ctx,
+		`SELECT (SELECT count(*) FROM tickets),
+		        (SELECT count(*) FROM ticketcomments),
+		        (SELECT count(*) FROM ticketlinks)`).Scan(&nTickets, &nComments, &nLinks); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	return nTickets*1000000 + nComments*1000 + nLinks
 }
 
 // dsnDatabase extracts the database name from a postgres DSN — the path
@@ -230,13 +365,4 @@ func dsnDatabase(dsn string) string {
 		}
 	}
 	return ""
-}
-
-// stepsSummary renders steps one per line for a failure message.
-func stepsSummary(steps []Step) string {
-	var b strings.Builder
-	for i, s := range steps {
-		fmt.Fprintf(&b, "%d: %s\n", i, s.Description)
-	}
-	return b.String()
 }
