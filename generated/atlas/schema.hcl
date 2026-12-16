@@ -3504,6 +3504,10 @@ table "webapps" {
     null = true
     type = uuid
   }
+  column "client_id" {
+    null = true
+    type = text
+  }
   column "created_at" {
     null = false
     type = timestamptz
@@ -3520,6 +3524,10 @@ table "webapps" {
   index "webapps_group_id_key" {
     unique  = true
     columns = [column.group_id]
+  }
+  index "webapps_client_id_key" {
+    unique  = true
+    columns = [column.client_id]
   }
   index "webapps_live_version_id_idx" {
     columns = [column.live_version_id]
