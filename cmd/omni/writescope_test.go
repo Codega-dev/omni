@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"example.com/omni/internal/auth"
 )
 
 // scopeDB answers writeScope's lookups from fixed tables.
@@ -22,6 +24,8 @@ type scopeDB struct {
 	memberGroup    map[string]string     // memberships.id -> group_id
 	roles          map[string][2]*string // grouproles.id -> (name, group_id)
 	permRole       map[string]string     // rolepermissions.id -> group_role_id
+	groupColumns   map[string]bool       // table -> carries a group_id column
+	rowGroup       map[string]string     // row id -> group_id (generic row anchor)
 }
 
 func strp(s string) *string { return &s }
@@ -148,6 +152,23 @@ func (d *scopeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 			*dest[0].(**string) = strp(r)
 			return nil
 		})
+	case strings.Contains(sql, "group_id::text FROM") && strings.Contains(sql, "WHERE id"):
+		return scan(func(dest ...any) error {
+			g, ok := d.rowGroup[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string) = strp(g)
+			return nil
+		})
+	case strings.Contains(sql, "information_schema.columns"):
+		return scan(func(dest ...any) error {
+			if !d.groupColumns[key] {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(*int) = 1
+			return nil
+		})
 	}
 	return scan(func(...any) error { return pgx.ErrNoRows })
 }
@@ -195,6 +216,48 @@ func TestWriteScopeTargetPaths(t *testing.T) {
 	}
 	for _, c := range cases {
 		got, err := s.TargetPaths(ctx, c.table, c.id, c.values)
+		if err != nil {
+			t.Errorf("%s: %v", c.why, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: paths = %v, want %v", c.why, got, c.want)
+		}
+	}
+}
+
+// A caller bound to a group acts only inside it: the permission engine's
+// bound check applies to a write only when the write is authorized at the
+// row's group, so a bound caller's write that names a group is anchored at
+// it when the table carries a group_id column, even when the table is
+// outside the fixed switch. A create naming no group is left to the table-
+// level check: the scoped fill that runs afterwards can only fill the
+// caller's bound group or refuse. Unbound callers keep the table-level
+// check alone.
+func TestWriteScopeAnchorsBoundCallerWrites(t *testing.T) {
+	s := testScope()
+	sc := s.db.(*scopeDB)
+	sc.groupColumns = map[string]bool{"tickets": true}
+	sc.rowGroup = map[string]string{"t-acme": "g-acme", "t-other": "g-other"}
+	boundCtx := auth.WithUser(context.Background(), auth.User{ID: "u-1", GroupBound: "system.acme"})
+
+	cases := []struct {
+		why    string
+		ctx    context.Context
+		table  string
+		id     any
+		values map[string]any
+		want   []string
+	}{
+		{"a bound update anchors at the row's group", boundCtx, "tickets", "t-other", map[string]any{"status": "x"}, []string{"system.other"}},
+		{"a bound delete anchors at the row's group", boundCtx, "tickets", "t-acme", nil, []string{"system.acme"}},
+		{"a bound create anchors at the requested group", boundCtx, "tickets", nil, map[string]any{"group_id": "g-team"}, []string{"system.acme.team"}},
+		{"a bound create naming no group is left to the scoped fill", boundCtx, "tickets", nil, map[string]any{"name": "x"}, nil},
+		{"an unbound caller's write is not anchored", context.Background(), "tickets", "t-other", map[string]any{"status": "x"}, nil},
+		{"a table without a group_id column is not anchored", boundCtx, "profiles", "p-1", nil, nil},
+	}
+	for _, c := range cases {
+		got, err := s.TargetPaths(c.ctx, c.table, c.id, c.values)
 		if err != nil {
 			t.Errorf("%s: %v", c.why, err)
 			continue

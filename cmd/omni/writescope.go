@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"example.com/omni/internal/auth"
 )
 
 // rootGroupPath is the ltree path of the "system" group bootstrap seeds
@@ -122,7 +124,48 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 		}
 		return s.groupPaths(ctx, id, values)
 	}
+	// A caller bound to a group acts only inside it. The permission
+	// engine's bound check applies to a write only when the write is
+	// authorized at the row's group, so for a bound caller a write that
+	// names a group — the row's own group on update or delete, a
+	// requested group_id on create — is anchored there when the table
+	// carries a group_id column: a write to a row outside the bound is
+	// refused even when a grant held elsewhere reaches the table.
+	// Permission hooks run before the scoped hooks, so a create naming
+	// no group is left to the table-level check: the scoped fill that
+	// runs afterwards can only fill the caller's bound group or refuse.
+	// Unbound callers keep the table-level check alone, as before.
+	if u, ok := auth.UserFromContext(ctx); ok && u.GroupBound != "" {
+		gid, _ := values["group_id"].(string)
+		if id != nil || gid != "" {
+			has, err := s.hasGroupColumn(ctx, table)
+			if err != nil {
+				return nil, err
+			}
+			if has {
+				return s.groupColumnPaths(ctx, table, id, values)
+			}
+		}
+	}
 	return nil, nil
+}
+
+// hasGroupColumn reports whether the table carries a group_id column, so a
+// bound caller's write to it can be anchored at the row's group. One indexed
+// read per write; the answer cannot change under a running server without a
+// schema reload. A database error is returned so the write is refused.
+func (s writeScope) hasGroupColumn(ctx context.Context, table string) (bool, error) {
+	var one int
+	err := s.db.QueryRow(ctx,
+		`SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND column_name = 'group_id' LIMIT 1`,
+		table).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // groupColumnPaths anchors a row by its group_id: the existing row's group
@@ -148,7 +191,8 @@ func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, 
 	}
 	var groups []*string
 	if id != nil {
-		// table comes from the fixed switch above, never from a request.
+		// table comes from the switch above or the bound-caller branch,
+		// never from a request.
 		var g *string
 		if err := s.db.QueryRow(ctx,
 			fmt.Sprintf(`SELECT group_id::text FROM %s WHERE id = $1::uuid`, table),
