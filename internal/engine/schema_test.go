@@ -1128,6 +1128,7 @@ func TestBoundSafeResourcesGolden(t *testing.T) {
 	got := BoundSafeResources(expanded)
 	want := []string{
 		"accessrequests",
+		"conversations",
 		"files",
 		"grouptemplates",
 		"savedviews",
@@ -1136,12 +1137,16 @@ func TestBoundSafeResourcesGolden(t *testing.T) {
 		"ticketcommentanchors",
 		"ticketcommentmentions",
 		"ticketcomments",
+		"ticketcommentturns",
 		"ticketlinks",
 		"ticketlog",
 		"tickets",
 		"tickettags",
 		"tickettemplatehistory",
 		"tickettemplates",
+		"webappfiles",
+		"webapps",
+		"webappversions",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bound-safe core resources =\n%v\nwant\n%v\n(update the checked-in list when a @scoped table is added or removed)", got, want)
