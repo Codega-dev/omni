@@ -21,8 +21,10 @@ RestartSec=5s
 # /etc/omni/backup.env (root, mode 0600) — never from the environment, so
 # the unit carries no EnvironmentFile.
 
-# Guard: if READY is not sent within 90 s something went wrong.
-TimeoutStartSec=90
+# READY waits for a restore: downloading and loading a whole database, and
+# perhaps an older TimescaleDB package first. A start with nothing to restore
+# takes a second or two.
+TimeoutStartSec=900
 
 # Static unit: started by omni-provision.service as the restore step, never
 # enabled. Provision waits for its READY (restore complete) before the server.
