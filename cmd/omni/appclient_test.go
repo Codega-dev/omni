@@ -59,7 +59,7 @@ func TestAuthorizeAppClient(t *testing.T) {
 	// redirect is accepted: the pending authorization is sealed and the
 	// browser goes on to sign-in.
 	rec := do(g.o.authorize, httptest.NewRequest("GET", appAuthorizeURL(appOAuthClient, appOAuthOrigin+"/", appOAuthOrigin), nil))
-	if cookieNamed(rec, oauthPendingCookie) == nil {
+	if cookieNamed(rec, g.flowCookie(oauthPendingCookie)) == nil {
 		t.Fatalf("app client with its own origin refused: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 
@@ -97,7 +97,7 @@ func TestAuthorizeAppClient(t *testing.T) {
 			t.Fatalf("insert %s: %v", c.clientID, err)
 		}
 		rec := do(g.o.authorize, httptest.NewRequest("GET", appAuthorizeURL(c.clientID, c.redirectURI, appOAuthMain+"/mcp"), nil))
-		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" || cookieNamed(rec, oauthPendingCookie) != nil {
+		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" || cookieNamed(rec, g.flowCookie(oauthPendingCookie)) != nil {
 			t.Errorf("%s redirecting to %s: %d location %q", c.clientID, c.redirectURI, rec.Code, rec.Header().Get("Location"))
 		}
 	}
@@ -166,7 +166,7 @@ func TestConsentNamesGroup(t *testing.T) {
 	// The app client's consent page names the app, the group it acts
 	// inside, and the limit on it.
 	rec := do(g.o.authorize, httptest.NewRequest("GET", appAuthorizeURL(appOAuthClient, appOAuthOrigin+"/", appOAuthOrigin), nil))
-	page := do(g.o.continueFlow, consentGet(t, g, cookieNamed(rec, oauthPendingCookie)))
+	page := do(g.o.continueFlow, consentGet(t, g, cookieNamed(rec, g.flowCookie(oauthPendingCookie))))
 	body := page.Body.String()
 	if page.Code != http.StatusOK ||
 		!strings.Contains(body, "<strong>the Accounting app</strong>") ||
@@ -177,7 +177,7 @@ func TestConsentNamesGroup(t *testing.T) {
 
 	// Another client's page is unchanged.
 	rec = do(g.o.authorize, httptest.NewRequest("GET", g.authorizeURL(nil), nil))
-	page = do(g.o.continueFlow, consentGet(t, g, cookieNamed(rec, oauthPendingCookie)))
+	page = do(g.o.continueFlow, consentGet(t, g, cookieNamed(rec, g.flowCookie(oauthPendingCookie))))
 	body = page.Body.String()
 	if page.Code != http.StatusOK ||
 		!strings.Contains(body, "on omni?") ||

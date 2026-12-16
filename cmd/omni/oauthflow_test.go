@@ -78,6 +78,9 @@ func cookieNamed(rec *httptest.ResponseRecorder, name string) *http.Cookie {
 	return nil
 }
 
+// flowCookie names one of the flow cookies for the rig's public origin.
+func (g *oauthRig) flowCookie(name string) string { return hostPrefixedCookie(g.o.origin, name) }
+
 // signInAs plays the stubbed login: it issues a session JWT for the user.
 func (g *oauthRig) signInAs(t *testing.T, userID string) *http.Cookie {
 	t.Helper()
@@ -85,7 +88,7 @@ func (g *oauthRig) signInAs(t *testing.T, userID string) *http.Cookie {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &http.Cookie{Name: oauthSessionCookie, Value: tok}
+	return &http.Cookie{Name: g.flowCookie(oauthSessionCookie), Value: tok}
 }
 
 // authorizeCode runs authorize → sign-in → consent → allow and returns the
@@ -93,7 +96,7 @@ func (g *oauthRig) signInAs(t *testing.T, userID string) *http.Cookie {
 func (g *oauthRig) authorizeCode(t *testing.T, userID, challenge string) string {
 	t.Helper()
 	rec := do(g.o.authorize, httptest.NewRequest("GET", g.authorizeWith(challenge, nil), nil))
-	pendingCookie := cookieNamed(rec, oauthPendingCookie)
+	pendingCookie := cookieNamed(rec, g.flowCookie(oauthPendingCookie))
 	if rec.Code != http.StatusFound || pendingCookie == nil {
 		t.Fatalf("authorize: status %d cookie %v body %s", rec.Code, pendingCookie, rec.Body)
 	}
@@ -164,7 +167,7 @@ func TestOAuthAuthorizeRefusesBeforeSignIn(t *testing.T) {
 		if rec.Code != http.StatusSeeOther || loc == nil || loc.Host != "127.0.0.1:61000" || loc.Query().Get("error") != c.code {
 			t.Errorf("%s: %d %q", c.name, rec.Code, rec.Header().Get("Location"))
 		}
-		if cookieNamed(rec, oauthPendingCookie) != nil {
+		if cookieNamed(rec, g.flowCookie(oauthPendingCookie)) != nil {
 			t.Errorf("%s: a pending authorization was sealed", c.name)
 		}
 	}
@@ -175,7 +178,7 @@ func TestOAuthAuthorizeRefusesBeforeSignIn(t *testing.T) {
 		"unknown client":        func(q url.Values) { q.Set("client_id", "nope") },
 	} {
 		rec := do(g.o.authorize, httptest.NewRequest("GET", g.authorizeURL(mutate), nil))
-		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" || cookieNamed(rec, oauthPendingCookie) != nil {
+		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" || cookieNamed(rec, g.flowCookie(oauthPendingCookie)) != nil {
 			t.Errorf("%s: %d location %q", name, rec.Code, rec.Header().Get("Location"))
 		}
 	}
@@ -184,7 +187,7 @@ func TestOAuthAuthorizeRefusesBeforeSignIn(t *testing.T) {
 func TestOAuthDeclineIsAccessDenied(t *testing.T) {
 	g := newOAuthRig(t)
 	rec := do(g.o.authorize, httptest.NewRequest("GET", g.authorizeURL(nil), nil))
-	pendingCookie := cookieNamed(rec, oauthPendingCookie)
+	pendingCookie := cookieNamed(rec, g.flowCookie(oauthPendingCookie))
 	pending, _ := g.o.pendingFrom(func() *http.Request { r := httptest.NewRequest("GET", "/", nil); r.AddCookie(pendingCookie); return r }())
 	post := httptest.NewRequest("POST", oauthContinuePath, strings.NewReader(url.Values{"nonce": {pending.Nonce}, "decision": {"deny"}}.Encode()))
 	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -203,7 +206,7 @@ func TestOAuthDeclineIsAccessDenied(t *testing.T) {
 func TestOAuthContinueRefusals(t *testing.T) {
 	g := newOAuthRig(t)
 	rec := do(g.o.authorize, httptest.NewRequest("GET", g.authorizeURL(nil), nil))
-	pendingCookie := cookieNamed(rec, oauthPendingCookie)
+	pendingCookie := cookieNamed(rec, g.flowCookie(oauthPendingCookie))
 
 	// No session: the consent page is not shown.
 	req := httptest.NewRequest("GET", oauthContinuePath, nil)
@@ -214,7 +217,7 @@ func TestOAuthContinueRefusals(t *testing.T) {
 	// A forged session is not a session.
 	req = httptest.NewRequest("GET", oauthContinuePath, nil)
 	req.AddCookie(pendingCookie)
-	req.AddCookie(&http.Cookie{Name: oauthSessionCookie, Value: "a.b.c"})
+	req.AddCookie(&http.Cookie{Name: g.flowCookie(oauthSessionCookie), Value: "a.b.c"})
 	if got := do(g.o.continueFlow, req); got.Code != http.StatusUnauthorized {
 		t.Errorf("forged session: %d", got.Code)
 	}
@@ -248,7 +251,7 @@ func TestFinishLoginLeavesConsentSessionInCookie(t *testing.T) {
 	h := &oidcHandler{redirectBase: "https://omni.example.com"}
 	rec := httptest.NewRecorder()
 	h.finishLogin(rec, httptest.NewRequest("GET", "/auth/google/callback", nil), oauthState{Redirect: oauthContinuePath}, "the.session.jwt")
-	c := cookieNamed(rec, oauthSessionCookie)
+	c := cookieNamed(rec, hostPrefixedCookie(h.redirectBase, oauthSessionCookie))
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != oauthContinuePath || c == nil || c.Value != "the.session.jwt" || !c.HttpOnly || !c.Secure {
 		t.Errorf("finish: %d %q %+v", rec.Code, rec.Header().Get("Location"), c)
 	}

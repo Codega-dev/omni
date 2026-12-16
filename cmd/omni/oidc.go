@@ -142,6 +142,26 @@ func (h *oidcHandler) providerNames() []string {
 	return names
 }
 
+// setSignInCookie writes the sign-in state cookie for the public origin's
+// scheme: __Host- prefixed with Path=/ on https — a host under
+// OMNI_APPS_DOMAIN then cannot plant it for the main host — and the bare
+// name scoped to /auth/ on http, exactly as before. maxAge -1 clears it.
+func (h *oidcHandler) setSignInCookie(w http.ResponseWriter, value string, maxAge int) {
+	c := &http.Cookie{
+		Name:     hostPrefixedCookie(h.redirectBase, stateCookie),
+		Value:    value,
+		Path:     "/auth/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	if httpsOrigin(h.redirectBase) {
+		c.Path = "/" // __Host- requires Path=/ and forbids Domain
+	}
+	http.SetCookie(w, c)
+}
+
 // login starts the flow: it stores a sealed state cookie and redirects the
 // browser to the provider's consent screen. When the name is a plugin
 // connection (auth.describe lists it enabled), the consent URL comes from
@@ -160,15 +180,7 @@ func (h *oidcHandler) login(w http.ResponseWriter, r *http.Request) {
 	st := oauthState{State: state, Verifier: verifier, Redirect: redirect, TokenType: r.URL.Query().Get("token_type")}
 	sealed := h.sealState(st)
 	if h.servesPlugin(r.Context(), name) {
-		http.SetCookie(w, &http.Cookie{
-			Name:     stateCookie,
-			Value:    sealed,
-			Path:     "/auth/",
-			MaxAge:   int((10 * time.Minute).Seconds()),
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteLaxMode,
-		})
+		h.setSignInCookie(w, sealed, int((10 * time.Minute).Seconds()))
 		u, err := h.beginPluginFlow(r.Context(), name, state, verifier, h.callbackRedirectURL(name))
 		if err != nil {
 			if isPluginAbsent(err) {
@@ -193,15 +205,7 @@ func (h *oidcHandler) legacyLogin(w http.ResponseWriter, r *http.Request, name s
 		http.Error(w, "unknown provider", http.StatusNotFound)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     stateCookie,
-		Value:    sealed,
-		Path:     "/auth/",
-		MaxAge:   int((10 * time.Minute).Seconds()),
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	h.setSignInCookie(w, sealed, int((10 * time.Minute).Seconds()))
 	http.Redirect(w, r, provider.AuthCodeURL(st.State, st.Verifier), http.StatusFound)
 }
 
@@ -230,14 +234,14 @@ func (h *oidcHandler) servesPlugin(ctx context.Context, name string) bool {
 func (h *oidcHandler) callback(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
 	// The state cookie is single-use — clear it however this request ends.
-	http.SetCookie(w, &http.Cookie{Name: stateCookie, Path: "/auth/", MaxAge: -1})
+	h.setSignInCookie(w, "", -1)
 
 	if e := r.URL.Query().Get("error"); e != "" {
 		auditAdmin(r.Context(), h.pool, h.log, adminAuditEvent{Action: "login", ResourceType: "users", Result: "denied", Message: "provider error: " + e, Source: "auth", RequestIP: r.RemoteAddr})
 		http.Error(w, "provider error: "+e, http.StatusBadRequest)
 		return
 	}
-	cookie, err := r.Cookie(stateCookie)
+	cookie, err := r.Cookie(hostPrefixedCookie(h.redirectBase, stateCookie))
 	if err != nil {
 		auditAdmin(r.Context(), h.pool, h.log, adminAuditEvent{Action: "login", ResourceType: "users", Result: "denied", Message: "missing oauth state cookie", Source: "auth", RequestIP: r.RemoteAddr})
 		http.Error(w, "missing oauth state cookie", http.StatusBadRequest)
@@ -304,7 +308,7 @@ func (h *oidcHandler) callback(w http.ResponseWriter, r *http.Request) {
 func (h *oidcHandler) finishLogin(w http.ResponseWriter, r *http.Request, st oauthState, token string) {
 	switch {
 	case st.Redirect == oauthContinuePath:
-		setOAuthSession(w, token, httpsOrigin(h.redirectBase))
+		setOAuthSession(w, token, h.redirectBase)
 		http.Redirect(w, r, oauthContinuePath, http.StatusFound)
 	case st.Redirect != "":
 		http.Redirect(w, r, appendToken(st.Redirect, token), http.StatusFound)
@@ -636,7 +640,7 @@ func (h *oidcHandler) emailComplete(w http.ResponseWriter, r *http.Request) {
 	if req.TokenType == oauthSessionTokenType {
 		// The OAuth sign-in page's script: the session rides a cookie to
 		// /oauth/continue instead of being shown.
-		setOAuthSession(w, token, httpsOrigin(h.redirectBase))
+		setOAuthSession(w, token, h.redirectBase)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "redirect": oauthContinuePath})
 		return
