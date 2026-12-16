@@ -1,8 +1,4 @@
 %global debug_package %{nil}
-# build-rpm.sh passes version and release with --define; these fallbacks only
-# let the spec parse standalone (rpmspec -P) without them.
-%{!?version:%global version 0.0.0}
-%{!?release:%global release 0}
 
 Name:           omni
 Version:        %{version}
