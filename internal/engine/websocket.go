@@ -103,6 +103,10 @@ type WebSocketHandler struct {
 	// sent a register_handlers frame, so KillPlugin can reach the
 	// socket behind a registration.
 	sessions sync.Map
+	// BoundRootFieldGate, when non-nil, refuses a subscription document
+	// that selects a root field a bound caller may not use.
+	BoundRootFieldGate func(ctx context.Context, query string, operationName string) error
+
 	// Authenticate, when non-nil, resolves the Bearer token carried in a
 	// connection_init payload to a user, which is then attached to the
 	// connection's context. /subscriptions is not behind the HTTP auth
@@ -874,6 +878,13 @@ func (c *wsConn) startSubscription(msg wsMessage) {
 		}
 	}
 
+	if c.handler != nil && c.handler.BoundRootFieldGate != nil {
+		if err := c.handler.BoundRootFieldGate(c.ctx, p.Query, p.OperationName); err != nil {
+			c.writeJSON(wsMessage{ID: msg.ID, Type: msgError, Payload: jsonErrors(err)})
+			return
+		}
+	}
+
 	ctx, cancel := context.WithCancel(c.ctx)
 	c.subsMu.Lock()
 	c.subs[msg.ID] = cancel
@@ -955,9 +966,13 @@ func (c *wsConn) writeJSON(msg wsMessage) {
 }
 
 func jsonErrors(errs ...error) json.RawMessage {
-	out := make([]map[string]string, 0, len(errs))
+	out := make([]map[string]any, 0, len(errs))
 	for _, e := range errs {
-		out = append(out, map[string]string{"message": e.Error()})
+		item := map[string]any{"message": e.Error()}
+		if ext, ok := e.(interface{ Extensions() map[string]any }); ok {
+			item["extensions"] = ext.Extensions()
+		}
+		out = append(out, item)
 	}
 	b, _ := json.Marshal(out)
 	return b

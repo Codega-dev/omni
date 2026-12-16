@@ -202,19 +202,22 @@ func (b *schemaBuilder) fkOutField(f ir.FieldDef) *graphql.Field {
 				return nil, fmt.Errorf("engine: relation %q: source is %T", srcCol, p.Source)
 			}
 			t := b.s.Tables[target]
+			fkVal := row[srcCol]
 			// Pre-fetched? Use the cached row to avoid the N+1 trip.
 			if prefetched, ok := row[relKey]; ok {
 				if prefetched == nil {
 					return nil, nil
 				}
 				if joined, ok := prefetched.(map[string]any); ok {
+					if err := b.hooks.RunBeforeRead(p.Context, t, fkVal); err != nil {
+						return nil, err
+					}
 					if err := b.hooks.RunAfterRead(p.Context, t, joined); err != nil {
 						return nil, err
 					}
 					return joined, nil
 				}
 			}
-			fkVal := row[srcCol]
 			if fkVal == nil {
 				return nil, nil
 			}

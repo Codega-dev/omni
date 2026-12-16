@@ -10,6 +10,7 @@ type User struct {
 	Client            string // OAuth client name from the token's "client" claim; "" for every other credential
 	Audience          string // the token's "aud" (RFC 8707 resource); "" for session tokens and every other credential
 	Actor             string // the plugin identity acting for this user under a delegated token; "" for every other credential
+	GroupBound        string // ltree path of the group a caller is bound to; "" when unbound
 }
 
 // contextKey is unexported so no other package can collide with it.

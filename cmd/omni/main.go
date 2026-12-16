@@ -347,7 +347,7 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		// (the rows Direct and Visible always came from) and false for one
 		// strictly above it (Ancestors).
 		rows, err := pool.Query(ctx, `
-			SELECT DISTINCT g.id::text, (g.id = m.group_id) AS direct, (mg.path @> g.path) AS below
+			SELECT DISTINCT g.id::text, g.path::text, (g.id = m.group_id) AS direct, (mg.path @> g.path) AS below
 			FROM memberships m
 			JOIN groups mg ON mg.id = m.group_id
 			JOIN groups g  ON mg.path @> g.path OR g.path @> mg.path
@@ -359,22 +359,36 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		var direct, visible []string
 		ancestors := []string{}
 		seenAncestor := map[string]bool{}
+		// groupPath maps each returned group id to its ltree path, so a
+		// bound caller can cut the sets to the bound.
+		groupPath := map[string]string{}
+		type rowInfo struct {
+			gid      string
+			path     string
+			isDirect bool
+			below    bool
+		}
+		var allRows []rowInfo
 		for rows.Next() {
-			var gid string
+			var gid, path string
 			var isDirect, below bool
-			if err := rows.Scan(&gid, &isDirect, &below); err != nil {
+			if err := rows.Scan(&gid, &path, &isDirect, &below); err != nil {
 				return engine.GroupSet{}, err
 			}
-			if !below {
-				if !seenAncestor[gid] {
-					seenAncestor[gid] = true
-					ancestors = append(ancestors, gid)
+			groupPath[gid] = path
+			allRows = append(allRows, rowInfo{gid: gid, path: path, isDirect: isDirect, below: below})
+		}
+		for _, r := range allRows {
+			if !r.below {
+				if !seenAncestor[r.gid] {
+					seenAncestor[r.gid] = true
+					ancestors = append(ancestors, r.gid)
 				}
 				continue
 			}
-			visible = append(visible, gid)
-			if isDirect {
-				direct = append(direct, gid)
+			visible = append(visible, r.gid)
+			if r.isDirect {
+				direct = append(direct, r.gid)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -394,16 +408,17 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 			for _, g := range visible {
 				seen[g] = true
 			}
-			prows, err := pool.Query(ctx, `SELECT id::text FROM groups WHERE owner_user_id = $1`, u.ID)
+			prows, err := pool.Query(ctx, `SELECT id::text, path::text FROM groups WHERE owner_user_id = $1`, u.ID)
 			if err != nil {
 				return engine.GroupSet{}, err
 			}
 			defer prows.Close()
 			for prows.Next() {
-				var gid string
-				if err := prows.Scan(&gid); err != nil {
+				var gid, path string
+				if err := prows.Scan(&gid, &path); err != nil {
 					return engine.GroupSet{}, err
 				}
+				groupPath[gid] = path
 				if !seen[gid] {
 					seen[gid] = true
 					visible = append(visible, gid)
@@ -412,6 +427,68 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 			if err := prows.Err(); err != nil {
 				return engine.GroupSet{}, err
 			}
+		}
+		// A caller bound to a group acts only inside it: cut every set to
+		// the groups whose ltree path equals or lies beneath the bound.
+		if bound := u.GroupBound; bound != "" {
+			inside := func(gid string) bool {
+				p, ok := groupPath[gid]
+				if !ok {
+					return false
+				}
+				return p == bound || strings.HasPrefix(p, bound+".")
+			}
+			var newVisible, newDirect, newAncestors []string
+			for _, gid := range visible {
+				if inside(gid) {
+					newVisible = append(newVisible, gid)
+				}
+			}
+			for _, gid := range direct {
+				if inside(gid) {
+					newDirect = append(newDirect, gid)
+				}
+			}
+			for _, gid := range ancestors {
+				if inside(gid) {
+					newAncestors = append(newAncestors, gid)
+				}
+			}
+			// When the bound is reachable only through a membership above
+			// it, the bound's own group becomes a direct group.
+			boundGroupID := ""
+			for gid, p := range groupPath {
+				if p == bound {
+					boundGroupID = gid
+					break
+				}
+			}
+			if boundGroupID != "" {
+				seenDirect := map[string]bool{}
+				for _, gid := range newDirect {
+					seenDirect[gid] = true
+				}
+				seenVisible := map[string]bool{}
+				for _, gid := range newVisible {
+					seenVisible[gid] = true
+				}
+				if seenVisible[boundGroupID] && !seenDirect[boundGroupID] && len(newDirect) == 0 {
+					newDirect = append(newDirect, boundGroupID)
+					if !seenVisible[boundGroupID] {
+						newVisible = append(newVisible, boundGroupID)
+					}
+				}
+			}
+			if newVisible == nil {
+				newVisible = []string{}
+			}
+			if newDirect == nil {
+				newDirect = []string{}
+			}
+			if newAncestors == nil {
+				newAncestors = []string{}
+			}
+			return engine.GroupSet{Direct: newDirect, Visible: newVisible, Ancestors: newAncestors}, nil
 		}
 		return engine.GroupSet{Direct: direct, Visible: visible, Ancestors: ancestors}, nil
 	}
@@ -554,6 +631,10 @@ func main() {
 	}
 
 	permEngine := permissions.New(resolvePermissions(pool))
+	permEngine.SetBoundLookup(func(ctx context.Context) string {
+		u, _ := auth.UserFromContext(ctx)
+		return u.GroupBound
+	})
 	// Plugin denial handling: enforce denies, record observes and allows.
 	// Never the default; set PLUGIN_PERMISSIONS=record only to migrate or
 	// for the checker's dynamic pass.
@@ -628,6 +709,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("load schema: %v", err)
 	}
+	permEngine.SetBoundSafeResources(engine.BoundSafeResources(ir))
 
 	// Ticket actions (Plan 103): give every existing `write` holder on a
 	// ticket resource transition/assign/change_owner, once, so the upgrade

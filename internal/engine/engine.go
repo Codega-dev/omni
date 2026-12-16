@@ -8,10 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/gqlerrors"
+	"github.com/graphql-go/graphql/language/ast"
+	"github.com/graphql-go/graphql/language/parser"
+	"github.com/graphql-go/graphql/language/source"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/omni/gen/ir"
@@ -49,6 +54,9 @@ type Engine struct {
 	// or negative means no limit. Set before serving via
 	// SetQueryReplyLimit.
 	queryReplyLimit int
+	// boundRootFields is the set of GraphQL root field names a caller
+	// bound to a group may select.
+	boundRootFields atomic.Pointer[map[string]bool]
 }
 
 // Config is the bundle of dependencies New needs.
@@ -184,6 +192,13 @@ func New(cfg Config) (*Engine, error) {
 		hub:      hub,
 	}
 	e.schema.Store(&schema)
+	e.ws.BoundRootFieldGate = e.boundRootFieldError
+	expanded, _, err := ExpandTicketKinds(cfg.IR)
+	if err != nil {
+		expanded = cfg.IR
+	}
+	brf := boundSafeRootFields(expanded)
+	e.boundRootFields.Store(&brf)
 	return e, nil
 }
 
@@ -248,8 +263,11 @@ func (e *Engine) Reload(newIR ir.Schema) error {
 	if err != nil {
 		return fmt.Errorf("engine.Reload: %w", err)
 	}
+	e.cfg.IR = newIR
 	e.schema.Store(&schema)
 	e.ws.SetSchema(schema)
+	brf := boundSafeRootFields(newIR)
+	e.boundRootFields.Store(&brf)
 	return nil
 }
 
@@ -379,6 +397,12 @@ func (e *Engine) Execute(ctx context.Context, query string, vars map[string]any)
 }
 
 func (e *Engine) execute(ctx context.Context, query string, vars map[string]any, operationName string) *graphql.Result {
+	if err := e.boundRootFieldError(ctx, query, operationName); err != nil {
+		return &graphql.Result{Errors: []gqlerrors.FormattedError{{
+			Message:    err.Error(),
+			Extensions: map[string]any{"code": "NOT_AVAILABLE_TO_APP"},
+		}}}
+	}
 	return graphql.Do(graphql.Params{
 		Schema:         *e.schema.Load(),
 		RequestString:  query,
@@ -415,6 +439,70 @@ func (e *Engine) WebSocketHandler() http.Handler { return e.ws }
 // Schema returns the currently-served schema, mainly for tests and
 // introspection tooling. After Reload it reflects the new IR.
 func (e *Engine) Schema() graphql.Schema { return *e.schema.Load() }
+
+// boundRootFieldError reports whether a bound caller's operation selects a root
+// field that is not available to an app. It returns nil for an unbound caller
+// or when every selected root field is allowed.
+func (e *Engine) boundRootFieldError(ctx context.Context, query string, operationName string) error {
+	u, ok := auth.UserFromContext(ctx)
+	if !ok || u.GroupBound == "" {
+		return nil
+	}
+	allowedPtr := e.boundRootFields.Load()
+	if allowedPtr == nil {
+		return nil
+	}
+	allowed := *allowedPtr
+	src := source.NewSource(&source.Source{Body: []byte(query), Name: "GraphQL request"})
+	doc, err := parser.Parse(parser.ParseParams{Source: src})
+	if err != nil {
+		return nil
+	}
+	fragments := map[string]*ast.FragmentDefinition{}
+	for _, def := range doc.Definitions {
+		if fd, ok := def.(*ast.FragmentDefinition); ok {
+			fragments[fd.Name.Value] = fd
+		}
+	}
+	for _, def := range doc.Definitions {
+		op, ok := def.(*ast.OperationDefinition)
+		if !ok {
+			continue
+		}
+		if operationName != "" && (op.Name == nil || op.Name.Value != operationName) {
+			continue
+		}
+		fields := map[string]bool{}
+		collectRootFields(op.SelectionSet, fragments, fields)
+		for name := range fields {
+			if strings.HasPrefix(name, "__") {
+				continue
+			}
+			if !allowed[name] {
+				return boundNotAvailableError{field: name}
+			}
+		}
+	}
+	return nil
+}
+
+func collectRootFields(selSet *ast.SelectionSet, fragments map[string]*ast.FragmentDefinition, out map[string]bool) {
+	if selSet == nil {
+		return
+	}
+	for _, sel := range selSet.Selections {
+		switch s := sel.(type) {
+		case *ast.Field:
+			out[s.Name.Value] = true
+		case *ast.InlineFragment:
+			collectRootFields(s.SelectionSet, fragments, out)
+		case *ast.FragmentSpread:
+			if fd, ok := fragments[s.Name.Value]; ok {
+				collectRootFields(fd.SelectionSet, fragments, out)
+			}
+		}
+	}
+}
 
 // hubAdapter adapts *eventbus.Hub to the engine's EventSource
 // interface so the eventbus package doesn't import engine.

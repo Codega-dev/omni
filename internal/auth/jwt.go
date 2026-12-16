@@ -96,6 +96,8 @@ func (i *Issuer) IssueDelegated(u User, actorID string, ttl time.Duration) (stri
 		return "", fmt.Errorf("auth: delegated token needs an actor")
 	case u.Kind != "human" && u.Kind != "service":
 		return "", fmt.Errorf("auth: delegated tokens are issued only for human and service accounts, not kind %q", u.Kind)
+	case u.GroupBound != "":
+		return "", fmt.Errorf("auth: delegated tokens are not issued for callers bound to a group")
 	}
 	now := time.Now()
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{

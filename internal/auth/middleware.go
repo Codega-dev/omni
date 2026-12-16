@@ -47,16 +47,28 @@ type APIKeyLookup func(ctx context.Context, key string) (User, error)
 //
 // **invariant:** Middleware calls the next handler only for a request whose
 // credential verified; every other request gets 401.
+// BoundLookup resolves an audience (a token's "aud") to the ltree path of the
+// group a caller holding that token is bound to. ok reports whether the
+// audience is known to the lookup.
+type BoundLookup func(ctx context.Context, audience string) (string, bool, error)
+
 type Authenticator struct {
-	issuer  *Issuer
-	version VersionLookup
-	apiKey  APIKeyLookup
+	issuer      *Issuer
+	version     VersionLookup
+	apiKey      APIKeyLookup
+	boundLookup BoundLookup
 }
 
 // NewAuthenticator wires an Authenticator. version and apiKey are injected, so
 // the package needs no database of its own.
 func NewAuthenticator(issuer *Issuer, version VersionLookup, apiKey APIKeyLookup) *Authenticator {
 	return &Authenticator{issuer: issuer, version: version, apiKey: apiKey}
+}
+
+// SetBoundLookup installs the function that resolves a JWT audience to a bound
+// group path. With none installed, no caller is bound.
+func (a *Authenticator) SetBoundLookup(fn BoundLookup) {
+	a.boundLookup = fn
 }
 
 // Middleware authenticates each request and attaches the resolved user to its
@@ -75,6 +87,33 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 // behaves as Middleware.
 func (a *Authenticator) MiddlewareFor(resource string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler { return a.middleware(resource, next) }
+}
+
+// MiddlewareOnly admits only a JWT whose audience is exactly resource and
+// that the bound lookup resolved to a group. An API key, an audience-less
+// session, a delegated token, or any other audience gets 401.
+func (a *Authenticator) MiddlewareOnly(resource string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token, ok := bearerToken(r)
+			if !ok {
+				http.Error(w, "auth: missing bearer token", http.StatusUnauthorized)
+				return
+			}
+			ctx := r.Context()
+			ctx = WithAcceptedAudience(ctx, resource)
+			user, err := a.authenticate(ctx, token)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnauthorized)
+				return
+			}
+			if user.Audience != resource || user.GroupBound == "" {
+				http.Error(w, errWrongAudience.Error(), http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(WithUser(ctx, user)))
+		})
+	}
 }
 
 func (a *Authenticator) middleware(resource string, next http.Handler) http.Handler {
@@ -106,6 +145,15 @@ func (a *Authenticator) authenticate(ctx context.Context, token string) (User, e
 		}
 		if user.Audience != "" && user.Audience != acceptedAudience(ctx) {
 			return User{}, errWrongAudience
+		}
+		if a.boundLookup != nil && user.Audience != "" {
+			path, ok, err := a.boundLookup(ctx, user.Audience)
+			if err != nil {
+				return User{}, err
+			}
+			if ok {
+				user.GroupBound = path
+			}
 		}
 		current, err := a.version(ctx, user.ID)
 		if err != nil {
