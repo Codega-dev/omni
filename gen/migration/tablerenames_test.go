@@ -586,3 +586,198 @@ rename Leaves {
 		t.Errorf("rewritten current still diffs (%d ops): %v", len(diff), opSummary(diff))
 	}
 }
+
+func TestTableRenameOps_CrossTableFKRenamesWithItsTarget(t *testing.T) {
+	// Tasks (renamed FIRST) carries an FK to Projects (renamed
+	// LATER). The RefTable rewrite for every rename must happen
+	// before any pairing: at pairing time the FK must already point
+	// at the new target name, or it keeps its old name and Diff emits
+	// a destructive drop+add instead of a rename.
+	oldDSL := `
+table Tasks {
+  id         uuid pk default(gen_random_uuid())
+  project_id uuid ->Projects.id
+}
+
+table Projects {
+  id uuid pk default(gen_random_uuid())
+}
+`
+	newDSL := `
+table Jobs {
+  id         uuid pk default(gen_random_uuid())
+  project_id uuid ->Epics.id
+}
+
+table Epics {
+  id uuid pk default(gen_random_uuid())
+}
+
+rename Jobs {
+  table Tasks
+}
+
+rename Epics {
+  table Projects
+}
+`
+	s := columnRenameIR(t, newDSL)
+	old := columnRenameIR(t, oldDSL)
+	current := BuildDesired(old)
+	desired := BuildDesired(s)
+
+	ops, _, rewritten, err := TableRenameOps(s, current)
+	if err != nil {
+		t.Fatalf("TableRenameOps: %v", err)
+	}
+	var sawTableTasks, sawTableProjects, sawFkey int
+	for _, op := range ops {
+		if op.Destructive() {
+			t.Errorf("%s must not be destructive", op.Description())
+		}
+		switch v := op.(type) {
+		case RenameTable:
+			switch {
+			case v.From == "tasks" && v.To == "jobs":
+				sawTableTasks++
+			case v.From == "projects" && v.To == "epics":
+				sawTableProjects++
+			}
+		case RenameConstraint:
+			if v.From == "tasks_project_id_fkey" && v.To == "jobs_project_id_fkey" {
+				sawFkey++
+			}
+		}
+	}
+	if sawTableTasks != 1 || sawTableProjects != 1 {
+		t.Errorf("table renames wrong (tasks=%d projects=%d), want one each:\n%s", sawTableTasks, sawTableProjects, opSummary(ops))
+	}
+	if sawFkey != 1 {
+		t.Errorf("missing the cross-table FK rename tasks_project_id_fkey → jobs_project_id_fkey, got:\n%s", opSummary(ops))
+	}
+	// The rewrite must be order-independent: the same schema with the
+	// renames declared in the other order must plan identically.
+	sRev := columnRenameIR(t, `
+table Jobs {
+  id         uuid pk default(gen_random_uuid())
+  project_id uuid ->Epics.id
+}
+
+table Epics {
+  id uuid pk default(gen_random_uuid())
+}
+
+rename Epics {
+  table Projects
+}
+
+rename Jobs {
+  table Tasks
+}
+`)
+	opsRev, _, rewrittenRev, err := TableRenameOps(sRev, current)
+	if err != nil {
+		t.Fatalf("TableRenameOps (reversed): %v", err)
+	}
+	var sawFkeyRev int
+	for _, op := range opsRev {
+		if rc, ok := op.(RenameConstraint); ok &&
+			rc.From == "tasks_project_id_fkey" && rc.To == "jobs_project_id_fkey" {
+			sawFkeyRev++
+		}
+	}
+	if sawFkeyRev != 1 {
+		t.Errorf("reversed order must rename the cross-table FK too, got:\n%s", opSummary(opsRev))
+	}
+	if diff := Diff(desired, rewritten); len(diff) != 0 {
+		t.Errorf("rewritten current still diffs (%d ops): %v", len(diff), opSummary(diff))
+	}
+	if diff := Diff(desired, rewrittenRev); len(diff) != 0 {
+		t.Errorf("reversed rewritten current still diffs (%d ops): %v", len(diff), opSummary(diff))
+	}
+}
+
+func TestTableRenameOps_CombinedColumnRenameMovesIndexAndCheck(t *testing.T) {
+	// One block renames the table AND a column the table's index and
+	// check sit on. The pairing must compare the current shapes under
+	// the names the column will have, so the index and check are
+	// PHYSICALLY renamed here — ColumnRenameOps runs after this pass
+	// and would otherwise adopt the desired names in the introspected
+	// schema only, leaving the database on the stale names and the
+	// next plan seeing drop+add drift.
+	oldDSL := `
+table DevPlans {
+  id    uuid pk default(gen_random_uuid())
+  level int ? filter check(level >= 0)
+}
+`
+	newDSL := `
+table Epics {
+  id    uuid pk default(gen_random_uuid())
+  stage int ? filter check(stage >= 0)
+}
+
+rename Epics {
+  table DevPlans
+  column level stage
+}
+`
+	s := columnRenameIR(t, newDSL)
+	old := columnRenameIR(t, oldDSL)
+	current := BuildDesired(old)
+	desired := BuildDesired(s)
+
+	tableOps, _, afterTables, err := TableRenameOps(s, current)
+	if err != nil {
+		t.Fatalf("TableRenameOps: %v", err)
+	}
+	var sawPk, sawkCheck, sawIdx int
+	for _, op := range tableOps {
+		if op.Destructive() {
+			t.Errorf("%s must not be destructive", op.Description())
+		}
+		switch v := op.(type) {
+		case RenameConstraint:
+			switch {
+			case v.From == "devplans_pkey" && v.To == "epics_pkey":
+				sawPk++
+			case v.From == "devplans_level_check" && v.To == "epics_stage_check":
+				sawkCheck++
+			}
+		case RenameIndex:
+			if v.From == "devplans_level_idx" && v.To == "epics_stage_idx" {
+				sawIdx++
+			}
+		}
+	}
+	if sawPk != 1 {
+		t.Errorf("missing the PK rename, got:\n%s", opSummary(tableOps))
+	}
+	if sawkCheck != 1 {
+		t.Errorf("missing the check rename devplans_level_check → epics_stage_check, got:\n%s", opSummary(tableOps))
+	}
+	if sawIdx != 1 {
+		t.Errorf("missing the index rename devplans_level_idx → epics_stage_idx, got:\n%s", opSummary(tableOps))
+	}
+	// The column pre-pass then renames the column itself, and the
+	// whole upgrade must diff clean: no drop, no add, no drift.
+	columnOps, rewritten := ColumnRenameOps(s, afterTables)
+	all := append(tableOps, columnOps...)
+	for _, op := range all {
+		if op.Destructive() {
+			t.Errorf("%s must not be destructive", op.Description())
+		}
+	}
+	var sawColumn bool
+	for _, op := range columnOps {
+		if rc, ok := op.(RenameColumn); ok && rc.From == "level" && rc.To == "stage" {
+			sawColumn = true
+		}
+	}
+	if !sawColumn {
+		t.Errorf("missing the column rename, got:\n%s", opSummary(columnOps))
+	}
+	if diff := Diff(desired, rewritten); len(diff) != 0 {
+		t.Errorf("rewritten current still diffs (%d ops): %v", len(diff), opSummary(diff))
+	}
+}

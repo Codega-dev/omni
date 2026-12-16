@@ -23,10 +23,13 @@ import (
 // bare view name, then rewrites the introspected schema: the table
 // entry itself (Name), its constraint and index names, and every FK's
 // RefTable pointing at the old table — to the new shape, so Diff
-// sees no drop and no add. The Name and RefTable rewrites happen
-// before the constraint/index pairing, so a self-referencing FK (or an
-// FK at another table renamed in the same plan) matches its desired
-// counterpart and renames instead of diffing as drop+add.
+// sees no drop and no add. The pass runs in two phases: every
+// table's Name and every FK RefTable pointing at a renamed table are
+// rewritten FIRST, for all renames, before any constraint/index
+// pairing — so a self-referencing FK, or an FK from a table renamed
+// first to a table renamed later, already points at the new name
+// when its constraints are paired, and matches its desired
+// counterpart: it renames instead of diffing as drop+add.
 //
 // When the renamed table is a ticket kind, the kind's identity lives
 // in more places than the table: TableRenameOps also returns the
@@ -57,6 +60,20 @@ import (
 func TableRenameOps(s ir.Schema, current Schema) (ddl []Op, identity []Op, rewritten Schema, err error) {
 	desired := BuildDesired(s)
 	out := CopySchema(current)
+	// Phase 1: resolve and validate every table rename. A rename
+	// whose old physical name is absent emits nothing; an ambiguous
+	// old name (bare and `_data` both present) or a collision (old
+	// and new both present) stops the plan before anything changes.
+	type pending struct {
+		r        ir.RenameDef
+		curTbl   *Table
+		desTbl   *Table
+		oldPhys  string
+		newPhys  string
+		hasData  bool
+		isTicket bool
+	}
+	var pendings []pending
 	for _, r := range s.Renames {
 		if r.OldTable == "" {
 			continue
@@ -85,33 +102,49 @@ func TableRenameOps(s ir.Schema, current Schema) (ddl []Op, identity []Op, rewri
 		if curTbl == nil || desTbl == nil {
 			continue
 		}
-		ddl = append(ddl, RenameTable{From: oldPhys, To: newPhys})
-		if hasData {
+		pendings = append(pendings, pending{
+			r:        r,
+			curTbl:   curTbl,
+			desTbl:   desTbl,
+			oldPhys:  oldPhys,
+			newPhys:  newPhys,
+			hasData:  hasData,
+			isTicket: newTbl.Ticket != nil,
+		})
+	}
+	// Phase 2: set every renamed table's new name and rewrite every
+	// FK reference to a renamed table BEFORE any pairing. PG carries
+	// FKs along on RENAME, and the desired side already carries the
+	// new RefTable, so a self-referencing FK — or an FK from a table
+	// renamed first to a table renamed later — must already point at
+	// the new name when its constraints are paired, or it would diff
+	// as drop+add instead of renaming.
+	for _, p := range pendings {
+		p.curTbl.Name = p.newPhys
+		for ti := range out.Tables {
+			for fi := range out.Tables[ti].ForeignKeys {
+				fk := &out.Tables[ti].ForeignKeys[fi]
+				if fk.RefTable == p.oldPhys {
+					fk.RefTable = p.newPhys
+				}
+			}
+		}
+	}
+	// Phase 3: emit the DDL ops, adopting the desired names for the
+	// renamed tables' constraints and indexes, and collect the
+	// ticket kind's identity row renames.
+	for _, p := range pendings {
+		ddl = append(ddl, RenameTable{From: p.oldPhys, To: p.newPhys})
+		if p.hasData {
 			// The old kind's read view rebinds to the renamed
 			// extension table on its own; drop it so the dead kind
 			// name stops serving the same data. GenerateTicketViewDDL
 			// recreates the view under the new name after the plan.
-			ddl = append(ddl, DropView{Name: oldLower})
+			ddl = append(ddl, DropView{Name: strings.ToLower(p.r.OldTable)})
 		}
-		// Set the new name and rewrite every FK reference to the
-		// old table BEFORE pairing constraints: PG carries FKs
-		// along on RENAME, and the desired side already carries the
-		// new RefTable, so a self-referencing FK (or one pointing
-		// at another table renamed in this plan) must match its
-		// desired counterpart here or it would diff as
-		// drop+add instead of renaming.
-		curTbl.Name = newPhys
-		for ti := range out.Tables {
-			for fi := range out.Tables[ti].ForeignKeys {
-				fk := &out.Tables[ti].ForeignKeys[fi]
-				if fk.RefTable == oldPhys {
-					fk.RefTable = newPhys
-				}
-			}
-		}
-		ddl = append(ddl, renameTableObjects(curTbl, desTbl, newPhys)...)
-		if newTbl.Ticket != nil || hasData {
-			identity = append(identity, ticketKindIdentityOps(s, out, r, oldLower, strings.ToLower(r.Table))...)
+		ddl = append(ddl, renameTableObjects(p.curTbl, p.desTbl, p.newPhys, p.r.Columns)...)
+		if p.isTicket || p.hasData {
+			identity = append(identity, ticketKindIdentityOps(s, out, p.r, strings.ToLower(p.r.OldTable), strings.ToLower(p.r.Table))...)
 		}
 	}
 	sortSchema(&out)
@@ -239,16 +272,27 @@ func (o RewriteText) Destructive() bool { return false }
 // actually moves. Pairing is by shape (the same matchers
 // ColumnRenameOps uses), never by name: constraint and index names
 // embed the table name, so a table rename moves every desired name
-// at once. A current object with no desired counterpart keeps its
-// name — Diff reports it as drift to remove, and an undeclared
-// rename stays drop+add behind the destructive gate.
-func renameTableObjects(curTbl, desTbl *Table, newPhys string) []Op {
+// at once. When the same block also renames columns, the current
+// shapes are compared under the names the columns will have (cols
+// mapped), so an index, check or FK whose shape includes a renamed
+// column still pairs with its desired counterpart and is physically
+// renamed here — ColumnRenameOps runs after this pass and would
+// otherwise adopt the desired name in the introspected schema only,
+// leaving the database on the stale name and the next plan seeing
+// drop+add drift. A current object with no desired counterpart
+// keeps its name — Diff reports it as drift to remove, and an
+// undeclared rename stays drop+add behind the destructive gate.
+func renameTableObjects(curTbl, desTbl *Table, newPhys string, cols []ir.ColumnRename) []Op {
 	var ops []Op
+	colMap := make(map[string]string, len(cols))
+	for _, c := range cols {
+		colMap[strings.ToLower(c.From)] = strings.ToLower(c.To)
+	}
 	oldPkName := ""
 	if curTbl.PrimaryKey != nil {
 		oldPkName = curTbl.PrimaryKey.Name
 		if desTbl.PrimaryKey != nil &&
-			stringsEqual(curTbl.PrimaryKey.Columns, desTbl.PrimaryKey.Columns) &&
+			stringsEqual(mapColumnNames(curTbl.PrimaryKey.Columns, colMap), desTbl.PrimaryKey.Columns) &&
 			curTbl.PrimaryKey.Name != desTbl.PrimaryKey.Name {
 			ops = append(ops, RenameConstraint{Table: newPhys, From: oldPkName, To: desTbl.PrimaryKey.Name})
 			curTbl.PrimaryKey.Name = desTbl.PrimaryKey.Name
@@ -256,14 +300,21 @@ func renameTableObjects(curTbl, desTbl *Table, newPhys string) []Op {
 	}
 	for i := range curTbl.ForeignKeys {
 		fk := &curTbl.ForeignKeys[i]
-		if want := findDesiredForeignKey(desTbl, fk); want != nil && want.Name != fk.Name {
+		shaped := *fk
+		shaped.Columns = mapColumnNames(fk.Columns, colMap)
+		if fk.RefTable == curTbl.Name {
+			shaped.RefColumns = mapColumnNames(fk.RefColumns, colMap)
+		}
+		if want := findDesiredForeignKey(desTbl, &shaped); want != nil && want.Name != fk.Name {
 			ops = append(ops, RenameConstraint{Table: newPhys, From: fk.Name, To: want.Name})
 			fk.Name = want.Name
 		}
 	}
 	for i := range curTbl.Checks {
 		ck := &curTbl.Checks[i]
-		if want := findDesiredCheck(desTbl, ck); want != nil && want.Name != ck.Name {
+		shaped := *ck
+		shaped.Expr = renameIdentsInExpr(ck.Expr, cols)
+		if want := findDesiredCheck(desTbl, &shaped); want != nil && want.Name != ck.Name {
 			ops = append(ops, RenameConstraint{Table: newPhys, From: ck.Name, To: want.Name})
 			ck.Name = want.Name
 		}
@@ -275,10 +326,48 @@ func renameTableObjects(curTbl, desTbl *Table, newPhys string) []Op {
 			// name; RENAME CONSTRAINT moved it already.
 			continue
 		}
-		if want := findDesiredIndex(desTbl, idx); want != nil && want.Name != idx.Name {
+		shaped := *idx
+		shaped.Columns = make([]IndexColumn, len(idx.Columns))
+		for j := range idx.Columns {
+			shaped.Columns[j] = idx.Columns[j]
+			if to, ok := colMap[idx.Columns[j].Name]; ok {
+				shaped.Columns[j].Name = to
+			}
+			if idx.Columns[j].Expression != "" {
+				shaped.Columns[j].Expression = renameIdentsInExpr(idx.Columns[j].Expression, cols)
+			}
+		}
+		if want := findDesiredIndex(desTbl, &shaped); want != nil && want.Name != idx.Name {
 			ops = append(ops, RenameIndex{From: idx.Name, To: want.Name})
 			idx.Name = want.Name
 		}
 	}
 	return ops
+}
+
+// mapColumnNames returns names with every entry the block renames
+// mapped to its new name; the input slice is not modified.
+func mapColumnNames(names []string, colMap map[string]string) []string {
+	if len(colMap) == 0 {
+		return names
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		if to, ok := colMap[n]; ok {
+			out[i] = to
+		} else {
+			out[i] = n
+		}
+	}
+	return out
+}
+
+// renameIdentsInExpr rewrites every column the block renames inside
+// a SQL expression fragment (check predicate, index expression), in
+// declaration order.
+func renameIdentsInExpr(expr string, cols []ir.ColumnRename) string {
+	for _, c := range cols {
+		expr = renameIdentInExpr(expr, strings.ToLower(c.From), strings.ToLower(c.To))
+	}
+	return expr
 }
