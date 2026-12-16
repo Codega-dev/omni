@@ -8,10 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/gqlerrors"
+	"github.com/graphql-go/graphql/language/ast"
+	"github.com/graphql-go/graphql/language/parser"
+	"github.com/graphql-go/graphql/language/source"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/omni/gen/ir"
@@ -50,6 +55,9 @@ type Engine struct {
 	// or negative means no limit. Set before serving via
 	// SetQueryReplyLimit.
 	queryReplyLimit int
+	// boundRootFields is the set of GraphQL root field names a caller
+	// bound to a group may select.
+	boundRootFields atomic.Pointer[map[string]bool]
 }
 
 // Config is the bundle of dependencies New needs.
@@ -162,7 +170,7 @@ func New(cfg Config) (*Engine, error) {
 	if hooks == nil {
 		hooks = NewHooks()
 	}
-	schema, storages, err := cfg.buildSchema(src, hub, cfg.IR, hooks)
+	schema, storages, allowed, err := cfg.buildSchema(src, hub, cfg.IR, hooks)
 	if err != nil {
 		return nil, fmt.Errorf("engine.New: %w", err)
 	}
@@ -185,20 +193,29 @@ func New(cfg Config) (*Engine, error) {
 		hub:      hub,
 	}
 	e.schema.Store(&schema)
+	e.ws.BoundRootFieldGate = e.boundRootFieldError
+	e.boundRootFields.Store(&allowed)
+	if cfg.Permissions != nil {
+		expanded, _, err2 := ExpandTicketKinds(cfg.IR)
+		if err2 != nil {
+			expanded = cfg.IR
+		}
+		cfg.Permissions.SetBoundSafeResources(BoundSafeResources(expanded))
+	}
 	return e, nil
 }
 
 // buildSchema assembles the hooks, file storages, and GraphQL schema for one
 // IR. The hooks registry is supplied by the caller so New can honour a
 // pre-populated one while Reload passes a fresh registry each time.
-func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema, hooks *Hooks) (graphql.Schema, FileStorages, error) {
+func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema, hooks *Hooks) (graphql.Schema, FileStorages, map[string]bool, error) {
 	// Hooks are registered against the ticket-expanded schema: flattened
 	// kind defs get their own validation/scoped/ltree chains under the
 	// kind's name. The builder (newSchemaBuilder) performs the identical
 	// expansion itself, so passing the original schema below is correct.
 	expanded, _, err := ExpandTicketKinds(irSchema)
 	if err != nil {
-		return graphql.Schema{}, nil, fmt.Errorf("expand ticket kinds: %w", err)
+		return graphql.Schema{}, nil, nil, fmt.Errorf("expand ticket kinds: %w", err)
 	}
 	RegisterBuiltinHooks(expanded, src, hooks, WithGroupResolver(cfg.Groups), WithRoleHolders(cfg.RoleHolders))
 	if cfg.Groups != nil {
@@ -222,13 +239,13 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	RegisterAuditHooks(expanded, src, hooks, rec)
 	storages, err := BuildFileStorages(irSchema)
 	if err != nil {
-		return graphql.Schema{}, nil, fmt.Errorf("build file storages: %w", err)
+		return graphql.Schema{}, nil, nil, fmt.Errorf("build file storages: %w", err)
 	}
-	schema, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
+	schema, allowed2, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
 	if err != nil {
-		return graphql.Schema{}, nil, fmt.Errorf("build schema: %w", err)
+		return graphql.Schema{}, nil, nil, fmt.Errorf("build schema: %w", err)
 	}
-	return schema, storages, nil
+	return schema, storages, allowed2, nil
 }
 
 // Reload rebuilds the GraphQL schema from newIR and swaps it in atomically —
@@ -245,12 +262,21 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 func (e *Engine) Reload(newIR ir.Schema) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	schema, _, err := e.cfg.buildSchema(e.src, e.hub, newIR, NewHooks())
+	schema, _, allowed, err := e.cfg.buildSchema(e.src, e.hub, newIR, NewHooks())
 	if err != nil {
 		return fmt.Errorf("engine.Reload: %w", err)
 	}
+	e.cfg.IR = newIR
 	e.schema.Store(&schema)
 	e.ws.SetSchema(schema)
+	e.boundRootFields.Store(&allowed)
+	if e.cfg.Permissions != nil {
+		expanded, _, err2 := ExpandTicketKinds(newIR)
+		if err2 != nil {
+			expanded = newIR
+		}
+		e.cfg.Permissions.SetBoundSafeResources(BoundSafeResources(expanded))
+	}
 	return nil
 }
 
@@ -392,6 +418,12 @@ func (e *Engine) Execute(ctx context.Context, query string, vars map[string]any)
 }
 
 func (e *Engine) execute(ctx context.Context, query string, vars map[string]any, operationName string) *graphql.Result {
+	if err := e.boundRootFieldError(ctx, query, operationName); err != nil {
+		return &graphql.Result{Errors: []gqlerrors.FormattedError{{
+			Message:    err.Error(),
+			Extensions: map[string]any{"code": "NOT_AVAILABLE_TO_APP"},
+		}}}
+	}
 	return graphql.Do(graphql.Params{
 		Schema:         *e.schema.Load(),
 		RequestString:  query,
@@ -428,6 +460,70 @@ func (e *Engine) WebSocketHandler() http.Handler { return e.ws }
 // Schema returns the currently-served schema, mainly for tests and
 // introspection tooling. After Reload it reflects the new IR.
 func (e *Engine) Schema() graphql.Schema { return *e.schema.Load() }
+
+// boundRootFieldError reports whether a bound caller's operation selects a root
+// field that is not available to an app. It returns nil for an unbound caller
+// or when every selected root field is allowed.
+func (e *Engine) boundRootFieldError(ctx context.Context, query string, operationName string) error {
+	u, ok := auth.UserFromContext(ctx)
+	if !ok || u.GroupBound == "" {
+		return nil
+	}
+	allowedPtr := e.boundRootFields.Load()
+	if allowedPtr == nil {
+		return nil
+	}
+	allowed := *allowedPtr
+	src := source.NewSource(&source.Source{Body: []byte(query), Name: "GraphQL request"})
+	doc, err := parser.Parse(parser.ParseParams{Source: src})
+	if err != nil {
+		return nil
+	}
+	fragments := map[string]*ast.FragmentDefinition{}
+	for _, def := range doc.Definitions {
+		if fd, ok := def.(*ast.FragmentDefinition); ok {
+			fragments[fd.Name.Value] = fd
+		}
+	}
+	for _, def := range doc.Definitions {
+		op, ok := def.(*ast.OperationDefinition)
+		if !ok {
+			continue
+		}
+		if operationName != "" && (op.Name == nil || op.Name.Value != operationName) {
+			continue
+		}
+		fields := map[string]bool{}
+		collectRootFields(op.SelectionSet, fragments, fields)
+		for name := range fields {
+			if strings.HasPrefix(name, "__") {
+				continue
+			}
+			if !allowed[name] {
+				return boundNotAvailableError{field: name}
+			}
+		}
+	}
+	return nil
+}
+
+func collectRootFields(selSet *ast.SelectionSet, fragments map[string]*ast.FragmentDefinition, out map[string]bool) {
+	if selSet == nil {
+		return
+	}
+	for _, sel := range selSet.Selections {
+		switch s := sel.(type) {
+		case *ast.Field:
+			out[s.Name.Value] = true
+		case *ast.InlineFragment:
+			collectRootFields(s.SelectionSet, fragments, out)
+		case *ast.FragmentSpread:
+			if fd, ok := fragments[s.Name.Value]; ok {
+				collectRootFields(fd.SelectionSet, fragments, out)
+			}
+		}
+	}
+}
 
 // hubAdapter adapts *eventbus.Hub to the engine's EventSource
 // interface so the eventbus package doesn't import engine.

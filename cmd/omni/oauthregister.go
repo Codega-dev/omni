@@ -67,8 +67,8 @@ func (o *oauthServer) registerClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, u := range req.RedirectURIs {
-		if !registrableRedirect(u) {
-			oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be https URLs or loopback http URLs (127.0.0.1, localhost, [::1]): "+u)
+		if !o.registrableRedirect(u) {
+			oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be https URLs or loopback http URLs (127.0.0.1, localhost, [::1]), and never an address on omni's own hosts: "+u)
 			return
 		}
 	}
@@ -111,10 +111,13 @@ func loopbackHost(host string) bool {
 
 // registrableRedirect reports whether u may be registered: an absolute
 // https URL, or an http URL on a loopback host; never with userinfo or a
-// fragment.
-func registrableRedirect(u string) bool {
+// fragment, and never an address on omni's own hosts (see onOmniHost).
+func (o *oauthServer) registrableRedirect(u string) bool {
 	p, err := url.Parse(u)
 	if err != nil || p.Host == "" || p.User != nil || p.Fragment != "" || p.Opaque != "" {
+		return false
+	}
+	if o.onOmniHost(p) {
 		return false
 	}
 	switch p.Scheme {
@@ -122,6 +125,20 @@ func registrableRedirect(u string) bool {
 		return true
 	case "http":
 		return loopbackHost(p.Hostname())
+	}
+	return false
+}
+
+// onOmniHost reports whether p is an address omni itself owns: a host under
+// the apps domain, where the group apps live, or the public origin's own
+// host:port. Such an address belongs to the main app or to a group app and
+// its own client; a self-registered client may never redirect there.
+func (o *oauthServer) onOmniHost(p *url.URL) bool {
+	if underAppsDomain(p.Hostname(), o.appsDomain) {
+		return true
+	}
+	if pub, err := url.Parse(o.origin); err == nil && pub.Host != "" && hostPort(p) == hostPort(pub) {
+		return true
 	}
 	return false
 }

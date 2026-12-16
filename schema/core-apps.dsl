@@ -9,6 +9,7 @@ table WebApps {
   id               uuid  pk  default(gen_random_uuid())
   group_id         uuid  unique  ->Groups.id                  "One app per group"
   live_version_id  uuid  ?  ->WebAppVersions.id               "Currently served version; server-written"
+  client_id        text  ?  unique  hidden                    "The OAuth client that belongs to the app; server-written — a GraphQL write that sets it is refused"
 
   @timestamps
   @scoped

@@ -573,6 +573,29 @@ query returns one of `owner` | `manager` | `edit` | `comment` | `view` | `none`.
 > `@scoped` hook layer described above; FileAcls expresses finer
 > manager/edit/comment/view intent on top of that group scope.
 
+## Callers bound to a group
+
+A caller is **bound** when `auth.User.GroupBound` is non-empty; its value is
+the ltree path of one group. A path is **inside the bound** when it equals the
+bound or lies beneath it. A table is **bound-safe** when it is `@scoped` and not
+`@personal`.
+
+Bound callers are limited in three places:
+
+1. Permission check: `Authorize` denies a bound caller before any rule is
+   resolved when the resource is not bound-safe for the action, or when
+   `TargetPath` is set and is not inside the bound. `webapps`,
+   `webappversions` and `webappfiles` are bound-safe only for `read` and
+   `subscribe`; every other resource is denied for every action.
+2. Visible groups: `groupResolver` cuts the caller's `GroupSet` to the bound.
+3. Root fields: a bound caller may select only the root fields generated for a
+   bound-safe table; any other root field is refused with code
+   `NOT_AVAILABLE_TO_APP` and no part of the operation runs.
+
+The limit fails closed: a resource, group or root field that was not considered
+denies a bound caller. A denial caused by the bound is audited like any other
+denial, and its message says the caller was limited to the bound's path.
+
 ## See also
 
 - [Hooks & lifecycle](hooks-and-lifecycle.md) — the phases and ordering these

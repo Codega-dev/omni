@@ -227,16 +227,20 @@ with `error=access_denied`.
   rotates it: the old hash stops working at once. The grant expires 90 days after its last refresh
   (like the desktop API key), and a disabled account refuses refresh.
 
-**An OAuth token works only on `/mcp`.** The consent page tells the person they are connecting a
-client to one endpoint, and RFC 8707 resource indicators exist so that is true. A JWT whose `aud`
+**An OAuth token works only where its audience is accepted.** For an ordinary client that is `/mcp`
+and nowhere else; for an app client it is the app host's API surface — `/query`, `/subscriptions`
+and `/files/`, mounted through `MiddlewareOnly(<app origin>)` (see [Web apps](web-apps.md)). The
+consent page tells the person what the client may act on, and RFC 8707 resource indicators exist so
+that is true. A JWT whose `aud`
 is non-empty is valid only where the request accepts exactly that audience. `Verify` fills
 `auth.User.Audience` from the claim; `authenticate` refuses a mismatch with a 401
 (`errWrongAudience`). The accepted audience rides in the request context
-(`auth.WithAcceptedAudience`), and `/mcp` alone mounts through
-`Authenticator.MiddlewareFor(<origin>/mcp)`. The other audience is `urn:omni:delegated`
+(`auth.WithAcceptedAudience`), and `/mcp` mounts through
+`Authenticator.MiddlewareFor(<origin>/mcp)`; an app host's `/query`, `/subscriptions` and `/files/`
+mount through `MiddlewareOnly(<app origin>)`, the only other place an audience token is accepted. The other audience is `urn:omni:delegated`
 (`auth.DelegatedAudience`), which `/query`, `/files/` and `/plugin/` accept through
 `MiddlewareFor(auth.DelegatedAudience)` (see [Delegated tokens](#delegated-tokens-a-plugin-acting-for-its-caller)).
-Every other route stays on `Middleware`, which accepts no audience, so `/query`, `/plugin/`,
+Every other route on the main host stays on `Middleware`, which accepts no audience, so `/query`, `/plugin/`,
 `/schema/*`, the websocket, `/oauth/grants` and the self-service routes refuse an OAuth access
 token, and a new route is closed by default. The
 context carrier matters: the MCP schema tools authenticate a second time through the schema

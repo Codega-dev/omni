@@ -347,7 +347,7 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		// (the rows Direct and Visible always came from) and false for one
 		// strictly above it (Ancestors).
 		rows, err := pool.Query(ctx, `
-			SELECT DISTINCT g.id::text, (g.id = m.group_id) AS direct, (mg.path @> g.path) AS below
+			SELECT DISTINCT g.id::text, g.path::text, (g.id = m.group_id) AS direct, (mg.path @> g.path) AS below
 			FROM memberships m
 			JOIN groups mg ON mg.id = m.group_id
 			JOIN groups g  ON mg.path @> g.path OR g.path @> mg.path
@@ -359,22 +359,36 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		var direct, visible []string
 		ancestors := []string{}
 		seenAncestor := map[string]bool{}
+		// groupPath maps each returned group id to its ltree path, so a
+		// bound caller can cut the sets to the bound.
+		groupPath := map[string]string{}
+		type rowInfo struct {
+			gid      string
+			path     string
+			isDirect bool
+			below    bool
+		}
+		var allRows []rowInfo
 		for rows.Next() {
-			var gid string
+			var gid, path string
 			var isDirect, below bool
-			if err := rows.Scan(&gid, &isDirect, &below); err != nil {
+			if err := rows.Scan(&gid, &path, &isDirect, &below); err != nil {
 				return engine.GroupSet{}, err
 			}
-			if !below {
-				if !seenAncestor[gid] {
-					seenAncestor[gid] = true
-					ancestors = append(ancestors, gid)
+			groupPath[gid] = path
+			allRows = append(allRows, rowInfo{gid: gid, path: path, isDirect: isDirect, below: below})
+		}
+		for _, r := range allRows {
+			if !r.below {
+				if !seenAncestor[r.gid] {
+					seenAncestor[r.gid] = true
+					ancestors = append(ancestors, r.gid)
 				}
 				continue
 			}
-			visible = append(visible, gid)
-			if isDirect {
-				direct = append(direct, gid)
+			visible = append(visible, r.gid)
+			if r.isDirect {
+				direct = append(direct, r.gid)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -394,16 +408,17 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 			for _, g := range visible {
 				seen[g] = true
 			}
-			prows, err := pool.Query(ctx, `SELECT id::text FROM groups WHERE owner_user_id = $1`, u.ID)
+			prows, err := pool.Query(ctx, `SELECT id::text, path::text FROM groups WHERE owner_user_id = $1`, u.ID)
 			if err != nil {
 				return engine.GroupSet{}, err
 			}
 			defer prows.Close()
 			for prows.Next() {
-				var gid string
-				if err := prows.Scan(&gid); err != nil {
+				var gid, path string
+				if err := prows.Scan(&gid, &path); err != nil {
 					return engine.GroupSet{}, err
 				}
+				groupPath[gid] = path
 				if !seen[gid] {
 					seen[gid] = true
 					visible = append(visible, gid)
@@ -412,6 +427,68 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 			if err := prows.Err(); err != nil {
 				return engine.GroupSet{}, err
 			}
+		}
+		// A caller bound to a group acts only inside it: cut every set to
+		// the groups whose ltree path equals or lies beneath the bound.
+		if bound := u.GroupBound; bound != "" {
+			inside := func(gid string) bool {
+				p, ok := groupPath[gid]
+				if !ok {
+					return false
+				}
+				return p == bound || strings.HasPrefix(p, bound+".")
+			}
+			var newVisible, newDirect, newAncestors []string
+			for _, gid := range visible {
+				if inside(gid) {
+					newVisible = append(newVisible, gid)
+				}
+			}
+			for _, gid := range direct {
+				if inside(gid) {
+					newDirect = append(newDirect, gid)
+				}
+			}
+			for _, gid := range ancestors {
+				if inside(gid) {
+					newAncestors = append(newAncestors, gid)
+				}
+			}
+			// When the bound is reachable only through a membership above
+			// it, the bound's own group becomes a direct group.
+			boundGroupID := ""
+			for gid, p := range groupPath {
+				if p == bound {
+					boundGroupID = gid
+					break
+				}
+			}
+			if boundGroupID != "" {
+				seenDirect := map[string]bool{}
+				for _, gid := range newDirect {
+					seenDirect[gid] = true
+				}
+				seenVisible := map[string]bool{}
+				for _, gid := range newVisible {
+					seenVisible[gid] = true
+				}
+				if seenVisible[boundGroupID] && !seenDirect[boundGroupID] {
+					newDirect = append(newDirect, boundGroupID)
+					if !seenVisible[boundGroupID] {
+						newVisible = append(newVisible, boundGroupID)
+					}
+				}
+			}
+			if newVisible == nil {
+				newVisible = []string{}
+			}
+			if newDirect == nil {
+				newDirect = []string{}
+			}
+			if newAncestors == nil {
+				newAncestors = []string{}
+			}
+			return engine.GroupSet{Direct: newDirect, Visible: newVisible, Ancestors: newAncestors}, nil
 		}
 		return engine.GroupSet{Direct: direct, Visible: visible, Ancestors: ancestors}, nil
 	}
@@ -577,6 +654,10 @@ func main() {
 	}
 
 	permEngine := permissions.New(resolvePermissions(pool))
+	permEngine.SetBoundLookup(func(ctx context.Context) string {
+		u, _ := auth.UserFromContext(ctx)
+		return u.GroupBound
+	})
 	// Plugin denial handling: enforce denies, record observes and allows.
 	// Never the default; set PLUGIN_PERMISSIONS=record only to migrate or
 	// for the checker's dynamic pass.
@@ -661,6 +742,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("load schema: %v", err)
 	}
+	expandedIR, _, _ := engine.ExpandTicketKinds(ir)
+	permEngine.SetBoundSafeResources(engine.BoundSafeResources(expandedIR))
 
 	// Ticket actions (Plan 103): give every existing `write` holder on a
 	// ticket resource transition/assign/change_owner, once, so the upgrade
@@ -849,8 +932,13 @@ func main() {
 	// /subscriptions can't ride the HTTP auth middleware (it wraps the
 	// ResponseWriter, breaking the WS upgrade) and browser clients can't set an
 	// Authorization header on a handshake — so the WS handler authenticates from
-	// the connection_init payload instead, via this resolver.
-	eng.SetSubscriptionAuthenticator(authenticator.Authenticate)
+	// the connection_init payload instead, via this resolver. AuthenticateConnection
+	// enforces the accepted-audience contract when the request context carries one
+	// (an app host's /subscriptions stamps its origin there): on such a connection
+	// only a JWT for that audience, bound to its group, is admitted. The main
+	// host's /subscriptions context carries none, so there it is Authenticate
+	// unchanged.
+	eng.SetSubscriptionAuthenticator(authenticator.AuthenticateConnection)
 	// A /query reply larger than QUERY_REPLY_LIMIT bytes is refused with a
 	// REPLY_TOO_LARGE error instead of being sent.
 	eng.SetQueryReplyLimit(cfg.QueryReplyLimit)
@@ -971,26 +1059,41 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
-	// /apps/publish: the web app publish route — a version of the root
+	// /apps/publish: the web app publish route — a version of the
 	// group's app goes live: its confirmed files are copied into
 	// OMNI_APPS_DIR, the live pointer flips in one transaction, the
 	// trail records app.publish, and serving switches (see apps.go).
-	// The caller needs write on webapps reaching the version's group;
-	// only the root group's app can publish. Mounted behind
+	// The caller needs write on webapps reaching the version's group.
+	// OMNI_APPS_DOMAIN empty: only the root group's app can publish.
+	// Set: a version in any group publishes there as a group app, once
+	// the group's handle names an app host the public origin and
+	// OAUTH_ALLOWED_REDIRECTS do not already claim. Mounted behind
 	// authenticator.Middleware like the other caller routes;
 	// TestCallerRoutesMountBehindAuthenticator pins this wiring.
 	rootLive := &liveApps{}
 	appStore := eng.FileStorage("WebAppFiles", "backblaze")
+	// The app host table: every published group app's host routes to its
+	// handler (see apphost.go). OMNI_APPS_DOMAIN empty: nothing is ever
+	// registered and every request goes to the main mux.
+	appHostRegistry := newAppHosts(cfg.AppsDomain)
+	// An app's token is bound to the app's group: the authenticator's
+	// bound lookup resolves an app origin to the group's ltree path, and
+	// answers an error for an app whose group was deleted or lost its
+	// handle, so its tokens stop working. Any other audience is not ok.
+	authenticator.SetBoundLookup(appBoundLookup(appHostRegistry, pool))
 	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
 		authenticator.Middleware(rateLimit(limiter,
 			appPublishHandler(&appPublisher{
-				db:      pool,
-				gate:    writeScopeGate(pool, permEngine),
-				store:   appStore,
-				appsDir: cfg.AppsDir,
-				origin:  cfg.OAuthRedirectBase,
-				live:    rootLive,
-				log:     obs.Logger,
+				db:               pool,
+				gate:             writeScopeGate(pool, permEngine),
+				store:            appStore,
+				appsDir:          cfg.AppsDir,
+				origin:           cfg.OAuthRedirectBase,
+				live:             rootLive,
+				hosts:            appHostRegistry,
+				log:              obs.Logger,
+				appsDomain:       cfg.AppsDomain,
+				allowedRedirects: cfg.OAuthAllowedRedirects,
 			})))))
 	http.Handle("/plugins/disable", obs.HTTPMiddleware("plugins-disable",
 		pluginDisableHandler(killGate, registrations, pluginReattach, pluginChanged)))
@@ -1221,14 +1324,26 @@ func main() {
 	// OIDC handler's, so without it nothing is advertised or mounted: the
 	// authorize and continue routes would otherwise dereference a nil
 	// handler on a public route.
+	// appOAuthServer is the token endpoint an app host's /oauth/token
+	// answers with (see apphost.go); nil when OAuth is not mounted.
+	var appOAuthServer *oauthServer
 	if oauthMeta.origin != "" && !oidcOK {
 		obs.Logger.Warn("OAuth authorization server not mounted: sign-in (OIDC) is unavailable", "origin", oauthMeta.origin)
 	} else if oauthMeta.origin != "" {
 		http.Handle("GET /.well-known/oauth-protected-resource", obs.HTTPMiddleware("oauth-resource-metadata", http.HandlerFunc(oauthMeta.protectedResource)))
 		http.Handle("GET /.well-known/oauth-authorization-server", obs.HTTPMiddleware("oauth-server-metadata", http.HandlerFunc(oauthMeta.authorizationServer)))
 		mcpChain = oauthMeta.challenge(mcpChain)
+		// The OAuth server refuses to hand codes to omni's own hosts: an
+		// app's client asks for its app's origin alone (see oauthflow.go),
+		// self-registration never names an address on those hosts (see
+		// oauthregister.go), and the login hand-off never reaches one
+		// unless OAUTH_ALLOWED_REDIRECTS lists it (see oidc.go).
+		appsDomain := strings.ToLower(strings.TrimSpace(cfg.AppsDomain))
 		oauthSrv := &oauthServer{oauthMetadata: oauthMeta, store: pgOAuthStore{db: pool}, log: obs.Logger,
-			oidc: oidc, authenticate: authenticator.Authenticate, issuer: issuer, userState: versionLookup(pool), auditDB: pool}
+			oidc: oidc, authenticate: authenticator.Authenticate, issuer: issuer, userState: versionLookup(pool), auditDB: pool,
+			appsDomain: appsDomain, appClientOrigin: appClientOriginLookup(pool, oauthMeta.origin, appsDomain),
+			appClientGroup: appClientGroupLookup(pool, appsDomain)}
+		appOAuthServer = oauthSrv
 		http.Handle("GET /oauth/authorize", obs.HTTPMiddleware("oauth-authorize", http.HandlerFunc(oauthSrv.authorize)))
 		http.Handle("GET /oauth/continue", obs.HTTPMiddleware("oauth-continue", http.HandlerFunc(oauthSrv.continueFlow)))
 		http.Handle("POST /oauth/continue", obs.HTTPMiddleware("oauth-continue", http.HandlerFunc(oauthSrv.continueFlow)))
@@ -1313,7 +1428,8 @@ func main() {
 	// listeners. Until it finishes, "/" serves the OMNI_WEBAPP_DIR
 	// fallback (or 404s when there is none); a failed restore is logged
 	// with the version id and retried on the next boot (see apps.go).
-	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger)
+	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger,
+		appHostRegistry, cfg.OAuthRedirectBase)
 
 	// Optional TLS listener — when TLS_CERT_FILE, TLS_KEY_FILE, and HTTPS_PORT are
 	// all set, a second listener handles external HTTPS traffic. The plain-HTTP
@@ -1329,10 +1445,33 @@ func main() {
 	newServer := func(addr string, handler http.Handler) *http.Server {
 		return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	}
+	// Both listeners get one handler that looks at the request's host
+	// first: a host that is the app host of a published group app is
+	// served by that app's handler, and every other host — the main host
+	// included — is served by the existing mux exactly as before (see
+	// apphost.go). With OMNI_APPS_DOMAIN empty nothing is registered and
+	// every request goes to the mux.
+	appRouter := &appHostRouter{
+		hosts: appHostRegistry,
+		mux:   http.DefaultServeMux,
+		build: func(route appRoute) http.Handler {
+			return appHostHandler(route, appHostDeps{
+				eng:             eng,
+				limiter:         limiter,
+				authenticator:   authenticator,
+				oauth:           appOAuthServer,
+				obs:             obs,
+				live:            rootLive,
+				publicOrigin:    cfg.OAuthRedirectBase,
+				queryReplyLimit: cfg.QueryReplyLimit,
+				log:             obs.Logger,
+			})
+		},
+	}
 	if certFile != "" && keyFile != "" && httpsPort != "" {
 		obs.Logger.Info("HTTPS listener starting", "port", httpsPort)
 		go func() {
-			log.Fatal(newServer(":"+httpsPort, hstsHandler(http.DefaultServeMux)).ListenAndServeTLS(certFile, keyFile))
+			log.Fatal(newServer(":"+httpsPort, hstsHandler(appRouter)).ListenAndServeTLS(certFile, keyFile))
 		}()
 	}
 
@@ -1340,7 +1479,7 @@ func main() {
 		"bind", cfg.BindAddr, "port", port, "query", "/query",
 		"subscriptions", "/subscriptions", "metrics", "/metrics",
 		"schema_dir", schemaDir)
-	log.Fatal(newServer(cfg.BindAddr+":"+port, nil).ListenAndServe())
+	log.Fatal(newServer(cfg.BindAddr+":"+port, appRouter).ListenAndServe())
 }
 
 // hstsMaxAge is the Strict-Transport-Security lifetime the HTTPS listener

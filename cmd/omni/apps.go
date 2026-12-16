@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,14 +29,15 @@ import (
 // serving. The stored model is schema/core-apps.dsl; the served shape and
 // the fallback to OMNI_WEBAPP_DIR are documented in docs/kb/web-apps.md.
 
-// liveApps holds the directory the root group's app serves from. A
-// publish switches it the moment the transaction commits; the "/"
-// catch-all reads it on every request, so a publish takes effect
-// without a restart. Empty means no published version has gone live on
-// this boot.
+// liveApps holds the directory the root group's app serves from, plus the
+// directory of every group app. A publish switches them the moment the
+// transaction commits; the "/" catch-all and the app hosts read them on
+// every request, so a publish takes effect without a restart. Empty means
+// no published version has gone live on this boot.
 type liveApps struct {
-	mu  sync.RWMutex
-	dir string
+	mu    sync.RWMutex
+	dir   string
+	group map[string]string // group id → staged directory, group apps
 }
 
 func (l *liveApps) Dir() string {
@@ -48,6 +50,41 @@ func (l *liveApps) Set(dir string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.dir = dir
+}
+
+// SetGroup records the directory a group app serves from, keyed by the
+// group id. An empty dir removes the entry: the app stops being served.
+func (l *liveApps) SetGroup(groupID, dir string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.group == nil {
+		l.group = map[string]string{}
+	}
+	if dir == "" {
+		delete(l.group, groupID)
+		return
+	}
+	l.group[groupID] = dir
+}
+
+// GroupDir returns the directory the group app serves from, "" when the
+// group has no live version on this boot.
+func (l *liveApps) GroupDir(groupID string) string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.group[groupID]
+}
+
+// GroupDirs returns a copy of the group apps' directories, keyed by group
+// id.
+func (l *liveApps) GroupDirs() map[string]string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make(map[string]string, len(l.group))
+	for k, v := range l.group {
+		out[k] = v
+	}
+	return out
 }
 
 // mainAppHandler serves "/" for the root group's app: the live
@@ -96,16 +133,27 @@ type appPublishDB interface {
 // appPublisher publishes web app versions onto the running server.
 // gate decides who may publish (write on webapps reaching the version's
 // group); store reads the version's bytes out of the app bucket; appsDir
-// is where versions are staged (empty disables publishing); live
-// switches serving; origin builds the reply URL.
+// is where versions are staged (empty disables publishing); origin builds
+// the reply URL; live switches serving; hosts is the app host table a
+// group publish registers its route in (nil: group apps publish but are
+// not routable — tests). appsDomain is OMNI_APPS_DOMAIN: the domain
+// group apps take their host from. Empty (the default) turns group apps
+// off — only the root group's app can publish, with the Epic 1034
+// refusal; set, a version in any group publishes there once its handle
+// names a host the public origin and OAUTH_ALLOWED_REDIRECTS do not
+// already claim. allowedRedirects is the raw OAUTH_ALLOWED_REDIRECTS
+// value, parsed per publish for that check.
 type appPublisher struct {
-	db      appPublishDB
-	gate    *moduleGate
-	store   storage.Storage
-	appsDir string
-	origin  string
-	live    *liveApps
-	log     *slog.Logger
+	db               appPublishDB
+	gate             *moduleGate
+	store            storage.Storage
+	appsDir          string
+	origin           string
+	live             *liveApps
+	hosts            *appHosts
+	log              *slog.Logger
+	appsDomain       string
+	allowedRedirects string
 }
 
 // appFile is one row of a version's file set as the publish route sees
@@ -120,7 +168,7 @@ type appFile struct {
 }
 
 // appPublishHandler serves POST /apps/publish {"version_id"}: the named
-// version of the root group's app goes live. The refusal order is the
+// version of the group's app goes live. The refusal order is the
 // contract:
 //
 //	401 unauthenticated (the mount's authenticator answers first)
@@ -128,17 +176,23 @@ type appFile struct {
 //	400 version_id missing
 //	404 unknown version
 //	403 no write grant reaching the version's group
-//	400 the version's group is not the root group — only the main app
-//	    can be published
+//	400 OMNI_APPS_DOMAIN empty and the version's group is not the root
+//	    group — only the main app can be published
+//	400 the group app's host cannot be named: the group has no handle,
+//	    the handle is not a valid DNS label, or the app host equals the
+//	    public origin's host or a host of OAUTH_ALLOWED_REDIRECTS — the
+//	    message names the reason
 //	400 the version's files are not publishable: unconfirmed upload,
 //	    unsafe path, duplicate path, or no index.html — the message
 //	    names the offending path
 //
 // On success the files are copied out of storage into a staging
-// directory under appsDir and renamed into place, one transaction
-// flips the live pointer and stamps the version, the trail records
-// app.publish, serving switches, and the reply
-// {"version_id","group_id","url"} goes out.
+// directory under appsDir and renamed into place, the group app's OAuth
+// client is created on the first publish (later publishes keep it), one
+// transaction flips the live pointer and stamps the version, the trail
+// records app.publish, serving switches, and the reply
+// {"version_id","group_id","url"} goes out — the url being the app origin
+// plus "/" for a group app.
 func appPublishHandler(p *appPublisher) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
@@ -190,9 +244,25 @@ func appPublishHandler(p *appPublisher) http.Handler {
 			http.Error(w, `{"error":"no write grant reaching the version's group"}`, http.StatusForbidden)
 			return
 		}
-		if groupPath != rootGroupPath {
+		groupApp := p.appsDomain != "" && groupPath != rootGroupPath
+		if p.appsDomain == "" && groupPath != rootGroupPath {
 			http.Error(w, `{"error":"only the main app can be published"}`, http.StatusBadRequest)
 			return
+		}
+		var groupName, appOrigin, handle string
+		if groupApp {
+			groupName, handle, err = p.groupIdentity(ctx, groupID)
+			if err != nil {
+				http.Error(w, `{"error":"group lookup failed"}`, http.StatusInternalServerError)
+				return
+			}
+			var reason string
+			appOrigin, reason = p.groupAppOrigin(handle)
+			if reason != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": reason})
+				return
+			}
 		}
 
 		files, err := queryVersionFiles(ctx, p.db, body.VersionID)
@@ -212,12 +282,35 @@ func appPublishHandler(p *appPublisher) http.Handler {
 			http.Error(w, `{"error":"staging the version's files failed"}`, http.StatusInternalServerError)
 			return
 		}
-		if err := p.commitPublish(ctx, groupID, body.VersionID); err != nil {
+		var ensureClient func(context.Context, pgx.Tx) (string, error)
+		if groupApp {
+			ensureClient = func(ctx context.Context, tx pgx.Tx) (string, error) {
+				return p.appClient(ctx, tx, groupID, groupName, appOrigin)
+			}
+		}
+		clientID, err := p.commitPublish(ctx, groupID, body.VersionID, ensureClient)
+		if err != nil {
 			p.log.Error("web app publish: transaction failed", "version", body.VersionID, "err", err)
 			http.Error(w, `{"error":"publish failed"}`, http.StatusInternalServerError)
 			return
 		}
-		p.live.Set(dest)
+		if groupApp {
+			p.live.SetGroup(groupID, dest)
+			// The app is routable from here on: its host names the
+			// group's handle, and the route carries what the app host
+			// serves — the manifest, the token guard, the audience.
+			if p.hosts != nil {
+				p.hosts.Set(appRoute{
+					groupID:  groupID,
+					handle:   handle,
+					name:     groupName,
+					clientID: clientID,
+					origin:   appOrigin,
+				})
+			}
+		} else {
+			p.live.Set(dest)
+		}
 		auditAdmin(ctx, p.db, p.log, adminAuditEvent{
 			Action:       "app.publish",
 			ResourceType: "webapps",
@@ -226,11 +319,15 @@ func appPublishHandler(p *appPublisher) http.Handler {
 			Source:       "admin",
 			RequestIP:    req.RemoteAddr,
 		})
+		replyURL := p.appURL()
+		if groupApp {
+			replyURL = appOrigin + "/"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"version_id": body.VersionID,
 			"group_id":   groupID,
-			"url":        p.appURL(),
+			"url":        replyURL,
 		})
 	})
 }
@@ -243,6 +340,177 @@ func (p *appPublisher) versionGroup(ctx context.Context, versionID string) (stri
 		`SELECT group_id::text FROM webappversions WHERE id = $1::uuid`,
 		versionID).Scan(&groupID)
 	return groupID, err
+}
+
+// groupIdentity reads a group's name and handle for the app host: the
+// name becomes the OAuth client's name ("<name> app"), the handle names
+// the host. pgx.ErrNoRows when the group does not exist — a version
+// cannot outlive its group, so callers treat it as a server error.
+func (p *appPublisher) groupIdentity(ctx context.Context, groupID string) (name, handle string, err error) {
+	err = p.db.QueryRow(ctx,
+		`SELECT name, coalesce(handle, '') FROM groups WHERE id = $1::uuid`,
+		groupID).Scan(&name, &handle)
+	return name, handle, err
+}
+
+// groupAppOrigin builds the origin of the group app whose handle is h:
+// the app host — <h>.<appsDomain> — carrying the scheme and port of the
+// public origin. The second result is the refusal message when the host
+// cannot be named, empty on success: the group has no handle, the handle
+// is not a valid DNS label, or the app host equals the public origin's
+// host or the host of any OAUTH_ALLOWED_REDIRECTS entry.
+func (p *appPublisher) groupAppOrigin(handle string) (string, string) {
+	if strings.TrimSpace(handle) == "" {
+		return "", "the group has no handle; a group app's host is <handle>." + p.appsDomain
+	}
+	if !validDNSLabel(handle) {
+		return "", fmt.Sprintf("the group handle %q is not a valid DNS label", handle)
+	}
+	u, err := url.Parse(p.origin)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", "the public origin is not configured; the app origin cannot be built"
+	}
+	host := handle + "." + p.appsDomain
+	if strings.EqualFold(u.Hostname(), host) {
+		return "", fmt.Sprintf("the app host %q equals the public origin's host", host)
+	}
+	for _, entry := range splitNonEmpty(p.allowedRedirects) {
+		a, err := url.Parse(strings.TrimSpace(entry))
+		if err != nil || a.Hostname() == "" {
+			continue
+		}
+		if strings.EqualFold(a.Hostname(), host) {
+			return "", fmt.Sprintf("the app host %q equals a host of OAUTH_ALLOWED_REDIRECTS", host)
+		}
+	}
+	return appOrigin(p.origin, handle, p.appsDomain), ""
+}
+
+// appOrigin builds the origin of the app host named by handle under
+// domain: that host carrying the scheme and port of publicOrigin. "" when
+// publicOrigin cannot be parsed.
+func appOrigin(publicOrigin, handle, domain string) string {
+	u, err := url.Parse(publicOrigin)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return ""
+	}
+	origin := u.Scheme + "://" + handle + "." + domain
+	if port := u.Port(); port != "" {
+		origin += ":" + port
+	}
+	return origin
+}
+
+// appClientOriginLookup answers, for an OAuth client id, the origin of the
+// group app whose webapps row carries that client_id — the client publish
+// created for the app, so an authorize request from it may only ask for
+// that app's origin. A client no app row names is not an app's client; so
+// is one whose group was deleted or lost its handle: that app is not
+// served anywhere and its flow must stop. Group apps off (empty domain)
+// answers not ok without touching the database.
+func appClientOriginLookup(db appPublishDB, publicOrigin, appsDomain string) func(context.Context, string) (string, bool, error) {
+	return func(ctx context.Context, clientID string) (string, bool, error) {
+		if appsDomain == "" || clientID == "" {
+			return "", false, nil
+		}
+		var handle string
+		err := db.QueryRow(ctx,
+			`SELECT coalesce(g.handle, '') FROM webapps wa JOIN groups g ON g.id = wa.group_id WHERE wa.client_id = $1`,
+			clientID).Scan(&handle)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("apps: app client lookup: %w", err)
+		}
+		if handle == "" {
+			return "", false, nil
+		}
+		if origin := appOrigin(publicOrigin, handle, appsDomain); origin != "" {
+			return origin, true, nil
+		}
+		return "", false, nil
+	}
+}
+
+// appClientGroupLookup answers, for an OAuth client id, the name of the
+// group whose app's webapps row carries that client_id — the consent page
+// for an app's client names the group the app acts inside. A client no app
+// row names is not an app's client. Group apps off (empty domain) answers
+// not ok without touching the database.
+func appClientGroupLookup(db appPublishDB, appsDomain string) func(context.Context, string) (string, bool, error) {
+	return func(ctx context.Context, clientID string) (string, bool, error) {
+		if appsDomain == "" || clientID == "" {
+			return "", false, nil
+		}
+		var name string
+		err := db.QueryRow(ctx,
+			`SELECT coalesce(g.name, '') FROM webapps wa JOIN groups g ON g.id = wa.group_id WHERE wa.client_id = $1`,
+			clientID).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("apps: app client group lookup: %w", err)
+		}
+		if name == "" {
+			return "", false, nil
+		}
+		return name, true, nil
+	}
+}
+
+// validDNSLabel reports whether h is a valid DNS label: 1-63 characters
+// of lowercase letters, digits and interior hyphens (RFC 1035). Group
+// handles are constrained further by the groups plane; this is the check
+// the app host needs to name one.
+func validDNSLabel(h string) bool {
+	if h == "" || len(h) > 63 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			continue
+		}
+		if c == '-' && i > 0 && i < len(h)-1 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// appClient returns the OAuth client the group app signs in with: the
+// client_id already stored on the group's WebApps row when there is one,
+// and otherwise a freshly registered public client whose name is
+// "<group name> app" and whose only redirect address is the app origin
+// plus "/". commitPublish runs it inside the publish transaction, which
+// stores the id on the WebApps row there: a publish that rolls back
+// leaves no registered client behind, and later publishes keep the same
+// client.
+func (p *appPublisher) appClient(ctx context.Context, tx pgx.Tx, groupID, groupName, appOrigin string) (string, error) {
+	var clientID *string
+	err := tx.QueryRow(ctx,
+		`SELECT client_id FROM webapps WHERE group_id = $1::uuid`,
+		groupID).Scan(&clientID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if err == nil && clientID != nil && *clientID != "" {
+		return *clientID, nil
+	}
+	id := randToken()
+	uris, err := json.Marshal([]string{appOrigin + "/"})
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO oauthclients (client_id, name, redirect_uris) VALUES ($1, $2, $3)`,
+		id, groupName+" app", uris); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // queryVersionFiles reads the version's file rows: path, bucket key,
@@ -399,26 +667,42 @@ func fetchAppFile(ctx context.Context, st storage.Storage, f appFile, dir string
 // transaction: serving never observes a version that is live without
 // the row, and the row never claims a publish that is not live. The
 // group's WebApps row is created on first publish (group_id is unique).
-func (p *appPublisher) commitPublish(ctx context.Context, groupID, versionID string) error {
+// ensureClient, when set (a group app), answers the OAuth client the
+// row carries inside this same transaction — so a publish that rolls
+// back leaves no registered client behind — and is nil for the root
+// app, in which case the column stays NULL. A republish keeps the
+// client already on the row. It answers the client id the row carries.
+func (p *appPublisher) commitPublish(ctx context.Context, groupID, versionID string, ensureClient func(context.Context, pgx.Tx) (string, error)) (string, error) {
 	tx, err := p.db.Begin(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	clientID := ""
+	if ensureClient != nil {
+		if clientID, err = ensureClient(ctx, tx); err != nil {
+			return "", err
+		}
+	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO webapps (group_id, live_version_id)
-		VALUES ($1::uuid, $2::uuid)
+		INSERT INTO webapps (group_id, live_version_id, client_id)
+		VALUES ($1::uuid, $2::uuid, NULLIF($3, ''))
 		ON CONFLICT (group_id) DO UPDATE
-		SET live_version_id = EXCLUDED.live_version_id, updated_at = now()`,
-		groupID, versionID); err != nil {
-		return err
+		SET live_version_id = EXCLUDED.live_version_id,
+		    client_id = COALESCE(webapps.client_id, EXCLUDED.client_id),
+		    updated_at = now()`,
+		groupID, versionID, clientID); err != nil {
+		return "", err
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE webappversions SET published_at = now() WHERE id = $1::uuid`,
 		versionID); err != nil {
-		return err
+		return "", err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return clientID, nil
 }
 
 // appURL is the origin the root app serves on: the public origin with
@@ -431,18 +715,19 @@ func (p *appPublisher) appURL() string {
 	return strings.TrimRight(p.origin, "/") + "/"
 }
 
-// restoreLiveApp flips serving back to the root group's live published
-// version at boot. The database's live pointer names the version, and
-// the directory the last publish staged usually persists under
-// OMNI_APPS_DIR across restarts. When that directory is missing (fresh
-// host, wiped disk) the version's files are fetched again from storage
-// and staged into place before serving flips to them. The caller runs
-// this in the background so neither the lookup nor the fetch can delay
-// the listeners — until it finishes, "/" serves the OMNI_WEBAPP_DIR
-// fallback (step 5). A failure is logged with the version id and
-// retried on the next boot; a failed lookup is logged, not fatal: the
-// web app is a convenience, not a boot gate.
-func restoreLiveApp(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger) {
+// restoreLiveApp flips serving back to the live published versions at
+// boot — the root group's app and every group app. The database's live
+// pointer names the version, and the directory the last publish staged
+// usually persists under OMNI_APPS_DIR across restarts. When that
+// directory is missing (fresh host, wiped disk) the version's files are
+// fetched again from storage and staged into place before serving flips
+// to them. The caller runs this in the background so neither the lookup
+// nor the fetch can delay the listeners — until it finishes, "/" serves
+// the OMNI_WEBAPP_DIR fallback and an app host 404s (step 5). A failure
+// is logged with the version id and retried on the next boot; a failed
+// lookup is logged, not fatal: the web app is a convenience, not a boot
+// gate.
+func restoreLiveApp(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger, hosts *appHosts, publicOrigin string) {
 	if appsDir == "" || db == nil || live == nil {
 		return
 	}
@@ -452,40 +737,108 @@ func restoreLiveApp(ctx context.Context, db appPublishDB, live *liveApps, appsDi
 		FROM webapps wa
 		JOIN groups g ON g.id = wa.group_id
 		WHERE g.path = 'system' AND wa.live_version_id IS NOT NULL`).Scan(&versionID)
-	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			log.Warn("web app restore: live pointer lookup failed", "err", err)
+	if err == nil {
+		if dir, ok := stageLiveVersion(ctx, db, appsDir, versionID, store, log, "web app restore"); ok {
+			live.Set(dir)
+			log.Info("web app restore: serving live version", "version_id", versionID, "dir", dir)
 		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		log.Warn("web app restore: live pointer lookup failed", "err", err)
+	}
+	restoreGroupApps(ctx, db, live, appsDir, store, log, hosts, publicOrigin)
+}
+
+// restoreGroupApps flips serving back to every group app's live
+// published version, the way the root app's is: the same directory-
+// persists check, the same re-fetch from storage when the directory is
+// missing. Each app whose group still has a handle that names a valid
+// app host under the domain is registered in the host table, so its host
+// routes to it from this boot on; a group whose handle is gone or invalid
+// keeps its directory staged but is not routable, and its tokens stop
+// working (step 5).
+func restoreGroupApps(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger, hosts *appHosts, publicOrigin string) {
+	rows, err := db.Query(ctx, `
+		SELECT wa.group_id::text, wa.live_version_id::text, g.name, coalesce(g.handle, ''), coalesce(wa.client_id, '')
+		FROM webapps wa
+		JOIN groups g ON g.id = wa.group_id
+		WHERE g.path <> 'system' AND wa.live_version_id IS NOT NULL`)
+	if err != nil {
+		log.Warn("group web app restore: live pointer lookup failed", "err", err)
 		return
 	}
+	defer rows.Close()
+	type groupLive struct{ groupID, versionID, name, handle, clientID string }
+	var groups []groupLive
+	for rows.Next() {
+		var g groupLive
+		if err := rows.Scan(&g.groupID, &g.versionID, &g.name, &g.handle, &g.clientID); err != nil {
+			log.Warn("group web app restore: row scan failed", "err", err)
+			return
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		log.Warn("group web app restore: row iteration failed", "err", err)
+		return
+	}
+	for _, g := range groups {
+		dir, ok := stageLiveVersion(ctx, db, appsDir, g.versionID, store, log, "group web app restore")
+		if !ok {
+			continue
+		}
+		live.SetGroup(g.groupID, dir)
+		log.Info("group web app restore: serving live version",
+			"group_id", g.groupID, "version_id", g.versionID, "dir", dir)
+		if hosts == nil {
+			continue
+		}
+		origin := appOrigin(publicOrigin, g.handle, hosts.domain)
+		if origin == "" {
+			continue
+		}
+		hosts.Set(appRoute{
+			groupID:  g.groupID,
+			handle:   g.handle,
+			name:     g.name,
+			clientID: g.clientID,
+			origin:   origin,
+		})
+	}
+}
+
+// stageLiveVersion returns the directory versionID serves from: the
+// staged directory when it persists under appsDir, and otherwise the
+// version's files re-fetched from storage and staged into place. The
+// second result is false when the directory is missing and the re-fetch
+// cannot serve it (no storage configured, lookup or staging failed):
+// the caller keeps serving what it serves. every log line names the
+// version id so a failure is retried on the next boot.
+func stageLiveVersion(ctx context.Context, db appPublishDB, appsDir, versionID string, store storage.Storage, log *slog.Logger, what string) (string, bool) {
 	dir := filepath.Join(appsDir, versionID)
 	if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
-		live.Set(dir)
-		log.Info("web app restore: serving live version", "version_id", versionID, "dir", dir)
-		return
+		return dir, true
 	}
 	if store == nil {
-		log.Warn("web app restore: live version directory missing and file storage not configured; serving falls back",
+		log.Warn(what+": live version directory missing and file storage not configured; serving falls back",
 			"version_id", versionID, "dir", dir)
-		return
+		return "", false
 	}
-	log.Info("web app restore: live version directory missing; re-fetching from storage",
+	log.Info(what+": live version directory missing; re-fetching from storage",
 		"version_id", versionID, "dir", dir)
 	files, err := queryVersionFiles(ctx, db, versionID)
 	if err != nil {
-		log.Error("web app restore: file lookup failed; retrying on next boot", "version_id", versionID, "err", err)
-		return
+		log.Error(what+": file lookup failed; retrying on next boot", "version_id", versionID, "err", err)
+		return "", false
 	}
 	if err := validateVersionFiles(files); err != nil {
-		log.Error("web app restore: live version's files are not publishable; retrying on next boot",
+		log.Error(what+": live version's files are not publishable; retrying on next boot",
 			"version_id", versionID, "err", err)
-		return
+		return "", false
 	}
 	staged, err := stageVersionFiles(ctx, appsDir, versionID, files, store)
 	if err != nil {
-		log.Error("web app restore: re-fetch failed; retrying on next boot", "version_id", versionID, "err", err)
-		return
+		log.Error(what+": re-fetch failed; retrying on next boot", "version_id", versionID, "err", err)
+		return "", false
 	}
-	live.Set(staged)
-	log.Info("web app restore: serving re-fetched live version", "version_id", versionID, "dir", staged)
+	return staged, true
 }

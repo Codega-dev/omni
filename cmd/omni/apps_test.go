@@ -34,9 +34,20 @@ type publishDB struct {
 	files          []appFile
 	filesByVersion map[string][]appFile
 
+	// The group-app plane's answers: the version's group name and
+	// handle (groupIdentity), and the client_id stored on the webapps
+	// row (appClient's SELECT; the fake's oauthclients insert sets it,
+	// standing in for commitPublish storing it).
+	groupName   string
+	groupHandle string
+	clientID    string
+
 	stmts []string
 	args  [][]any
 	tx    *publishTx
+	// failCommit makes the transaction Begin hands out refuse its
+	// commit, standing in for a database that rejects the publish.
+	failCommit bool
 }
 
 func (d *publishDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
@@ -52,6 +63,22 @@ func (d *publishDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 		g := d.versionGroup
 		return fakeRow{scan: func(dest ...any) error {
 			*dest[0].(*string) = g
+			return nil
+		}}
+	case strings.Contains(sql, "coalesce(handle, '')"):
+		name, handle := d.groupName, d.groupHandle
+		return fakeRow{scan: func(dest ...any) error {
+			*dest[0].(*string) = name
+			*dest[1].(*string) = handle
+			return nil
+		}}
+	case strings.Contains(sql, "SELECT client_id FROM webapps"):
+		if d.clientID == "" {
+			return fakeRow{scan: func(...any) error { return pgx.ErrNoRows }}
+		}
+		v := d.clientID
+		return fakeRow{scan: func(dest ...any) error {
+			*(dest[0].(**string)) = &v
 			return nil
 		}}
 	case strings.Contains(sql, "FROM webapps"):
@@ -87,11 +114,16 @@ func (d *publishDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows,
 func (d *publishDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	d.stmts = append(d.stmts, sql)
 	d.args = append(d.args, args)
+	if strings.Contains(sql, "INSERT INTO oauthclients") {
+		if id, ok := args[0].(string); ok {
+			d.clientID = id
+		}
+	}
 	return pgconn.CommandTag{}, nil
 }
 
 func (d *publishDB) Begin(context.Context) (pgx.Tx, error) {
-	d.tx = &publishTx{db: d}
+	d.tx = &publishTx{db: d, failCommit: d.failCommit}
 	return d.tx, nil
 }
 
@@ -105,15 +137,32 @@ type publishTx struct {
 	args       [][]any
 	committed  bool
 	rolledBack bool
+	failCommit bool
 }
 
-func (t *publishTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (t *publishTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return t.db.QueryRow(ctx, sql, args...)
+}
+
+func (t *publishTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	t.stmts = append(t.stmts, sql)
 	t.args = append(t.args, args)
+	if strings.Contains(sql, "INSERT INTO oauthclients") {
+		// The client registration rides the publish transaction; the pool
+		// records it as it would, so db.clientID answers the next
+		// publish's lookup.
+		return t.db.Exec(ctx, sql, args...)
+	}
 	return pgconn.CommandTag{}, nil
 }
 
-func (t *publishTx) Commit(context.Context) error { t.committed = true; return nil }
+func (t *publishTx) Commit(context.Context) error {
+	if t.failCommit {
+		return fmt.Errorf("commit failed")
+	}
+	t.committed = true
+	return nil
+}
 
 func (t *publishTx) Rollback(context.Context) error {
 	if !t.committed {
@@ -634,7 +683,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 		}
 		db := &publishDB{liveVersionID: "v-1"}
 		live := &liveApps{}
-		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default())
+		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default(), nil, "")
 		if live.Dir() != versionDir {
 			t.Errorf("live dir = %q, want %q", live.Dir(), versionDir)
 		}
@@ -676,7 +725,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 
 		done := make(chan struct{})
 		go func() {
-			restoreLiveApp(context.Background(), db, live, base, store, slog.Default())
+			restoreLiveApp(context.Background(), db, live, base, store, slog.Default(), nil, "")
 			close(done)
 		}()
 		t.Cleanup(func() {
@@ -725,7 +774,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 		store := &publishStore{keys: map[string]string{}}
 		live := &liveApps{}
 		h := &captureHandler{}
-		restoreLiveApp(context.Background(), db, live, base, store, slog.New(h))
+		restoreLiveApp(context.Background(), db, live, base, store, slog.New(h), nil, "")
 		if live.Dir() != "" {
 			t.Errorf("a failed re-fetch must leave the fallback, live = %q", live.Dir())
 		}
@@ -744,7 +793,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 		base := t.TempDir()
 		db := &publishDB{}
 		live := &liveApps{}
-		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default())
+		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default(), nil, "")
 		if live.Dir() != "" {
 			t.Errorf("a NULL pointer must leave the fallback, live = %q", live.Dir())
 		}
@@ -753,7 +802,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 	t.Run("publishing disabled", func(t *testing.T) {
 		db := &publishDB{liveVersionID: "v-1"}
 		live := &liveApps{}
-		restoreLiveApp(context.Background(), db, live, "", nil, slog.Default())
+		restoreLiveApp(context.Background(), db, live, "", nil, slog.Default(), nil, "")
 		if live.Dir() != "" {
 			t.Errorf("an empty OMNI_APPS_DIR must not restore, live = %q", live.Dir())
 		}

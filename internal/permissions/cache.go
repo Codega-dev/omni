@@ -25,16 +25,16 @@ func newCache() *cache {
 
 // cacheKey joins the parts with NUL, which cannot occur in an identifier or
 // an ltree path.
-func cacheKey(userID, resourceType, action, targetPath string) string {
-	return userID + "\x00" + resourceType + "\x00" + action + "\x00" + targetPath
+func cacheKey(userID, resourceType, action, targetPath, bound string) string {
+	return userID + "\x00" + resourceType + "\x00" + action + "\x00" + targetPath + "\x00" + bound
 }
 
 // get returns the cached rules for the triple, but only if they were resolved
 // at the given permission version.
-func (c *cache) get(userID string, version int, resourceType, action, targetPath string) ([]Rule, bool) {
+func (c *cache) get(userID string, version int, resourceType, action, targetPath, bound string) ([]Rule, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	e, ok := c.entries[cacheKey(userID, resourceType, action, targetPath)]
+	e, ok := c.entries[cacheKey(userID, resourceType, action, targetPath, bound)]
 	if !ok || e.version != version {
 		return nil, false
 	}
@@ -42,10 +42,10 @@ func (c *cache) get(userID string, version int, resourceType, action, targetPath
 }
 
 // put stores rules for the triple, replacing any entry at an older version.
-func (c *cache) put(userID string, version int, resourceType, action, targetPath string, rules []Rule) {
+func (c *cache) put(userID string, version int, resourceType, action, targetPath, bound string, rules []Rule) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[cacheKey(userID, resourceType, action, targetPath)] = cacheEntry{version: version, rules: rules}
+	c.entries[cacheKey(userID, resourceType, action, targetPath, bound)] = cacheEntry{version: version, rules: rules}
 }
 
 // invalidateAll drops every entry. Needed because API-key identities carry a

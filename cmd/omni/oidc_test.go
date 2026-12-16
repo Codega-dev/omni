@@ -448,7 +448,7 @@ func TestThinRouterLoginPluginConnection(t *testing.T) {
 	}
 	var sealed bool
 	for _, c := range res.Cookies() {
-		if c.Name == stateCookie && c.Value != "" {
+		if c.Name == hostPrefixedCookie(h.redirectBase, stateCookie) && c.Value != "" {
 			sealed = true
 		}
 	}
@@ -465,7 +465,7 @@ func TestThinRouterCallbackBadCookieNeverDispatchesComplete(t *testing.T) {
 	h := thinRouterHandler(t, conn)
 	for name, cookie := range map[string]*http.Cookie{
 		"missing": nil,
-		"bogus":   {Name: stateCookie, Value: "bogus"},
+		"bogus":   {Name: hostPrefixedCookie(h.redirectBase, stateCookie), Value: "bogus"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/auth/corp/callback?code=c&state=s", nil)
 		req.SetPathValue("provider", "corp")

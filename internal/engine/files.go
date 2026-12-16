@@ -121,10 +121,11 @@ func BuildGraphQLSchemaWithExtras(s ir.Schema, ds DataSource, es EventSource, ho
 // channels. The engine passes its configured resolver; a nil resolver
 // leaves event scoping inert, as it leaves row scoping inert.
 func BuildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries graphql.Fields) (graphql.Schema, error) {
-	return buildGraphQLSchemaWithGroups(s, ds, es, hooks, groups, storages, extraQueries, nil)
+	sch, _, err := buildGraphQLSchemaWithGroups(s, ds, es, hooks, groups, storages, extraQueries, nil)
+	return sch, err
 }
 
-func buildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields) (graphql.Schema, error) {
+func buildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields) (graphql.Schema, map[string]bool, error) {
 	b := newSchemaBuilder(s, ds, es, hooks)
 	b.groups = groups
 	b.storages = storages
@@ -148,6 +149,7 @@ func newSchemaBuilder(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks) 
 	// the parser prevents it for DSL-sourced schemas.
 	return &schemaBuilder{
 		s:                 s,
+		boundRootFields:   map[string]bool{},
 		ds:                ds,
 		es:                es,
 		hooks:             hooks,

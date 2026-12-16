@@ -2,7 +2,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/graphql-go/graphql"
 
 	"example.com/omni/gen/ir"
 	"example.com/omni/internal/auth"
@@ -107,5 +111,69 @@ func TestObservePluginDenial_InvokeUnderRecord(t *testing.T) {
 	}
 	if ObservePluginDenial(context.Background(), nil, "handler:search.query", "invoke") {
 		t.Error("anonymous invoke observed under record mode")
+	}
+}
+
+func TestBoundCallerNestedRead(t *testing.T) {
+	const dsl = `
+table Groups {
+  id uuid pk
+}
+
+table Tickets {
+  id uuid pk
+  group_id uuid ->Groups.id
+  title text
+  assignee_id uuid ->Users.id
+
+  @scoped
+}
+
+table Users {
+  id uuid pk
+  name text
+}
+`
+	s := parseSchema(t, dsl)
+	src := &stubSource{rows: map[string][]map[string]any{
+		"Tickets": {{"id": "t1", "group_id": "g1", "title": "Fix it", "assignee_id": "u1"}},
+		"Users":   {{"id": "u1", "name": "SecretAssignee"}},
+	}}
+	h := NewHooks()
+	eng := permissions.NewWithBound(func(context.Context, permissions.Query) ([]permissions.Rule, error) {
+		return []permissions.Rule{{Effect: permissions.EffectAllow}}, nil
+	}, func(context.Context) string { return "system.acme" })
+	eng.SetBoundSafeResources([]string{"tickets"})
+	RegisterPermissionHooks(h, eng, nil, nil, src, s)
+	gqlSchema, err := BuildGraphQLSchema(s, src, nil, h)
+	if err != nil {
+		t.Fatalf("BuildGraphQLSchema: %v", err)
+	}
+	ctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human", GroupBound: "system.acme"})
+	result := graphql.Do(graphql.Params{
+		Schema:        gqlSchema,
+		RequestString: `{ tickets { title assignee { name } } }`,
+		Context:       ctx,
+	})
+	if len(result.Errors) == 0 {
+		t.Fatal("nested read of Users should be denied for a bound caller")
+	}
+	deniedUsers := false
+	for _, e := range result.Errors {
+		msg := strings.ToLower(e.Message)
+		if strings.Contains(msg, "users") && strings.Contains(msg, "not authorized") {
+			deniedUsers = true
+			if !strings.Contains(msg, "system.acme") {
+				t.Errorf("denial message %q does not name the bound path", e.Message)
+			}
+		}
+	}
+	if !deniedUsers {
+		t.Fatalf("errors = %v, want a permission denial for users", result.Errors)
+	}
+	data, _ := json.Marshal(result.Data)
+	// The relation resolver must not hand back the user row it was denied.
+	if strings.Contains(string(data), "SecretAssignee") || strings.Contains(string(data), `"name"`) {
+		t.Errorf("denied nested user leaked into data: %s", data)
 	}
 }

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,5 +155,92 @@ func TestDelegatedToken(t *testing.T) {
 	current = 4 // a grant changed
 	if rec, _ = serve(a.MiddlewareFor(DelegatedAudience)); rec.Code != http.StatusUnauthorized {
 		t.Errorf("after a permission-version change: status %d, want 401", rec.Code)
+	}
+}
+
+func TestMiddlewareOnly(t *testing.T) {
+	iss := NewIssuer([]byte("s"), time.Hour)
+	version := func(context.Context, string) (int, error) { return 1, nil }
+	apiKey := func(_ context.Context, key string) (User, error) {
+		if key == "valid-key" {
+			return User{ID: "plugin1", Kind: "plugin"}, nil
+		}
+		return User{}, errors.New("nope")
+	}
+	a := NewAuthenticator(iss, version, apiKey)
+	a.SetBoundLookup(func(_ context.Context, audience string) (string, bool, error) {
+		if audience == "https://app" {
+			return "system.acme", true, nil
+		}
+		if audience == "boom" {
+			return "", false, errors.New("lookup failed")
+		}
+		return "", false, nil
+	})
+
+	u := User{ID: "u1", PermissionVersion: 1, Kind: "human"}
+	tokBound, _ := iss.IssueFor(u, time.Hour, "https://app")
+	tokOther, _ := iss.IssueFor(u, time.Hour, "https://other")
+	tokPlain, _ := iss.Issue(u)
+	tokDelegated, _ := iss.IssueDelegated(u, "plugin-chat", time.Hour)
+
+	serve := func(tok string) int {
+		var seen User
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/q", nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		a.MiddlewareOnly("https://app")(recordUserHandler(&seen)).ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if got := serve(tokBound); got != http.StatusOK {
+		t.Errorf("bound JWT: status %d, want 200", got)
+	}
+	// verify GroupBound set
+	{
+		var seen User
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/q", nil)
+		req.Header.Set("Authorization", "Bearer "+tokBound)
+		a.MiddlewareOnly("https://app")(recordUserHandler(&seen)).ServeHTTP(rec, req)
+		if seen.GroupBound != "system.acme" {
+			t.Errorf("GroupBound = %q, want system.acme", seen.GroupBound)
+		}
+	}
+	if got := serve("valid-key"); got != http.StatusUnauthorized {
+		t.Errorf("API key: status %d, want 401", got)
+	}
+	if got := serve(tokPlain); got != http.StatusUnauthorized {
+		t.Errorf("plain session: status %d, want 401", got)
+	}
+	if got := serve(tokDelegated); got != http.StatusUnauthorized {
+		t.Errorf("delegated token: status %d, want 401", got)
+	}
+	if got := serve(tokOther); got != http.StatusUnauthorized {
+		t.Errorf("other audience: status %d, want 401", got)
+	}
+	// unknown audience
+	{
+		tokUnknown, _ := iss.IssueFor(u, time.Hour, "https://unknown")
+		if got := serve(tokUnknown); got != http.StatusUnauthorized {
+			t.Errorf("unknown audience: status %d, want 401", got)
+		}
+	}
+	// lookup error
+	{
+		tokBoom, _ := iss.IssueFor(u, time.Hour, "boom")
+		if got := serve(tokBoom); got != http.StatusUnauthorized {
+			t.Errorf("lookup error: status %d, want 401", got)
+		}
+	}
+}
+
+func TestIssueDelegatedRefusesBoundUser(t *testing.T) {
+	iss := NewIssuer([]byte("s"), time.Hour)
+	u := User{ID: "u1", PermissionVersion: 1, Kind: "human", GroupBound: "system.acme"}
+	if _, err := iss.IssueDelegated(u, "plugin-chat", time.Hour); err == nil {
+		t.Fatal("expected error for bound user")
 	}
 }

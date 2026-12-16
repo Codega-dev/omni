@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,9 @@ import (
 
 	"example.com/omni/gen/ir"
 	"example.com/omni/gen/parser"
+
+	"example.com/omni/internal/auth"
+	"example.com/omni/internal/eventbus"
 )
 
 // stubSource is the test DataSource. It holds preloaded rows per table
@@ -838,4 +842,337 @@ table Persons {
 	if string(out) != want {
 		t.Errorf("data = %s\nwant   %s", out, want)
 	}
+}
+
+func TestBoundCallerRootFields(t *testing.T) {
+	storageRoot := t.TempDir()
+	dsl := fmt.Sprintf(`
+table Groups {
+  id uuid pk
+}
+
+table Tickets {
+  id uuid pk
+  group_id uuid ->Groups.id
+  title text
+
+  @scoped
+}
+
+table Users {
+  id uuid pk
+  name text
+}
+
+table Notes {
+  id uuid pk
+  user_id uuid ->Users.id
+  body text
+
+  @personal(user_id)
+}
+
+series ScopedMetrics {
+  recorded_at timestamptz time pk default(now())
+  group_id uuid ->Groups.id filter
+  metric text filter
+  value decimal
+
+  @scoped
+}
+
+file ScopedFiles {
+  id uuid pk
+  group_id uuid ->Groups.id
+  filename text
+  storage_key text hidden
+  confirmed_at timestamptz ?
+  size_bytes int
+
+  @storage(local, root=%s)
+  @scoped
+}
+
+channel doc.* "Collaborative editing" {
+  access open
+}
+`, storageRoot)
+	s := parseSchema(t, dsl)
+
+	calls := map[string]int{}
+	extra := func(name string) *graphql.Field {
+		return &graphql.Field{
+			Type: graphql.String,
+			Resolve: func(graphql.ResolveParams) (any, error) {
+				calls[name]++
+				return name, nil
+			},
+		}
+	}
+	listHookRan := 0
+	hooks := NewHooks()
+	hooks.BeforeList(AllTables, func(context.Context, ir.TableDef, *ListOptions) error {
+		listHookRan++
+		return nil
+	})
+	eng, err := New(Config{
+		IR:    s,
+		Hub:   eventbus.NewHub(),
+		Hooks: hooks,
+		ExtraQueries: graphql.Fields{
+			"effectivePermission":   extra("effectivePermission"),
+			"viewer":                extra("viewer"),
+			"savedTreeFilterAccess": extra("savedTreeFilterAccess"),
+			"canPerform":            extra("canPerform"),
+			"ticketFunnel":          extra("ticketFunnel"),
+		},
+		ExtraMutations: graphql.Fields{
+			"ensurePersonalGroup": extra("ensurePersonalGroup"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+
+	// Derive the generated root fields of every bound-safe table
+	// independently from the schema shape.
+	expanded, _, err := ExpandTicketKinds(s)
+	if err != nil {
+		t.Fatalf("ExpandTicketKinds: %v", err)
+	}
+	expected := map[string]map[string]bool{
+		"query":        {},
+		"mutation":     {},
+		"subscription": {},
+	}
+	for _, name := range expanded.TableNames() {
+		td := expanded.Tables[name]
+		if !td.Directives.Scoped || td.Directives.Personal != "" {
+			continue
+		}
+		base := lowerFirst(name)
+		expected["query"][base] = true
+		expected["query"][base+"ByID"] = true
+		expected["query"][base+"Aggregate"] = true
+		expected["query"][base+"GroupedBy"] = true
+		if len(DwellableColumns(td)) > 0 {
+			expected["query"][base+"Dwell"] = true
+			expected["query"][base+"Flows"] = true
+		}
+		if td.Series != nil {
+			expected["query"][base+"Series"] = true
+		}
+		if td.File != nil {
+			expected["query"][base+"DownloadURL"] = true
+			expected["mutation"]["requestUpload"+name] = true
+			expected["mutation"]["requestUpdate"+name] = true
+			expected["mutation"]["confirmUpload"+name] = true
+			expected["mutation"]["delete"+name] = true
+		} else {
+			expected["mutation"]["create"+name] = true
+			expected["mutation"]["create"+name+"Bulk"] = true
+			expected["mutation"]["update"+name] = true
+			expected["mutation"]["delete"+name] = true
+		}
+		expected["subscription"][base+"Events"] = true
+	}
+
+	sc := eng.Schema()
+	actual := map[string]map[string]bool{
+		"query":        {},
+		"mutation":     {},
+		"subscription": {},
+	}
+	rootFields := map[string]map[string]bool{
+		"query":    {},
+		"mutation": {},
+	}
+	for name := range sc.QueryType().Fields() {
+		rootFields["query"][name] = true
+	}
+	if sc.MutationType() != nil {
+		for name := range sc.MutationType().Fields() {
+			rootFields["mutation"][name] = true
+		}
+	}
+	if sc.SubscriptionType() != nil {
+		rootFields["subscription"] = map[string]bool{}
+		for name := range sc.SubscriptionType().Fields() {
+			rootFields["subscription"][name] = true
+		}
+	}
+	opDocument := func(kind, field string) string {
+		return kind + " { " + field + " }"
+	}
+	boundCtx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human", GroupBound: "system.acme"})
+	unboundCtx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human"})
+	notAvailable := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		if be, ok := err.(boundNotAvailableError); ok {
+			return be.Extensions()["code"] == "NOT_AVAILABLE_TO_APP"
+		}
+		return false
+	}
+
+	for kind, fields := range rootFields {
+		for name := range fields {
+			actual[kind][name] = true
+			doc := opDocument(kind, name)
+			if expected[kind][name] {
+				if err := eng.boundRootFieldError(boundCtx, doc, ""); err != nil {
+					t.Errorf("bound caller refused generated %s %s: %v", kind, name, err)
+				}
+				continue
+			}
+			if err := eng.boundRootFieldError(boundCtx, doc, ""); err == nil {
+				t.Errorf("bound caller admitted non-bound-safe %s %s", kind, name)
+			} else if !notAvailable(err) {
+				t.Errorf("bound caller refusal of %s %s = %v, want code NOT_AVAILABLE_TO_APP", kind, name, err)
+			}
+			if err := eng.boundRootFieldError(unboundCtx, doc, ""); err != nil {
+				t.Errorf("unbound caller refused %s %s: %v", kind, name, err)
+			}
+		}
+	}
+	for kind, names := range expected {
+		for name := range names {
+			if !actual[kind][name] {
+				t.Errorf("expected generated %s field %q is missing from the built schema", kind, name)
+			}
+		}
+	}
+
+	// The real server extras and channel fields must all be refused, and a
+	// refused operation must run nothing — not even the allowed root fields
+	// selected beside the refused one.
+	for _, name := range []string{"savedTreeFilterAccess", "ticketFunnel", "ensurePersonalGroup"} {
+		if !actual["query"][name] && !actual["mutation"][name] {
+			t.Fatalf("%s is not in the built schema", name)
+		}
+	}
+	if !actual["mutation"]["publish"] {
+		t.Fatal("channel publish mutation is not in the built schema")
+	}
+	if !actual["subscription"]["events"] {
+		t.Fatal("channel events subscription is not in the built schema")
+	}
+
+	for _, tc := range []struct {
+		query string
+		extra string
+	}{
+		{`query { savedTreeFilterAccess }`, "savedTreeFilterAccess"},
+		{`query { ticketFunnel }`, "ticketFunnel"},
+		{`query { users { id } }`, ""},
+		{`mutation { ensurePersonalGroup }`, "ensurePersonalGroup"},
+		{`mutation { publish(type: "doc.open") }`, ""},
+		{`subscription { events }`, ""},
+		{`subscription { usersEvents { id } }`, ""},
+		{`query { tickets { id } savedTreeFilterAccess }`, "savedTreeFilterAccess"},
+	} {
+		for k := range calls {
+			calls[k] = 0
+		}
+		listHookRan = 0
+		res := eng.Execute(boundCtx, tc.query, nil)
+		if len(res.Errors) == 0 {
+			t.Errorf("%s: bound caller got no error", tc.query)
+			continue
+		}
+		for _, e := range res.Errors {
+			if e.Extensions["code"] != "NOT_AVAILABLE_TO_APP" {
+				t.Errorf("%s: code = %v, want NOT_AVAILABLE_TO_APP", tc.query, e.Extensions["code"])
+			}
+		}
+		if tc.extra != "" && calls[tc.extra] != 0 {
+			t.Errorf("%s: refused resolver ran %d times", tc.query, calls[tc.extra])
+		}
+		if listHookRan != 0 {
+			t.Errorf("%s: a hook ran despite the refusal", tc.query)
+		}
+	}
+
+	// Websocket subscriptions use the same gate.
+	if eng.ws.BoundRootFieldGate == nil {
+		t.Fatal("websocket BoundRootFieldGate is not wired")
+	}
+	if err := eng.ws.BoundRootFieldGate(boundCtx, `subscription { events { resourceID } }`, ""); !notAvailable(err) {
+		t.Errorf("websocket gate refusal = %v, want NOT_AVAILABLE_TO_APP", err)
+	}
+	if err := eng.ws.BoundRootFieldGate(unboundCtx, `subscription { events { resourceID } }`, ""); err != nil {
+		t.Errorf("websocket gate refused unbound caller: %v", err)
+	}
+
+	// An unbound caller is unaffected by the gate.
+	if res := eng.Execute(unboundCtx, `query { savedTreeFilterAccess }`, nil); len(res.Errors) != 0 {
+		t.Errorf("unbound caller refused extra field: %v", res.Errors)
+	}
+	if calls["savedTreeFilterAccess"] != 1 {
+		t.Errorf("unbound extra resolver calls = %d, want 1", calls["savedTreeFilterAccess"])
+	}
+}
+
+func TestBoundSafeResourcesGolden(t *testing.T) {
+	core, err := parser.ParseDir("../../schema")
+	if err != nil {
+		t.Fatalf("parse core schema: %v", err)
+	}
+	// The engine derives its bound-safe set from the ticket-expanded schema,
+	// so the golden compares that same view.
+	expanded, _, err := ExpandTicketKinds(core)
+	if err != nil {
+		t.Fatalf("ExpandTicketKinds: %v", err)
+	}
+	got := BoundSafeResources(expanded)
+	want := []string{
+		"accessrequests",
+		"conversations",
+		"files",
+		"grouptemplates",
+		"savedviews",
+		"templatetickets",
+		"ticketattachments",
+		"ticketcommentanchors",
+		"ticketcommentmentions",
+		"ticketcomments",
+		"ticketcommentturns",
+		"ticketlinks",
+		"ticketlog",
+		"tickets",
+		"tickettags",
+		"tickettemplatehistory",
+		"tickettemplates",
+		"webappfiles",
+		"webapps",
+		"webappversions",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("bound-safe core resources =\n%v\nwant\n%v\n(update the checked-in list when a @scoped table is added or removed)", got, want)
+	}
+	t.Run("a new @scoped table changes the set", func(t *testing.T) {
+		clone := expanded
+		clone.Tables = make(map[string]ir.TableDef, len(expanded.Tables)+1)
+		for name, td := range expanded.Tables {
+			clone.Tables[name] = td
+		}
+		clone.Tables["GoldenProbe"] = ir.TableDef{
+			Name:       "GoldenProbe",
+			Directives: ir.TableDirectives{Scoped: true},
+		}
+		probe := BoundSafeResources(clone)
+		if reflect.DeepEqual(probe, want) {
+			t.Fatal("adding a @scoped table did not change BoundSafeResources; the golden list would not fail")
+		}
+		found := false
+		for _, r := range probe {
+			if r == "goldenprobe" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("probe table not in derived set: %v", probe)
+		}
+	})
 }

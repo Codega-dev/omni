@@ -269,6 +269,10 @@ func authorizeAt(ctx context.Context, eng *permissions.Engine, rec *auditRecorde
 		// grant in the group or an ancestor reaches it.
 		TargetPath: targetPath,
 	})
+	bound := ""
+	if u, ok := auth.UserFromContext(ctx); ok {
+		bound = u.GroupBound
+	}
 	if err != nil {
 		return fmt.Errorf("permission check on %s.%s: %w", strings.ToLower(table), action, err)
 	}
@@ -282,6 +286,9 @@ func authorizeAt(ctx context.Context, eng *permissions.Engine, rec *auditRecorde
 		reason := fmt.Sprintf("not authorized to %s %s", action, table)
 		if targetPath != "" {
 			reason += " in " + targetPath
+		}
+		if br, ok := eng.BoundDenialReason(strings.ToLower(table), action, targetPath, bound); ok {
+			reason += ": " + br
 		}
 		// Denials are events: record result=denied with the reason
 		// before returning. The write is bounded and best-effort; the
