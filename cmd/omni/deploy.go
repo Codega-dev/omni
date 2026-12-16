@@ -47,8 +47,11 @@ type deployPaths struct {
 	ini        string // /etc/omni/omni.ini
 	marker     string // /etc/omni/deployed-domain
 	backupIni  string // /etc/omni/backup.ini
-	automatic  string // /etc/dnf/automatic.conf
+	automatic  string // the distro's automatic-updates config (securityUpdatesConf)
 	omniConfig string // /etc/omni
+	swaps      string // /proc/swaps
+	fstab      string // /etc/fstab
+	selinux    string // /sys/fs/selinux/enforce (present when SELinux is on)
 }
 
 func liveDeployPaths() deployPaths {
@@ -57,8 +60,11 @@ func liveDeployPaths() deployPaths {
 		ini:        "/etc/omni/omni.ini",
 		marker:     "/etc/omni/deployed-domain",
 		backupIni:  backupIniPath,
-		automatic:  "/etc/dnf/automatic.conf",
+		automatic:  securityUpdatesConf,
 		omniConfig: "/etc/omni",
+		swaps:      "/proc/swaps",
+		fstab:      "/etc/fstab",
+		selinux:    "/sys/fs/selinux/enforce",
 	}
 }
 
@@ -71,6 +77,7 @@ type deployDeps struct {
 
 	euid      func() int
 	readFile  func(string) ([]byte, error)
+	exists    func(string) bool                                      // a path exists (readFile would be too heavy for a swap file)
 	writeFile func(path string, data []byte, mode os.FileMode) error // makes parent dirs, sets exactly mode
 	run       func(ctx context.Context, name string, args ...string) error
 
@@ -126,7 +133,7 @@ func runDeploy(args []string) {
 	}
 	fmt.Fprintf(os.Stderr, "\nomni deploy: %v\n", err)
 	var se *deployStepError
-	if errors.As(err, &se) && se.n >= 9 {
+	if errors.As(err, &se) && se.n >= 10 {
 		fmt.Fprintln(os.Stderr, "see what the provisioner did:  journalctl -u omni-provision --no-pager | tail -n 60")
 	}
 	fmt.Fprintln(os.Stderr, "Fix the problem and run the same command again; every step is safe to repeat.")
@@ -145,7 +152,7 @@ func usageErr(format string, a ...any) error {
 
 // runDeployWith runs the whole deploy through deps.
 func runDeployWith(ctx context.Context, d deployDeps, args []string) error {
-	const total = 11
+	const total = 12
 	say := func(n int, format string, a ...any) {
 		fmt.Fprintf(d.out, "[%d/%d] %s\n", n, total, fmt.Sprintf(format, a...))
 	}
@@ -249,12 +256,22 @@ func runDeployWith(ctx context.Context, d deployDeps, args []string) error {
 	}
 
 	// 8. Firewall and automatic security updates.
-	if err := deployFirewall(ctx, d); err != nil {
+	if err := openWebPorts(ctx, d); err != nil {
 		return fail(8, "firewall", err)
 	}
-	say(8, "firewalld allows http and https; automatic security updates are on")
+	if err := enableSecurityUpdates(ctx, d); err != nil {
+		return fail(8, "firewall", err)
+	}
+	say(8, "http and https are open in the firewall; automatic security updates are on")
 
-	// 9. Start the stack and wait for it.
+	// 9. Swap, before anything that uses memory starts.
+	swapMsg, err := ensureSwap(ctx, d)
+	if err != nil {
+		return fail(9, "swap", err)
+	}
+	say(9, "%s", swapMsg)
+
+	// 10. Start the stack and wait for it.
 	for _, c := range [][]string{
 		{"systemctl", "daemon-reload"},
 		{"systemctl", "enable", "omni.target"},
@@ -263,19 +280,19 @@ func runDeployWith(ctx context.Context, d deployDeps, args []string) error {
 		{"systemctl", "restart", "omni-provision.service"},
 	} {
 		if err := d.run(ctx, c[0], c[1:]...); err != nil {
-			return fail(9, "start", err)
+			return fail(10, "start", err)
 		}
 	}
-	say(9, "the server is up (plugins keep installing in the background)")
+	say(10, "the server is up (plugins keep installing in the background)")
 
-	// 10. HTTPS, verified for the domain, before DNS has to have spread.
+	// 11. HTTPS, verified for the domain, before DNS has to have spread.
 	if err := d.checkHTTPS(ctx, domain); err != nil {
-		return fail(10, "https check", err)
+		return fail(11, "https check", err)
 	}
-	say(10, "https://%s/metrics answers with a valid certificate", domain)
+	say(11, "https://%s/metrics answers with a valid certificate", domain)
 
-	// 11. What to do next.
-	say(11, "done")
+	// 12. What to do next.
+	say(12, "done")
 	printDeployNextSteps(d.out, domain, googleID != "")
 	return nil
 }
@@ -514,7 +531,7 @@ func setBackupBucket(d deployDeps, bucket string) error {
 	raw, err := d.readFile(d.paths.backupIni)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s is missing; install omni-backup (dnf install omni-backup)", d.paths.backupIni)
+			return fmt.Errorf("%s is missing; install omni-backup (%s)", d.paths.backupIni, installHint("omni-backup"))
 		}
 		return fmt.Errorf("read %s: %w", d.paths.backupIni, err)
 	}
@@ -534,7 +551,7 @@ func verifyBackupScoped(d deployDeps, domain string) error {
 	raw, err := d.readFile(d.paths.backupIni)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s is missing; install omni-backup (dnf install omni-backup)", d.paths.backupIni)
+			return fmt.Errorf("%s is missing; install omni-backup (%s)", d.paths.backupIni, installHint("omni-backup"))
 		}
 		return fmt.Errorf("read %s: %w", d.paths.backupIni, err)
 	}
@@ -544,43 +561,6 @@ func verifyBackupScoped(d deployDeps, domain string) error {
 		}
 	}
 	return nil
-}
-
-// automaticConf keeps the box on automatic security updates.
-const automaticConf = `[commands]
-upgrade_type = security
-apply_updates = yes
-download_updates = yes
-[emitters]
-emit_via = stdio
-[base]
-debuglevel = 1
-`
-
-// deployFirewall enables firewalld with http and https allowed (ssh stays as
-// it is) and turns on automatic security updates.
-func deployFirewall(ctx context.Context, d deployDeps) error {
-	cmds := [][]string{
-		{"systemctl", "enable", "--now", "firewalld"},
-		{"firewall-cmd", "--permanent", "--add-service=http"},
-		{"firewall-cmd", "--permanent", "--add-service=https"},
-		{"firewall-cmd", "--reload"},
-	}
-	for _, c := range cmds {
-		if err := d.run(ctx, c[0], c[1:]...); err != nil {
-			return err
-		}
-	}
-	cur, err := d.readFile(d.paths.automatic)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if string(cur) != automaticConf {
-		if err := d.writeFile(d.paths.automatic, []byte(automaticConf), 0o644); err != nil {
-			return err
-		}
-	}
-	return d.run(ctx, "systemctl", "enable", "--now", "dnf-automatic-install.timer")
 }
 
 // printDeployNextSteps tells the operator how to sign in. The commands come
@@ -1033,6 +1013,7 @@ func liveDeployDeps() deployDeps {
 		paths:    paths,
 		euid:     os.Geteuid,
 		readFile: os.ReadFile,
+		exists:   fileExists,
 		writeFile: func(path string, data []byte, mode os.FileMode) error {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
@@ -1058,7 +1039,7 @@ func liveDeployDeps() deployDeps {
 // same child-environment-only token hand-off provision uses.
 func fetchDopplerSecrets(ctx context.Context, token string) (map[string]string, error) {
 	if _, err := exec.LookPath("doppler"); err != nil {
-		return nil, errors.New("the doppler command is not installed (dnf install doppler)")
+		return nil, fmt.Errorf("the doppler command is not installed (%s)", installHint("doppler"))
 	}
 	cmd := dopplerDownloadCmd(ctx, token)
 	var stderr bytes.Buffer

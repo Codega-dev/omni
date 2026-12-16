@@ -427,15 +427,7 @@ func ensurePostgres(ctx context.Context) error {
 func ensurePostgresWith(ctx context.Context, deps pgDeps) error {
 	fresh := !deps.exists(pgVersionFile(pgDataDir))
 	if fresh {
-		if deps.exists(pgVersionFile(legacyPGDataDir)) {
-			return fatal("found a populated distro PostgreSQL 16 data dir at %s "+
-				"with no PostgreSQL 18 cluster at %s: this box still runs the "+
-				"distro PostgreSQL 16 — upgrade it first (see "+
-				"docs/kb/deployment.md, \"Upgrading a box from the distro "+
-				"PostgreSQL 16\"); refusing to initdb an empty 18 cluster "+
-				"beside the live 16 one", legacyPGDataDir, pgDataDir)
-		}
-		if err := deps.run(ctx, pgSetupBin, "--initdb"); err != nil {
+		if err := initPostgresCluster(ctx, deps); err != nil {
 			return err
 		}
 	}
@@ -696,7 +688,7 @@ func secureTLS(ctx context.Context, domain string) error {
 	}
 	// The certbot package ships its renewal timer disabled; without it the
 	// certificate expires after 90 days and the hook above never fires.
-	return run(ctx, "systemctl", "enable", "--now", "certbot-renew.timer")
+	return run(ctx, "systemctl", "enable", "--now", certbotRenewTimer)
 }
 
 // tlsCredentialDropIn is the omni.service drop-in that loads domain's
@@ -848,16 +840,16 @@ func requestConverge(log *slog.Logger) {
 	}
 }
 
-// convergePlugin installs the desired RPM from the configured open dnf repo,
-// then starts the unit. dnf install of a package name is idempotent, so this
-// is safe on every re-run. A non-empty version pins to "<pkg>-<version>";
+// convergePlugin installs the desired package from the configured open
+// package repo, then starts the unit. installPackage of a package name is
+// idempotent, so this is safe on every re-run. A non-empty version pins to "<pkg>-<version>";
 // empty tracks the repo's latest.
 func convergePlugin(ctx context.Context, p pluginRow) error {
 	pkg := p.Package
 	if p.Version != "" {
 		pkg = p.Package + "-" + p.Version
 	}
-	if err := run(ctx, "dnf", "install", "-y", pkg); err != nil {
+	if err := installPackage(ctx, pkg); err != nil {
 		return fmt.Errorf("install %s: %w", pkg, err)
 	}
 	// `start`, not `enable --now`: plugin units are static (no [Install]), so

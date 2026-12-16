@@ -71,16 +71,48 @@ progress line per step, in this order:
    live server that shares the backup folder.
 8. Enables firewalld with `http` and `https` allowed (ssh stays as it is) and
    keeps automatic security updates on.
-9. Enables `omni.target` and restarts `omni-provision.service`, waiting until
-   the server answers.
-10. Checks `https://<domain>/metrics` against this box, verifying the
+9. Adds swap when the box has none: a 2 GB `/swapfile` (see below). A box that
+   already has any active swap is left alone.
+10. Enables `omni.target` and restarts `omni-provision.service`, waiting until
+    the server answers.
+11. Checks `https://<domain>/metrics` against this box, verifying the
     certificate for the domain, so DNS does not have to have spread yet.
-11. Prints the next steps: the Google redirect URI to register, how to become
+12. Prints the next steps: the Google redirect URI to register, how to become
     the administrator and allow sign-up, and the MCP URL.
 
 Every step is safe to run again: after a failure, fix the cause and run the same
 command. A failing step is named in the error; the provisioner's log is
 `journalctl -u omni-provision`.
+
+### Swap and memory limits
+
+DigitalOcean droplets have no swap, and the first server has 1 vCPU and 2 GB.
+Step 9 creates a 2 GB `/swapfile` only when `/proc/swaps` lists nothing. The file
+is allocated with `dd` (not `fallocate`: swap needs a file with no holes, and
+XFS does not promise that for `fallocate`), is mode 0600 from the moment it
+exists, is built as `/swapfile.omni-new` and renamed to `/swapfile` only after
+`mkswap`, so a run interrupted at any point is repaired by running it again.
+With SELinux on, `restorecon` labels it (`etc_runtime_t`; `swapon` needs no
+special label because it runs as an unconfined domain, including the `fsadm_t`
+domain systemd uses for the fstab swap unit at boot). One line is added to
+`/etc/fstab`, once.
+
+The memory limits are shares of physical memory, so they scale with the
+machine: `omni.slice` has `MemoryHigh=65%` and `MemoryMax=75%` for the whole
+stack, and `omni.service` has `MemoryHigh=45%`, `MemoryMax=60%` and
+`GOMEMLIMIT=640MiB` (a measured peak of the server was 609 MB). The plugin
+units keep their own fixed limits.
+
+### Distro-specific code
+
+Package install, the PostgreSQL layout, the firewall, and automatic security
+updates differ by distro and live in `_rpm.go` files (`deploy_rpm.go`,
+`provision_rpm.go`, `pglayout_rpm.go`, and `pgbin_rpm.go` in omni-backup),
+each starting with `//go:build !deb`. The shared code calls plain functions
+(`installPackage`, `openWebPorts`, `enableSecurityUpdates`,
+`initPostgresCluster`). A Debian port adds `_deb.go` files tagged `deb` with
+the same names; none exist, and `go build -tags deb ./cmd/omni` fails on the
+undefined names, which is the porting list.
 
 ### The cloud metadata guard
 

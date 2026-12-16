@@ -56,6 +56,8 @@ func goodSecrets() map[string]string {
 	}
 }
 
+const swapHeader = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+
 const defaultOmniIni = "; omni config\n; GOOGLE_OAUTH_CLIENT_ID =\nOAUTH_REDIRECT_BASE = https://codega.io\n; keep me\nOAUTH_ALLOWED_REDIRECTS = https://codega.io/, https://app.codega.io/\nPORT = 8080\n"
 
 func newFakeBox(t *testing.T) *fakeBox {
@@ -73,6 +75,8 @@ func newFakeBox(t *testing.T) *fakeBox {
 	b.files["/etc/omni/omni.ini"] = []byte(defaultOmniIni)
 	b.files["/etc/omni/backup.ini"] = []byte("B2_PREFIX = backups\n")
 	b.files["/etc/omni/doppler.token"] = []byte(testToken + "\n")
+	b.files["/proc/swaps"] = []byte(swapHeader)
+	b.files["/etc/fstab"] = []byte("UUID=1 / xfs defaults 0 0\n")
 	return b
 }
 
@@ -82,6 +86,7 @@ func (b *fakeBox) deps() deployDeps {
 		paths: deployPaths{
 			token: "/etc/omni/doppler.token", ini: "/etc/omni/omni.ini", marker: "/etc/omni/deployed-domain",
 			backupIni: "/etc/omni/backup.ini", automatic: "/etc/dnf/automatic.conf", omniConfig: "/etc/omni",
+			swaps: "/proc/swaps", fstab: "/etc/fstab", selinux: "/sys/fs/selinux/enforce",
 		},
 		euid: func() int { return b.euid },
 		readFile: func(p string) ([]byte, error) {
@@ -91,6 +96,7 @@ func (b *fakeBox) deps() deployDeps {
 			}
 			return append([]byte(nil), v...), nil
 		},
+		exists: func(p string) bool { _, ok := b.files[p]; return ok },
 		writeFile: func(p string, data []byte, mode os.FileMode) error {
 			b.ev = append(b.ev, "write: "+p)
 			b.files[p] = append([]byte(nil), data...)
@@ -101,8 +107,11 @@ func (b *fakeBox) deps() deployDeps {
 			argv := strings.Join(append([]string{name}, args...), " ")
 			b.ev = append(b.ev, "run: "+argv)
 			if b.runFail != nil {
-				return b.runFail(argv)
+				if err := b.runFail(argv); err != nil {
+					return err
+				}
 			}
+			b.swapEffects(name, args)
 			return nil
 		},
 		promptSecret: func(string) (string, error) {
@@ -134,6 +143,21 @@ func (b *fakeBox) deps() deployDeps {
 			b.ev = append(b.ev, "https: "+d)
 			return b.httpsErr
 		},
+	}
+}
+
+// swapEffects applies what the swap commands do to the files, so a rerun sees
+// the box an interrupted run left behind.
+func (b *fakeBox) swapEffects(name string, args []string) {
+	switch name {
+	case "rm":
+		delete(b.files, args[len(args)-1])
+	case "mv":
+		b.files[args[1]] = b.files[args[0]]
+		b.modes[args[1]] = b.modes[args[0]]
+		delete(b.files, args[0])
+	case "swapon":
+		b.files["/proc/swaps"] = []byte(swapHeader + args[0] + "\t\tfile\t\t2097148\t\t0\t\t-2\n")
 	}
 }
 
@@ -836,14 +860,14 @@ func TestDeployReportsTheFailingStep(t *testing.T) {
 	}
 	err := b.deploy("omni-test.codega.io")
 	var se *deployStepError
-	if !errors.As(err, &se) || se.n != 9 || b.has("https:") {
+	if !errors.As(err, &se) || se.n != 10 || b.has("https:") {
 		t.Fatalf("err = %v, events %v", err, b.ev)
 	}
 
 	b = newFakeBox(t)
 	b.httpsErr = errors.New("certificate is valid for other.example")
 	err = b.deploy("omni-test.codega.io")
-	if !errors.As(err, &se) || se.n != 10 {
+	if !errors.As(err, &se) || se.n != 11 {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -859,7 +883,7 @@ func TestDeployPrintsNextSteps(t *testing.T) {
 		"admin grant --email",
 		"signup-rule add --domain",
 		"https://omni-test.codega.io/mcp",
-		"[1/11]", "[11/11]",
+		"[1/12]", "[12/12]",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -982,5 +1006,160 @@ func TestCheckHTTPSVerifiesTheCertificateForTheDomain(t *testing.T) {
 	cfg2 := &tls.Config{RootCAs: srv2.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs, MinVersion: tls.VersionTLS12}
 	if err := checkHTTPSAt(ctx, "example.com", srv2.Listener.Addr().String(), cfg2, 0); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Errorf("HTTP 500 accepted: %v", err)
+	}
+}
+
+// swapCmds is the swap commands deploy ran, in order.
+func (b *fakeBox) swapCmds() []string {
+	var out []string
+	for _, e := range b.ev {
+		for _, p := range []string{"run: rm -f /swapfile", "run: dd ", "run: mkswap", "run: mv /swapfile", "run: restorecon", "run: swapon", "write: /swapfile", "write: /etc/fstab"} {
+			if strings.HasPrefix(e, p) {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+func TestDeploySwapIsCreatedWhenTheBoxHasNone(t *testing.T) {
+	b := newFakeBox(t)
+	b.files["/sys/fs/selinux/enforce"] = []byte("1")
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"run: rm -f /swapfile.omni-new",
+		"write: /swapfile.omni-new",
+		"run: dd if=/dev/zero of=/swapfile.omni-new bs=1M count=2048 status=none",
+		"run: mkswap /swapfile.omni-new",
+		"run: mv /swapfile.omni-new /swapfile",
+		"run: restorecon -F /swapfile",
+		"run: swapon /swapfile",
+		"write: /etc/fstab",
+	}
+	if got := b.swapCmds(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("swap commands:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if m := b.modes["/swapfile"]; m != 0o600 {
+		t.Errorf("/swapfile mode = %o, want 600", m)
+	}
+	if !strings.Contains(string(b.files["/etc/fstab"]), "/swapfile none swap sw 0 0\n") || !strings.HasPrefix(string(b.files["/etc/fstab"]), "UUID=1 / xfs defaults 0 0\n") {
+		t.Errorf("fstab = %q", b.files["/etc/fstab"])
+	}
+	if sw, start := b.index("run: swapon"), b.index("run: systemctl restart omni-provision.service"); sw < 0 || sw > start {
+		t.Errorf("swap after the server started: swapon %d, start %d", sw, start)
+	}
+	if !strings.Contains(b.out.String(), "[9/12] created and enabled 2048 MB of swap") {
+		t.Errorf("output:\n%s", b.out.String())
+	}
+}
+
+func TestDeploySwapSkipsRestorecon_WithoutSELinux(t *testing.T) {
+	b := newFakeBox(t)
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	if b.has("run: restorecon") || !b.has("run: swapon /swapfile") {
+		t.Errorf("events: %v", b.ev)
+	}
+}
+
+func TestDeploySwapSkipsWhenTheBoxHasSwap(t *testing.T) {
+	b := newFakeBox(t)
+	b.files["/proc/swaps"] = []byte(swapHeader + "/dev/zram0\t\tpartition\t\t1024\t\t0\t\t100\n")
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.swapCmds(); len(got) != 0 {
+		t.Errorf("touched swap on a box with swap: %v", got)
+	}
+	if !strings.Contains(b.out.String(), "[9/12] the box already has swap; left alone") {
+		t.Errorf("output:\n%s", b.out.String())
+	}
+}
+
+// A second deploy finds /swapfile active and in fstab, and changes nothing.
+func TestDeploySwapRerunChangesNothing(t *testing.T) {
+	b := newFakeBox(t)
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	fstab := string(b.files["/etc/fstab"])
+	b.ev = nil
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.swapCmds(); len(got) != 0 || string(b.files["/etc/fstab"]) != fstab {
+		t.Errorf("rerun changed swap: %v, fstab %q", got, b.files["/etc/fstab"])
+	}
+}
+
+// Interrupted after swapon, before the fstab line: the rerun adds the line
+// and nothing else.
+func TestDeploySwapActiveButNotInFstab(t *testing.T) {
+	b := newFakeBox(t)
+	b.files["/swapfile"] = []byte("swap")
+	b.files["/proc/swaps"] = []byte(swapHeader + "/swapfile\t\tfile\t\t2097148\t\t0\t\t-2\n")
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	want := "run: swapon"
+	if b.has(want) || b.has("run: dd") || !b.has("write: /etc/fstab") {
+		t.Errorf("events: %v", b.ev)
+	}
+}
+
+// Interrupted while the file was being filled: the stage file is dropped and
+// the whole thing is built again; /swapfile never existed half made.
+func TestDeploySwapRerunAfterInterruptedAllocation(t *testing.T) {
+	b := newFakeBox(t)
+	b.files["/swapfile.omni-new"] = []byte("half")
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	if rm, dd := b.index("run: rm -f /swapfile.omni-new"), b.index("run: dd"); rm < 0 || rm > dd {
+		t.Errorf("stale stage file not removed before dd: %v", b.ev)
+	}
+	if _, stale := b.files["/swapfile.omni-new"]; stale || !b.has("run: swapon /swapfile") {
+		t.Errorf("events: %v", b.ev)
+	}
+}
+
+// Interrupted between the rename and swapon: the complete /swapfile is
+// reused (no dd), enabled, and added to fstab.
+func TestDeploySwapRerunWithACompleteFileNotYetEnabled(t *testing.T) {
+	b := newFakeBox(t)
+	b.files["/swapfile"] = []byte("swap")
+	if err := b.deploy("omni-test.codega.io"); err != nil {
+		t.Fatal(err)
+	}
+	if b.has("run: dd") || b.has("run: mkswap") || !b.has("run: swapon /swapfile") || !b.has("write: /etc/fstab") {
+		t.Errorf("events: %v", b.ev)
+	}
+}
+
+func TestDeploySwapFailuresNameStepNine(t *testing.T) {
+	for _, failing := range []string{"dd ", "mkswap", "swapon"} {
+		b := newFakeBox(t)
+		b.runFail = func(argv string) error {
+			if strings.HasPrefix(argv, failing) {
+				return errors.New("boom")
+			}
+			return nil
+		}
+		err := b.deploy("omni-test.codega.io")
+		var se *deployStepError
+		if !errors.As(err, &se) || se.n != 9 || b.has("run: systemctl restart omni-provision") {
+			t.Errorf("%s: err = %v", failing, err)
+		}
+		if failing == "dd " {
+			if _, left := b.files["/swapfile.omni-new"]; left {
+				t.Error("a failed allocation left the stage file")
+			}
+		}
+		if _, half := b.files["/swapfile"]; half && failing != "swapon" {
+			t.Errorf("%s: /swapfile exists half made", failing)
+		}
 	}
 }
