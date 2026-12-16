@@ -90,7 +90,7 @@ func (e *Engine) Authorize(ctx context.Context, req Request) (bool, error) {
 			return false, nil
 		}
 	}
-	rules, ok := e.cache.get(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath)
+	rules, ok := e.cache.get(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound)
 	if !ok {
 		var err error
 		rules, err = e.resolve(ctx, Query{
@@ -102,7 +102,7 @@ func (e *Engine) Authorize(ctx context.Context, req Request) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		e.cache.put(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, rules)
+		e.cache.put(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound, rules)
 	}
 	return decide(rules, req)
 }
@@ -140,15 +140,15 @@ func (e *Engine) defaultBoundSafe(resource, action string) bool {
 	if r == "webapps" || r == "webappversions" || r == "webappfiles" {
 		return action == ActionRead || action == ActionSubscribe
 	}
-	if e.boundSafeSet != nil && e.boundSafeSet[r] {
-		return true
+	if e.boundSafeSet != nil {
+		return e.boundSafeSet[r]
 	}
-	return boundSafeResources[r]
+	return false
 }
 
 // BoundDenialReason reports whether a bound caller's request is denied because
 // of the bound rather than the resolved rules, and returns a reason string
-// naming the bound's path.
+// naming the bound's path. It consults the default bound-safe set.
 func BoundDenialReason(resourceType, action, targetPath, bound string) (string, bool) {
 	if bound == "" {
 		return "", false
@@ -157,6 +157,30 @@ func BoundDenialReason(resourceType, action, targetPath, bound string) (string, 
 	safe := false
 	if r == "webapps" || r == "webappversions" || r == "webappfiles" {
 		safe = action == ActionRead || action == ActionSubscribe
+	} else if boundSafeResources[r] {
+		safe = true
+	}
+	if !safe {
+		return "caller limited to " + bound, true
+	}
+	if targetPath != "" && !insideBound(bound, targetPath) {
+		return "caller limited to " + bound, true
+	}
+	return "", false
+}
+
+// BoundDenialReason is also available as a method so the engine's
+// schema-derived bound-safe set is consulted.
+func (e *Engine) BoundDenialReason(resourceType, action, targetPath, bound string) (string, bool) {
+	if bound == "" {
+		return "", false
+	}
+	r := strings.ToLower(resourceType)
+	safe := false
+	if r == "webapps" || r == "webappversions" || r == "webappfiles" {
+		safe = action == ActionRead || action == ActionSubscribe
+	} else if e.boundSafeSet != nil {
+		safe = e.boundSafeSet[r]
 	} else {
 		safe = boundSafeResources[r]
 	}

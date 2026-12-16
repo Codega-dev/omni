@@ -287,7 +287,7 @@ func authorizeAt(ctx context.Context, eng *permissions.Engine, rec *auditRecorde
 		if targetPath != "" {
 			reason += " in " + targetPath
 		}
-		if br, ok := permissions.BoundDenialReason(strings.ToLower(table), action, targetPath, bound); ok {
+		if br, ok := eng.BoundDenialReason(strings.ToLower(table), action, targetPath, bound); ok {
 			reason += ": " + br
 		}
 		// Denials are events: record result=denied with the reason

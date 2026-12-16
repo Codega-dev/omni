@@ -472,7 +472,7 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 				for _, gid := range newVisible {
 					seenVisible[gid] = true
 				}
-				if seenVisible[boundGroupID] && !seenDirect[boundGroupID] && len(newDirect) == 0 {
+				if seenVisible[boundGroupID] && !seenDirect[boundGroupID] {
 					newDirect = append(newDirect, boundGroupID)
 					if !seenVisible[boundGroupID] {
 						newVisible = append(newVisible, boundGroupID)
@@ -709,7 +709,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("load schema: %v", err)
 	}
-	permEngine.SetBoundSafeResources(engine.BoundSafeResources(ir))
+	expandedIR, _, _ := engine.ExpandTicketKinds(ir)
+	permEngine.SetBoundSafeResources(engine.BoundSafeResources(expandedIR))
 
 	// Ticket actions (Plan 103): give every existing `write` holder on a
 	// ticket resource transition/assign/change_owner, once, so the upgrade

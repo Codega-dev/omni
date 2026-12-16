@@ -199,6 +199,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	brf := boundSafeRootFields(expanded)
 	e.boundRootFields.Store(&brf)
+	if cfg.Permissions != nil {
+		cfg.Permissions.SetBoundSafeResources(BoundSafeResources(expanded))
+	}
 	return e, nil
 }
 
@@ -266,8 +269,15 @@ func (e *Engine) Reload(newIR ir.Schema) error {
 	e.cfg.IR = newIR
 	e.schema.Store(&schema)
 	e.ws.SetSchema(schema)
-	brf := boundSafeRootFields(newIR)
+	expanded, _, err2 := ExpandTicketKinds(newIR)
+	if err2 != nil {
+		expanded = newIR
+	}
+	brf := boundSafeRootFields(expanded)
 	e.boundRootFields.Store(&brf)
+	if e.cfg.Permissions != nil {
+		e.cfg.Permissions.SetBoundSafeResources(BoundSafeResources(expanded))
+	}
 	return nil
 }
 

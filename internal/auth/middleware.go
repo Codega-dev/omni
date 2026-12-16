@@ -107,7 +107,7 @@ func (a *Authenticator) MiddlewareOnly(resource string) func(http.Handler) http.
 				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}
-			if user.Audience != resource || user.GroupBound == "" {
+			if user.Actor != "" || user.Audience != resource || user.GroupBound == "" {
 				http.Error(w, errWrongAudience.Error(), http.StatusUnauthorized)
 				return
 			}
