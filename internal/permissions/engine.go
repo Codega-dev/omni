@@ -12,8 +12,9 @@ import (
 // **invariant:** Authorize is default-deny — it returns true only for a
 // request reached by an allow rule and by no applicable deny rule.
 // boundSafeResources is the default set of resource types that are safe for a
-// caller bound to a group. It is the core @scoped, non-@personal tables; a
-// deployment's schema may add to it through SetBoundSafeResources.
+// caller bound to a group. It is only a default: the engine replaces it from
+// the schema at startup through SetBoundSafeResources, so a deployment's
+// schema may add to or differ from it.
 var boundSafeResources = map[string]bool{
 	"grouptemplates":        true,
 	"savedviews":            true,
