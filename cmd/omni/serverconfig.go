@@ -39,7 +39,14 @@ type serverConfig struct {
 	WebappDir          string
 	// AppsDir is where published web app versions are copied on this
 	// server; empty disables publishing. See configs/omni.ini.
-	AppsDir               string
+	AppsDir string
+	// AppsDomain is the domain group apps take their host from: the app
+	// host of a group is <handle>.AppsDomain, and the app origin is that
+	// host with the scheme and port of OAuthRedirectBase. Empty (the
+	// default) turns group apps off: no request is routed by host, and
+	// POST /apps/publish keeps refusing a non-root group. See
+	// configs/omni.ini.
+	AppsDomain            string
 	TLSCertFile           string
 	TLSKeyFile            string
 	HTTPSPort             string
@@ -52,9 +59,9 @@ type serverConfig struct {
 	// B2Bucket and B2Region (B2_BUCKET, B2_REGION) replace the bucket and
 	// region of every @storage(backblaze, ...) adapter when set; blank
 	// keeps the schema's values.
-	B2Bucket string
-	B2Region string
-	StateFile           string
+	B2Bucket  string
+	B2Region  string
+	StateFile string
 	// MCIChatURL is the mci harness chat-completions URL (MCI_CHAT_URL).
 	MCIChatURL string
 	// MCIChatTimeoutSecs bounds one federated chat turn in seconds
@@ -136,6 +143,7 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		PluginsDir:             "",
 		WebappDir:              "",
 		AppsDir:                "",
+		AppsDomain:             "",
 		TLSCertFile:            "",
 		TLSKeyFile:             "",
 		HTTPSPort:              "",
@@ -182,6 +190,9 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		}
 		if v, ok := ini["OMNI_APPS_DIR"]; ok && v != "" {
 			cfg.AppsDir = v
+		}
+		if v, ok := ini["OMNI_APPS_DOMAIN"]; ok && strings.TrimSpace(v) != "" {
+			cfg.AppsDomain = strings.TrimSpace(v)
 		}
 		if v, ok := ini["TLS_CERT_FILE"]; ok && v != "" {
 			cfg.TLSCertFile = v
