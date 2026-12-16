@@ -174,6 +174,25 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (User, e
 	return a.authenticate(ctx, token)
 }
 
+// AuthenticateConnection is Authenticate for a long-lived connection (a
+// WebSocket subscription) whose request context may record an accepted
+// audience. When the context accepts an audience — an app host stamps its
+// origin on the upgrade request — only a JWT whose audience is exactly that
+// audience and that the bound lookup resolved to a group is admitted: an API
+// key, an audience-less session, a delegated token or a token for any other
+// audience is refused, so a connection can never outrun the endpoint that
+// mounted it. Without an accepted audience it is Authenticate unchanged.
+func (a *Authenticator) AuthenticateConnection(ctx context.Context, token string) (User, error) {
+	user, err := a.authenticate(ctx, token)
+	if err != nil {
+		return user, err
+	}
+	if aud := acceptedAudience(ctx); aud != "" && (user.Actor != "" || user.Audience != aud || user.GroupBound == "") {
+		return User{}, errWrongAudience
+	}
+	return user, nil
+}
+
 // bearerToken extracts the token from an "Authorization: Bearer <token>"
 // header.
 func bearerToken(r *http.Request) (string, bool) {

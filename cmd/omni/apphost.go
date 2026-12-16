@@ -268,10 +268,11 @@ func appHostHandler(route appRoute, d appHostDeps) http.Handler {
 			d.obs.HTTPMiddleware("files-path", filesPathHandler(d.eng))))
 	// The WebSocket endpoint cannot ride the HTTP auth middleware (it
 	// wraps the ResponseWriter, breaking the upgrade), so the wrapper
-	// authenticates a Bearer header at upgrade time and stamps the
-	// accepted audience on the upgrade request's context: the engine
-	// authenticates the connection from its connection_init payload with
-	// that context, and accepts only this app's audience.
+	// authenticates a Bearer header at upgrade time — missing or invalid,
+	// a 401 — and stamps the accepted audience on the upgrade request's
+	// context: the engine authenticates the connection from its
+	// connection_init payload through the connection's authentication
+	// running with that context, which accepts only this app's audience.
 	subs := appSubscriptionsHandler(route, d.authenticator, d.eng.WebSocketHandler())
 	// An app host only exists where OAuth is mounted (a group app's origin
 	// is built from the public origin), so the token endpoint is always
@@ -415,31 +416,31 @@ func (w *appReplyLimitWriter) Write(p []byte) (int, error) {
 // write would take the buffered total past its limit.
 var errAppReplyTooLarge = errors.New("reply is larger than the byte limit")
 
-// appSubscriptionsHandler serves /subscriptions on an app host. A Bearer
-// header at upgrade time is authenticated here, so a bad credential is a
-// 401 and not an anonymous connection: the engine authenticates from the
-// connection_init payload and leaves a failed one anonymous. The upgrade
-// request's context carries the app origin as the accepted audience, so
-// the connection's authentication — the shared authenticator running
-// with that context — accepts only this app's token.
+// appSubscriptionsHandler serves /subscriptions on an app host: the same
+// contract the app's /query and /files/ carry. A Bearer token whose
+// audience is the app origin is authenticated at upgrade time — a missing
+// or invalid credential is a 401, never an anonymous or unbound
+// connection. The upgrade request's context stamps the app origin as the
+// accepted audience, so the engine authenticates the connection from its
+// connection_init payload through the connection's authentication
+// (AuthenticateConnection), which with that context admits only this
+// app's token: an init payload can never re-authenticate the connection
+// with a weaker credential.
 func appSubscriptionsHandler(route appRoute, a *auth.Authenticator, ws http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := auth.WithAcceptedAudience(r.Context(), route.origin)
 		const prefix = "Bearer "
-		if h := r.Header.Get("Authorization"); len(h) > len(prefix) && strings.EqualFold(h[:len(prefix)], prefix) {
-			tok := strings.TrimSpace(h[len(prefix):])
-			ctx := auth.WithAcceptedAudience(r.Context(), route.origin)
-			u, err := a.Authenticate(ctx, tok)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusUnauthorized)
-				return
-			}
-			if u.Actor != "" || u.Audience != route.origin {
-				http.Error(w, "auth: token audience not valid for this endpoint", http.StatusUnauthorized)
-				return
-			}
-			r = r.WithContext(auth.WithUser(ctx, u))
+		h := r.Header.Get("Authorization")
+		if len(h) <= len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+			http.Error(w, "auth: missing bearer token", http.StatusUnauthorized)
+			return
 		}
-		ws.ServeHTTP(w, r.WithContext(auth.WithAcceptedAudience(r.Context(), route.origin)))
+		u, err := a.AuthenticateConnection(ctx, strings.TrimSpace(h[len(prefix):]))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		ws.ServeHTTP(w, r.WithContext(auth.WithUser(ctx, u)))
 	})
 }
 

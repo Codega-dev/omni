@@ -130,7 +130,7 @@ func newAppHostRig(t *testing.T) appHostRig {
 	if err != nil {
 		t.Fatalf("engine.New: %v", err)
 	}
-	eng.SetSubscriptionAuthenticator(r.auth.Authenticate)
+	eng.SetSubscriptionAuthenticator(r.auth.AuthenticateConnection)
 	r.eng = eng
 
 	live := &liveApps{}
@@ -275,15 +275,23 @@ func TestAppHostAcceptsOnlyItsToken(t *testing.T) {
 		t.Errorf("/mcp token on /files/: %d, want 401", w.Code)
 	}
 
-	// The websocket: the Bearer header is authenticated at upgrade time,
-	// so a bad credential is a 401 and never an anonymous connection, and
-	// the app's own token upgrades; the connection's authentication —
-	// the shared authenticator with the app origin as accepted audience —
-	// admits the token in connection_init.
+	// The websocket: the upgrade carries the same contract as /query and
+	// /files/ — a Bearer token whose audience is the app origin. A missing
+	// or bad credential is a 401 at upgrade time, never an anonymous or
+	// unbound connection, and the app's own token upgrades; the token in
+	// connection_init is authenticated by the connection's authentication
+	// with the app origin as accepted audience, so it can never re-
+	// authenticate the connection with a weaker credential.
 	srv := httptest.NewServer(rig.handler)
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/subscriptions"
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+
+	if _, resp, err := dialer.Dial(wsURL, nil); err == nil {
+		t.Errorf("header-less websocket upgrade: succeeded, want 401")
+	} else if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("header-less websocket upgrade: err = %v, resp = %v, want a 401 refusal", err, resp)
+	}
 
 	for name, tok := range map[string]string{
 		"api key":    rig.apiKey,
@@ -339,28 +347,44 @@ func TestAppHostAcceptsOnlyItsToken(t *testing.T) {
 		t.Errorf("websocket init reply = %s, want connection_ack", msg)
 	}
 
-	// The connection's authentication is the shared authenticator with
-	// the app origin stamped as the accepted audience: the app's token
-	// resolves to the app's group, and a token for another audience is
-	// refused. An audience-less credential (a session, an API key) has
-	// no audience to mismatch — the engine leaves those to the endpoint's
-	// own gate, which on this host is the upgrade-time header check above:
-	// each of them got 401 there.
+	// The connection's authentication — the function the engine runs on
+	// connection_init with the upgrade request's context — accepts only
+	// this app's audience: the app's token resolves to the app's group,
+	// and an API key, an audience-less session, a delegated token, an
+	// /mcp token and another app's token are each refused, so a token in
+	// the init payload can never re-authenticate the connection with a
+	// weaker credential than the header carried.
+	wsHandler, ok := rig.eng.WebSocketHandler().(*engine.WebSocketHandler)
+	if !ok {
+		t.Fatalf("engine WebSocketHandler = %T, want *engine.WebSocketHandler", rig.eng.WebSocketHandler())
+	}
+	if wsHandler.Authenticate == nil {
+		t.Fatal("the engine's connection authentication is not wired")
+	}
 	ctx := auth.WithAcceptedAudience(context.Background(), rig.route.origin)
-	u, err := rig.auth.Authenticate(ctx, rig.appToken)
+	u, err := wsHandler.Authenticate(ctx, rig.appToken)
 	if err != nil {
-		t.Errorf("app token websocket authentication: %v", err)
+		t.Errorf("app token connection authentication: %v", err)
 	} else if u.Audience != rig.route.origin || u.GroupBound != "system.accounting" {
 		t.Errorf("app token user = %+v, want the app origin bound to its group", u)
 	}
 	for name, tok := range map[string]string{
+		"api key":    rig.apiKey,
+		"session":    rig.sessionTok,
 		"delegated":  rig.delegatedTok,
 		"/mcp token": rig.mcpTok,
 		"other app":  rig.otherAppTok,
 	} {
-		if u, err := rig.auth.Authenticate(ctx, tok); err == nil {
-			t.Errorf("%s authenticated on the app host websocket, want refusal: %+v", name, u)
+		if u, err := wsHandler.Authenticate(ctx, tok); err == nil {
+			t.Errorf("%s authenticated by the connection's authentication, want refusal: %+v", name, u)
 		}
+	}
+
+	// Without an accepted audience — the main host's /subscriptions — the
+	// connection's authentication is the plain one: an audience-less
+	// session is admitted there, unchanged.
+	if _, err := wsHandler.Authenticate(context.Background(), rig.sessionTok); err != nil {
+		t.Errorf("main host session over the connection's authentication: %v", err)
 	}
 }
 

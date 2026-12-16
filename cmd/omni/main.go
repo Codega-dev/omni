@@ -932,8 +932,13 @@ func main() {
 	// /subscriptions can't ride the HTTP auth middleware (it wraps the
 	// ResponseWriter, breaking the WS upgrade) and browser clients can't set an
 	// Authorization header on a handshake — so the WS handler authenticates from
-	// the connection_init payload instead, via this resolver.
-	eng.SetSubscriptionAuthenticator(authenticator.Authenticate)
+	// the connection_init payload instead, via this resolver. AuthenticateConnection
+	// enforces the accepted-audience contract when the request context carries one
+	// (an app host's /subscriptions stamps its origin there): on such a connection
+	// only a JWT for that audience, bound to its group, is admitted. The main
+	// host's /subscriptions context carries none, so there it is Authenticate
+	// unchanged.
+	eng.SetSubscriptionAuthenticator(authenticator.AuthenticateConnection)
 	// A /query reply larger than QUERY_REPLY_LIMIT bytes is refused with a
 	// REPLY_TOO_LARGE error instead of being sent.
 	eng.SetQueryReplyLimit(cfg.QueryReplyLimit)
