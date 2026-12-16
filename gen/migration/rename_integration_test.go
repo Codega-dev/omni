@@ -330,7 +330,9 @@ func TestIntegration_ColumnRenamePreservesData(t *testing.T) {
 }
 
 // renameTicketV1DSL is the "1.0" shape: the DevPlans ticket kind with
-// data, workflow states, and saved text under the old kind name.
+// data, workflow states, saved text, comments and links under the old
+// kind name. The level column carries an index and a check so the
+// rename must move their names too, not just the column's.
 const renameTicketV1DSL = `
 table Tickets {
   id    uuid pk default(gen_random_uuid())
@@ -357,8 +359,21 @@ table SavedBoardLayouts {
   layout    text
 }
 
+table TicketLinks {
+  id             uuid pk default(gen_random_uuid())
+  from_ticket_id uuid      ->Tickets.id  filter
+  to_ticket_id   uuid      ->Tickets.id  filter
+  kind           text      filter
+}
+
+table TicketComments {
+  id        uuid pk default(gen_random_uuid())
+  ticket_id uuid      ->Tickets.id  filter
+  body      text
+}
+
 ticket DevPlans {
-  level int ?
+  level int ? filter check(level >= 0)
   note  text ? filter
 }
 `
@@ -395,8 +410,21 @@ table SavedBoardLayouts {
   layout    text
 }
 
+table TicketLinks {
+  id             uuid pk default(gen_random_uuid())
+  from_ticket_id uuid      ->Tickets.id  filter
+  to_ticket_id   uuid      ->Tickets.id  filter
+  kind           text      filter
+}
+
+table TicketComments {
+  id        uuid pk default(gen_random_uuid())
+  ticket_id uuid      ->Tickets.id  filter
+  body      text
+}
+
 ticket Epics {
-  stage int ?
+  stage int ? filter check(stage >= 0)
   note  text ? filter
 }
 
@@ -429,6 +457,24 @@ func TestIntegration_TicketKindTableAndColumnRename(t *testing.T) {
 		`INSERT INTO devplans_data (id, level, note) VALUES ($1, 7, 'keep note')`, ticketID); err != nil {
 		t.Fatalf("seed extension row: %v", err)
 	}
+	// A second ticket, a comment on the renamed kind's ticket, and a
+	// link between the two: the rename must leave all of them in
+	// place with their ids, still attached.
+	const linkedID = "44444444-4444-4444-4444-444444444444"
+	const commentID = "55555555-5555-5555-5555-555555555555"
+	const linkID = "66666666-6666-6666-6666-666666666666"
+	if _, err := conn.Exec(ctx,
+		`INSERT INTO tickets (id, kind, title) VALUES ($1, 'ticket', 'the link target')`, linkedID); err != nil {
+		t.Fatalf("seed linked ticket: %v", err)
+	}
+	if _, err := conn.Exec(ctx,
+		`INSERT INTO ticketcomments (id, ticket_id, body) VALUES ($1, $2, 'keep comment')`, commentID, ticketID); err != nil {
+		t.Fatalf("seed comment: %v", err)
+	}
+	if _, err := conn.Exec(ctx,
+		`INSERT INTO ticketlinks (id, from_ticket_id, to_ticket_id, kind) VALUES ($1, $2, $3, 'blocks')`, linkID, ticketID, linkedID); err != nil {
+		t.Fatalf("seed link: %v", err)
+	}
 	if _, err := conn.Exec(ctx,
 		`INSERT INTO workflowstates (ticket_kind, name) VALUES ('devplans', 'open')`); err != nil {
 		t.Fatalf("seed workflow state: %v", err)
@@ -454,6 +500,7 @@ func TestIntegration_TicketKindTableAndColumnRename(t *testing.T) {
 		t.Fatalf("plan: %v", err)
 	}
 	var sawTable, sawView, sawColumn, sawTickets, sawWorkflow, sawViews, sawLayouts int
+	var sawLevelCheck, sawLevelIdx, sawkFkey, sawPk int
 	tableIdx, identityIdx := -1, -1
 	for i, op := range ops {
 		if op.Destructive() {
@@ -475,6 +522,19 @@ func TestIntegration_TicketKindTableAndColumnRename(t *testing.T) {
 			sawColumn++
 			if v.Table != "epics_data" || v.From != "level" || v.To != "stage" {
 				t.Errorf("rename column = %+v, want epics_data.level → stage", v)
+			}
+		case RenameConstraint:
+			switch {
+			case v.From == "devplans_data_level_check" && v.To == "epics_data_stage_check":
+				sawLevelCheck++
+			case v.From == "devplans_data_id_fkey" && v.To == "epics_data_id_fkey":
+				sawkFkey++
+			case v.From == "devplans_data_pkey" && v.To == "epics_data_pkey":
+				sawPk++
+			}
+		case RenameIndex:
+			if v.From == "devplans_data_level_idx" && v.To == "epics_data_stage_idx" {
+				sawLevelIdx++
 			}
 		case RenameRows:
 			switch {
@@ -506,6 +566,14 @@ func TestIntegration_TicketKindTableAndColumnRename(t *testing.T) {
 	if sawViews != 3 || sawLayouts != 1 {
 		t.Errorf("text rewrites: savedviews=%d savedboardlayouts=%d, want 3 and 1", sawViews, sawLayouts)
 	}
+	// The table rename moves the names the extension table's PK,
+	// anchor FK, and the level column's check and index carry: the
+	// column rename runs after, and RENAME COLUMN would not move
+	// them either way.
+	if sawLevelCheck != 1 || sawLevelIdx != 1 || sawkFkey != 1 || sawPk != 1 {
+		t.Errorf("constraint/index renames wrong (level check=%d level idx=%d id fkey=%d pkey=%d):\n%s",
+			sawLevelCheck, sawLevelIdx, sawkFkey, sawPk, opSummary(ops))
+	}
 	if identityIdx >= 0 && tableIdx >= 0 && identityIdx < tableIdx {
 		t.Errorf("identity UPDATE at %d runs before the table rename at %d", identityIdx, tableIdx)
 	}
@@ -535,6 +603,89 @@ func TestIntegration_TicketKindTableAndColumnRename(t *testing.T) {
 	if err := conn.QueryRow(ctx,
 		`SELECT 1 FROM pg_class WHERE relname = 'devplans'`).Scan(&relkind); err == nil {
 		t.Errorf("old read view still exists (relkind %q)", relkind)
+	}
+	// The index and check on the renamed column were PHYSICALLY
+	// renamed: RENAME COLUMN does not move them, so the database
+	// must not keep a single stale devplans_data_* name.
+	var idxName string
+	if err := conn.QueryRow(ctx,
+		`SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'epics_data' AND indexdef LIKE '%stage%'`).Scan(&idxName); err != nil {
+		t.Fatalf("the level column's index did not follow the rename: %v", err)
+	}
+	if idxName != "epics_data_stage_idx" {
+		t.Errorf("index name = %q, want epics_data_stage_idx", idxName)
+	}
+	var conName string
+	if err := conn.QueryRow(ctx,
+		`SELECT conname FROM pg_constraint WHERE conrelid = 'epics_data'::regclass AND contype = 'c'`).Scan(&conName); err != nil {
+		t.Fatalf("the level column's check did not follow the rename: %v", err)
+	}
+	if conName != "epics_data_stage_check" {
+		t.Errorf("check name = %q, want epics_data_stage_check", conName)
+	}
+	// Every constraint and index name the schema model owns followed
+	// the rename. PG's implicit not-null on the PK column (contype
+	// 'n', named <table>_<col>_not_null) is the one name the model
+	// never sees — introspect reads only 'p', 'f' and 'c' — so it
+	// never diffs and stays behind, as it does on every plain
+	// PG table rename.
+	var stale int
+	if err := conn.QueryRow(ctx,
+		`SELECT (SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE 'devplans_data_%')
+		      + (SELECT count(*) FROM pg_constraint WHERE conname LIKE 'devplans_data_%' AND contype <> 'n')`).Scan(&stale); err != nil {
+		t.Fatalf("stale-name count: %v", err)
+	}
+	if stale != 0 {
+		t.Errorf("%d stale devplans_data_* index or constraint names remain", stale)
+	}
+
+	// Comments and links keep their ids and stay attached: the rename
+	// moved the kind's label on the ticket row, not the rows hanging
+	// off it, and the counts did not move either.
+	var cBody, cTicket string
+	if err := conn.QueryRow(ctx,
+		`SELECT body, ticket_id FROM ticketcomments WHERE id = $1`, commentID).Scan(&cBody, &cTicket); err != nil {
+		t.Fatalf("read comment: %v", err)
+	}
+	if cBody != "keep comment" || cTicket != ticketID {
+		t.Errorf("comment = (%q, %q), want (keep comment, the renamed ticket's id)", cBody, cTicket)
+	}
+	var lFrom, lTo string
+	if err := conn.QueryRow(ctx,
+		`SELECT from_ticket_id, to_ticket_id FROM ticketlinks WHERE id = $1`, linkID).Scan(&lFrom, &lTo); err != nil {
+		t.Fatalf("read link: %v", err)
+	}
+	if lFrom != ticketID || lTo != linkedID {
+		t.Errorf("link = (%q → %q), want the same pair of tickets", lFrom, lTo)
+	}
+	var nTickets, nComments, nLinks int
+	if err := conn.QueryRow(ctx,
+		`SELECT (SELECT count(*) FROM tickets),
+		        (SELECT count(*) FROM ticketcomments),
+		        (SELECT count(*) FROM ticketlinks)`).Scan(&nTickets, &nComments, &nLinks); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	if nTickets != 2 || nComments != 1 || nLinks != 1 {
+		t.Errorf("counts = (%d, %d, %d), want (2, 1, 1): the rename must not add or lose a row", nTickets, nComments, nLinks)
+	}
+
+	// The kind answers under its new read view: the view DDL is
+	// generated from the DSL, so it follows the rename, and the row
+	// carries the renamed column's old values.
+	v2 := mustParseIR(t, renameTicketV2DSL)
+	if sql := GenerateTicketViewDDL(v2); sql != "" {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("v2 view DDL: %v", err)
+		}
+	}
+	var vRowTitle string
+	var vStage int
+	if err := conn.QueryRow(ctx,
+		`SELECT title, stage FROM epics WHERE id = $1`, ticketID).Scan(&vRowTitle, &vStage); err != nil {
+		t.Fatalf("read the epics view: %v", err)
+	}
+	if vRowTitle != "keep me" || vStage != 7 {
+		t.Errorf("epics view row = (%q, %d), want (keep me, 7)", vRowTitle, vStage)
 	}
 
 	// The kind's identity moved everywhere it is stored.
