@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"example.com/omni/platform"
 )
 
 // runApp handles `omni app {publish}`.
@@ -59,7 +61,13 @@ func runAppPublish(args []string) error {
 	if _, err := os.Stat(filepath.Join(*dir, "index.html")); err != nil {
 		return fmt.Errorf("app publish: %q has no top-level index.html", *dir)
 	}
-	apiKey := os.Getenv("OMNI_API_KEY")
+	apiKey := ""
+	for _, kv := range platform.Environ() {
+		if v, ok := strings.CutPrefix(kv, "OMNI_API_KEY="); ok {
+			apiKey = v
+			break
+		}
+	}
 	if apiKey == "" {
 		return fmt.Errorf("app publish: OMNI_API_KEY is empty")
 	}
