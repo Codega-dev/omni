@@ -19,8 +19,8 @@ import (
 // Plans.query_refill_ms_per_sec are the knob (see
 // docs/kb/quotas-and-rate-limits.md).
 const (
-	defaultQueryBudgetMS       = 20000 // burst budget of query time, ms
-	defaultQueryRefillMSPerSec = 4000  // budget refilled per second, ms
+	defaultQueryBudgetMS       = 60000 // burst budget of query time, ms
+	defaultQueryRefillMSPerSec = 20000 // budget refilled per second, ms
 )
 
 const (

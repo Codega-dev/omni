@@ -98,8 +98,8 @@ func TestResolveRateLimits_NoPlanIsServerDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.user.Capacity != 20000 || res.user.RefillRate != 4000 || res.groupID != "" {
-		t.Fatalf("got %+v, want 20000/4000 and no group axis", res)
+	if res.user.Capacity != 60000 || res.user.RefillRate != 20000 || res.groupID != "" {
+		t.Fatalf("got %+v, want 60000/20000 and no group axis", res)
 	}
 }
 

@@ -290,6 +290,10 @@ func enrichGroupQuota(ctx context.Context, pool *pgxpool.Pool, groupID string) (
 	return q, nil
 }
 
+// minPoolConns is the fewest database connections the server allows itself
+// when DATABASE_URL sets no pool_max_conns.
+const minPoolConns = 16
+
 // groupResolver returns the caller's GroupSet: the groups in ctx's
 // memberships (Direct) expanded downward to the whole subtree beneath
 // each (Visible). The engine's @scoped hooks filter reads and reject
@@ -627,6 +631,12 @@ func main() {
 	}
 	applyDBPassword(poolCfg.ConnConfig, secrets.PGPassword)
 	poolCfg.ConnConfig.Tracer = &queryTracer{obs: obs}
+	// The driver's default is one connection per CPU, at least four. On a
+	// small server a few slow queries then hold every connection and even
+	// the quickest request waits behind them.
+	if poolCfg.MaxConns < minPoolConns && !strings.Contains(dsn, "pool_max_conns") {
+		poolCfg.MaxConns = minPoolConns
+	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		log.Fatalf("database pool: %v", err)

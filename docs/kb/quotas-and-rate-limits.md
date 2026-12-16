@@ -258,7 +258,7 @@ user axis with no group axis, and the error is logged: it fails open to the defa
 never to unlimited and never to deny-all.
 
 **Server defaults** (`defaultQueryBudgetMS`, `defaultQueryRefillMSPerSec` in
-`cmd/omni/ratelimits.go`): **20,000 ms capacity, 4,000 ms/s refill**. They are only
+`cmd/omni/ratelimits.go`): **60,000 ms capacity, 20,000 ms/s refill**. They are only
 the fallback; `Plans` are the knob.
 
 ### Cache and the no-restart guarantee
@@ -308,7 +308,7 @@ default.
 ```sql
 -- a plan with a 60s burst refilling 20s of query time per second ...
 INSERT INTO plans (name, query_budget_ms, query_refill_ms_per_sec)
-VALUES ('service-account', 60000, 20000);
+VALUES ('service-account', 60000, 60000);
 -- ... or no query-time limit at all
 INSERT INTO plans (name, query_budget_ms) VALUES ('service-unlimited', -1);
 
@@ -415,7 +415,7 @@ so it does not bound reply size.
 |---|---|---|
 | Question | "Is this user within their *plan*?" | "Is this user driving the API too *fast*?" |
 | Unit | bytes stored, cents spent | milliseconds of query time |
-| Configured by | `Plans` columns per user / billing group | `Plans.query_budget_ms` / `query_refill_ms_per_sec` per user / billing group (null = server default 20,000 / 4,000, negative = unlimited); read-through cache, 30s TTL |
+| Configured by | `Plans` columns per user / billing group | `Plans.query_budget_ms` / `query_refill_ms_per_sec` per user / billing group (null = server default 60,000 / 20,000, negative = unlimited); read-through cache, 30s TTL |
 | Timescale | per month / cumulative | per second |
 | State | `Plans` + `Users`/`Groups` billing links + summed `StorageDelta` / `AiCalls` rows, per axis (durable) | in-memory token bucket per user and per group (volatile) |
 | Enforced by | the spender (a plugin) | `ratelimit` middleware in front of `/query`, `/files/`, `/plugin/` |
