@@ -50,9 +50,10 @@ From a build machine, use the CLI instead of calling the route by hand:
 
 The key is read from `OMNI_API_KEY` only (never a flag, never printed).
 For garnish, publish its built app with `-dir garnish/web/dist`. The command
-creates a version, uploads every regular file under `-dir` (nested included),
-then calls `POST /apps/publish` and prints the version id and the reply's
-`url`.
+reads the caller's id from `viewer`, creates a version with `createdBy` set
+to that id, uploads every regular file under `-dir` (nested included) by
+requesting, PUTting and confirming each file, then calls `POST /apps/publish`
+and prints the version id and the reply's `url`.
 
 To roll back, publish again with an earlier build directory, or call
 `POST /apps/publish` with the earlier version id.

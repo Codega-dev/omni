@@ -56,6 +56,9 @@ func (l *liveApps) Set(dir string) {
 // set. The live pointer is consulted per request, so a publish takes
 // effect without a restart.
 func mainAppHandler(live *liveApps, webappDir, apiOrigin string) http.Handler {
+	var mu sync.Mutex
+	var cachedDir string
+	var cached http.Handler
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dir := ""
 		if live != nil {
@@ -68,7 +71,14 @@ func mainAppHandler(live *liveApps, webappDir, apiOrigin string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		webappHandler(dir, apiOrigin).ServeHTTP(w, r)
+		mu.Lock()
+		if cached == nil || cachedDir != dir {
+			cached = webappHandler(dir, apiOrigin)
+			cachedDir = dir
+		}
+		h := cached
+		mu.Unlock()
+		h.ServeHTTP(w, r)
 	})
 }
 

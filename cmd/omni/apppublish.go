@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"example.com/omni/platform"
 )
 
 // runApp handles `omni app {publish}`.
@@ -41,8 +39,16 @@ func printAppUsage(w io.Writer) {
 	fmt.Fprintln(w, "  OMNI_API_KEY must be set in the environment.")
 }
 
-// runAppPublish implements `omni app publish`.
+// runAppPublish implements `omni app publish` with the process environment,
+// stdout and the default HTTP client.
 func runAppPublish(args []string) error {
+	return runAppPublishWith(args, os.Getenv, os.Stdout, http.DefaultClient)
+}
+
+// runAppPublishWith implements `omni app publish`, taking its environment,
+// output writer and HTTP client from the caller so tests can drive it without
+// touching the process environment or the network.
+func runAppPublishWith(args []string, getenv func(string) string, out io.Writer, client *http.Client) error {
 	fs := flag.NewFlagSet("app publish", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	server := fs.String("server", "", "server origin, e.g. https://codega.io")
@@ -61,13 +67,7 @@ func runAppPublish(args []string) error {
 	if _, err := os.Stat(filepath.Join(*dir, "index.html")); err != nil {
 		return fmt.Errorf("app publish: %q has no top-level index.html", *dir)
 	}
-	apiKey := ""
-	for _, kv := range platform.Environ() {
-		if v, ok := strings.CutPrefix(kv, "OMNI_API_KEY="); ok {
-			apiKey = v
-			break
-		}
-	}
+	apiKey := getenv("OMNI_API_KEY")
 	if apiKey == "" {
 		return fmt.Errorf("app publish: OMNI_API_KEY is empty")
 	}
@@ -76,7 +76,7 @@ func runAppPublish(args []string) error {
 	}
 
 	ctx := context.Background()
-	c := &appPublishClient{server: strings.TrimRight(*server, "/"), apiKey: apiKey}
+	c := &appPublishClient{server: strings.TrimRight(*server, "/"), apiKey: apiKey, http: client}
 
 	groupID, err := c.resolveGroup(ctx, *group)
 	if err != nil {
@@ -139,17 +139,10 @@ func runAppPublish(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(versionID)
-	fmt.Println(u)
+	fmt.Fprintln(out, versionID)
+	fmt.Fprintln(out, u)
 	return nil
 }
-
-// Aliases for compatibility with possible test entry points.
-var (
-	runPublishApp = runAppPublish
-	appPublish    = runAppPublish
-	publishApp    = runAppPublish
-)
 
 type appPublishClient struct {
 	server string
@@ -201,20 +194,23 @@ func (c *appPublishClient) graphql(ctx context.Context, query string, vars map[s
 
 func (c *appPublishClient) resolveGroup(ctx context.Context, handle string) (string, error) {
 	if handle == "" {
-		q := `query { groups(filter: {kind: {_eq: "system"}}) { id } }`
+		q := `query { groups(filter: {kind: {_eq: "system"}}) { id path } }`
 		data, err := c.graphql(ctx, q, nil)
 		if err != nil {
 			return "", err
 		}
-		groups := extractList(data, "groups")
-		if len(groups) == 0 {
-			return "", fmt.Errorf("app publish: root group not found")
+		for _, g := range extractList(data, "groups") {
+			path, _ := g["path"].(string)
+			if path != rootGroupPath {
+				continue
+			}
+			id, _ := g["id"].(string)
+			if id == "" {
+				return "", fmt.Errorf("app publish: root group id missing")
+			}
+			return id, nil
 		}
-		id, _ := groups[0]["id"].(string)
-		if id == "" {
-			return "", fmt.Errorf("app publish: root group id missing")
-		}
-		return id, nil
+		return "", fmt.Errorf("app publish: root group not found")
 	}
 	q := `query($h: String!) { groups(filter: {handle: {_eq: $h}}) { id } }`
 	data, err := c.graphql(ctx, q, map[string]any{"h": handle})
@@ -253,31 +249,44 @@ func extractList(data map[string]any, key string) []map[string]any {
 	return out
 }
 
+// viewerID reads the caller's id from the server. A null viewer means the API
+// key was not accepted.
+func (c *appPublishClient) viewerID(ctx context.Context) (string, error) {
+	data, err := c.graphql(ctx, `query { viewer { id } }`, nil)
+	if err != nil {
+		return "", err
+	}
+	viewer, _ := data["viewer"].(map[string]any)
+	id, _ := viewer["id"].(string)
+	if id == "" {
+		return "", fmt.Errorf("app publish: API key was not accepted")
+	}
+	return id, nil
+}
+
 func (c *appPublishClient) createVersion(ctx context.Context, groupID, label string) (string, error) {
-	input := map[string]any{"groupId": groupID}
+	createdBy, err := c.viewerID(ctx)
+	if err != nil {
+		return "", err
+	}
+	input := map[string]any{"groupId": groupID, "createdBy": createdBy}
 	if label != "" {
 		input["label"] = label
 	}
-	q := `mutation($input: CreateWebAppVersionsInput!) { createWebAppVersions(input: $input) { id } }`
-	// Use the engine's conventional mutation name with table name plural?
+	q := `mutation($input: WebAppVersionsCreateInput!) { createWebAppVersions(input: $input) { id } }`
 	data, err := c.graphql(ctx, q, map[string]any{"input": input})
 	if err != nil {
-		// fallback name
-		q2 := `mutation($input: RequestUploadWebAppVersionsInput!) { requestUploadWebAppVersions(input: $input) { id } }`
-		_ = q2
 		return "", err
 	}
-	// data key could be createWebAppVersions or createWebAppVersion
-	for _, k := range []string{"createWebAppVersions", "createWebAppVersion"} {
-		if v, ok := data[k]; ok {
-			if m, ok := v.(map[string]any); ok {
-				if id, ok := m["id"].(string); ok && id != "" {
-					return id, nil
-				}
-			}
-		}
+	v, ok := data["createWebAppVersions"].(map[string]any)
+	if !ok {
+		return "", fmt.Errorf("app publish: create version returned no id")
 	}
-	return "", fmt.Errorf("app publish: create version returned no id")
+	id, _ := v["id"].(string)
+	if id == "" {
+		return "", fmt.Errorf("app publish: create version returned no id")
+	}
+	return id, nil
 }
 
 func uploadFileWithRetry(ctx context.Context, c *appPublishClient, versionID, groupID, relPath, filename, mimeType string, size int64, data []byte, attempts int) error {
@@ -311,17 +320,6 @@ func uploadOne(ctx context.Context, c *appPublishClient, versionID, groupID, rel
 	}
 	res, ok := respData["requestUploadWebAppFiles"].(map[string]any)
 	if !ok {
-		// try alternate key
-		for _, k := range []string{"requestUploadWebAppFile", "requestUploadWebAppFiles"} {
-			if v, ok := respData[k]; ok {
-				if m, ok := v.(map[string]any); ok {
-					res = m
-					break
-				}
-			}
-		}
-	}
-	if res == nil {
 		return fmt.Errorf("no upload response")
 	}
 	id, _ := res["id"].(string)
