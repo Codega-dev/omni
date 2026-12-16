@@ -663,7 +663,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 		}
 		db := &publishDB{liveVersionID: "v-1"}
 		live := &liveApps{}
-		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default())
+		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default(), nil, "")
 		if live.Dir() != versionDir {
 			t.Errorf("live dir = %q, want %q", live.Dir(), versionDir)
 		}
@@ -705,7 +705,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 
 		done := make(chan struct{})
 		go func() {
-			restoreLiveApp(context.Background(), db, live, base, store, slog.Default())
+			restoreLiveApp(context.Background(), db, live, base, store, slog.Default(), nil, "")
 			close(done)
 		}()
 		t.Cleanup(func() {
@@ -754,7 +754,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 		store := &publishStore{keys: map[string]string{}}
 		live := &liveApps{}
 		h := &captureHandler{}
-		restoreLiveApp(context.Background(), db, live, base, store, slog.New(h))
+		restoreLiveApp(context.Background(), db, live, base, store, slog.New(h), nil, "")
 		if live.Dir() != "" {
 			t.Errorf("a failed re-fetch must leave the fallback, live = %q", live.Dir())
 		}
@@ -773,7 +773,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 		base := t.TempDir()
 		db := &publishDB{}
 		live := &liveApps{}
-		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default())
+		restoreLiveApp(context.Background(), db, live, base, nil, slog.Default(), nil, "")
 		if live.Dir() != "" {
 			t.Errorf("a NULL pointer must leave the fallback, live = %q", live.Dir())
 		}
@@ -782,7 +782,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 	t.Run("publishing disabled", func(t *testing.T) {
 		db := &publishDB{liveVersionID: "v-1"}
 		live := &liveApps{}
-		restoreLiveApp(context.Background(), db, live, "", nil, slog.Default())
+		restoreLiveApp(context.Background(), db, live, "", nil, slog.Default(), nil, "")
 		if live.Dir() != "" {
 			t.Errorf("an empty OMNI_APPS_DIR must not restore, live = %q", live.Dir())
 		}

@@ -134,12 +134,14 @@ type appPublishDB interface {
 // gate decides who may publish (write on webapps reaching the version's
 // group); store reads the version's bytes out of the app bucket; appsDir
 // is where versions are staged (empty disables publishing); origin builds
-// the reply URL; live switches serving. appsDomain is OMNI_APPS_DOMAIN:
-// the domain group apps take their host from. Empty (the default) turns
-// group apps off — only the root group's app can publish, with the Epic
-// 1034 refusal; set, a version in any group publishes there once its
-// handle names a host the public origin and OAUTH_ALLOWED_REDIRECTS do
-// not already claim. allowedRedirects is the raw OAUTH_ALLOWED_REDIRECTS
+// the reply URL; live switches serving; hosts is the app host table a
+// group publish registers its route in (nil: group apps publish but are
+// not routable — tests). appsDomain is OMNI_APPS_DOMAIN: the domain
+// group apps take their host from. Empty (the default) turns group apps
+// off — only the root group's app can publish, with the Epic 1034
+// refusal; set, a version in any group publishes there once its handle
+// names a host the public origin and OAUTH_ALLOWED_REDIRECTS do not
+// already claim. allowedRedirects is the raw OAUTH_ALLOWED_REDIRECTS
 // value, parsed per publish for that check.
 type appPublisher struct {
 	db               appPublishDB
@@ -148,6 +150,7 @@ type appPublisher struct {
 	appsDir          string
 	origin           string
 	live             *liveApps
+	hosts            *appHosts
 	log              *slog.Logger
 	appsDomain       string
 	allowedRedirects string
@@ -246,9 +249,8 @@ func appPublishHandler(p *appPublisher) http.Handler {
 			http.Error(w, `{"error":"only the main app can be published"}`, http.StatusBadRequest)
 			return
 		}
-		var groupName, appOrigin string
+		var groupName, appOrigin, handle string
 		if groupApp {
-			var handle string
 			groupName, handle, err = p.groupIdentity(ctx, groupID)
 			if err != nil {
 				http.Error(w, `{"error":"group lookup failed"}`, http.StatusInternalServerError)
@@ -296,6 +298,18 @@ func appPublishHandler(p *appPublisher) http.Handler {
 		}
 		if groupApp {
 			p.live.SetGroup(groupID, dest)
+			// The app is routable from here on: its host names the
+			// group's handle, and the route carries what the app host
+			// serves — the manifest, the token guard, the audience.
+			if p.hosts != nil {
+				p.hosts.Set(appRoute{
+					groupID:  groupID,
+					handle:   handle,
+					name:     groupName,
+					clientID: clientID,
+					origin:   appOrigin,
+				})
+			}
 		} else {
 			p.live.Set(dest)
 		}
@@ -371,11 +385,22 @@ func (p *appPublisher) groupAppOrigin(handle string) (string, string) {
 			return "", fmt.Sprintf("the app host %q equals a host of OAUTH_ALLOWED_REDIRECTS", host)
 		}
 	}
-	origin := u.Scheme + "://" + host
+	return appOrigin(p.origin, handle, p.appsDomain), ""
+}
+
+// appOrigin builds the origin of the app host named by handle under
+// domain: that host carrying the scheme and port of publicOrigin. "" when
+// publicOrigin cannot be parsed.
+func appOrigin(publicOrigin, handle, domain string) string {
+	u, err := url.Parse(publicOrigin)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return ""
+	}
+	origin := u.Scheme + "://" + handle + "." + domain
 	if port := u.Port(); port != "" {
 		origin += ":" + port
 	}
-	return origin, ""
+	return origin
 }
 
 // validDNSLabel reports whether h is a valid DNS label: 1-63 characters
@@ -632,7 +657,7 @@ func (p *appPublisher) appURL() string {
 // is logged with the version id and retried on the next boot; a failed
 // lookup is logged, not fatal: the web app is a convenience, not a boot
 // gate.
-func restoreLiveApp(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger) {
+func restoreLiveApp(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger, hosts *appHosts, publicOrigin string) {
 	if appsDir == "" || db == nil || live == nil {
 		return
 	}
@@ -650,19 +675,20 @@ func restoreLiveApp(ctx context.Context, db appPublishDB, live *liveApps, appsDi
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		log.Warn("web app restore: live pointer lookup failed", "err", err)
 	}
-	restoreGroupApps(ctx, db, live, appsDir, store, log)
+	restoreGroupApps(ctx, db, live, appsDir, store, log, hosts, publicOrigin)
 }
 
 // restoreGroupApps flips serving back to every group app's live
 // published version, the way the root app's is: the same directory-
 // persists check, the same re-fetch from storage when the directory is
-// missing. Whether an app is then served is a routing question (its
-// group must still have a handle and OMNI_APPS_DOMAIN must be set), not
-// one the restore answers: a group whose handle is gone keeps its
-// directory staged, and its tokens simply stop working (step 5).
-func restoreGroupApps(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger) {
+// missing. Each app whose group still has a handle that names a valid
+// app host under the domain is registered in the host table, so its host
+// routes to it from this boot on; a group whose handle is gone or invalid
+// keeps its directory staged but is not routable, and its tokens stop
+// working (step 5).
+func restoreGroupApps(ctx context.Context, db appPublishDB, live *liveApps, appsDir string, store storage.Storage, log *slog.Logger, hosts *appHosts, publicOrigin string) {
 	rows, err := db.Query(ctx, `
-		SELECT wa.group_id::text, wa.live_version_id::text
+		SELECT wa.group_id::text, wa.live_version_id::text, g.name, coalesce(g.handle, ''), coalesce(wa.client_id, '')
 		FROM webapps wa
 		JOIN groups g ON g.id = wa.group_id
 		WHERE g.path <> 'system' AND wa.live_version_id IS NOT NULL`)
@@ -671,11 +697,11 @@ func restoreGroupApps(ctx context.Context, db appPublishDB, live *liveApps, apps
 		return
 	}
 	defer rows.Close()
-	type groupLive struct{ groupID, versionID string }
+	type groupLive struct{ groupID, versionID, name, handle, clientID string }
 	var groups []groupLive
 	for rows.Next() {
 		var g groupLive
-		if err := rows.Scan(&g.groupID, &g.versionID); err != nil {
+		if err := rows.Scan(&g.groupID, &g.versionID, &g.name, &g.handle, &g.clientID); err != nil {
 			log.Warn("group web app restore: row scan failed", "err", err)
 			return
 		}
@@ -693,6 +719,20 @@ func restoreGroupApps(ctx context.Context, db appPublishDB, live *liveApps, apps
 		live.SetGroup(g.groupID, dir)
 		log.Info("group web app restore: serving live version",
 			"group_id", g.groupID, "version_id", g.versionID, "dir", dir)
+		if hosts == nil {
+			continue
+		}
+		origin := appOrigin(publicOrigin, g.handle, hosts.domain)
+		if origin == "" {
+			continue
+		}
+		hosts.Set(appRoute{
+			groupID:  g.groupID,
+			handle:   g.handle,
+			name:     g.name,
+			clientID: g.clientID,
+			origin:   origin,
+		})
 	}
 }
 

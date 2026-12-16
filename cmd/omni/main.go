@@ -1067,6 +1067,10 @@ func main() {
 	// TestCallerRoutesMountBehindAuthenticator pins this wiring.
 	rootLive := &liveApps{}
 	appStore := eng.FileStorage("WebAppFiles", "backblaze")
+	// The app host table: every published group app's host routes to its
+	// handler (see apphost.go). OMNI_APPS_DOMAIN empty: nothing is ever
+	// registered and every request goes to the main mux.
+	appHostRegistry := newAppHosts(cfg.AppsDomain)
 	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
 		authenticator.Middleware(rateLimit(limiter,
 			appPublishHandler(&appPublisher{
@@ -1076,6 +1080,7 @@ func main() {
 				appsDir:          cfg.AppsDir,
 				origin:           cfg.OAuthRedirectBase,
 				live:             rootLive,
+				hosts:            appHostRegistry,
 				log:              obs.Logger,
 				appsDomain:       cfg.AppsDomain,
 				allowedRedirects: cfg.OAuthAllowedRedirects,
@@ -1309,6 +1314,9 @@ func main() {
 	// OIDC handler's, so without it nothing is advertised or mounted: the
 	// authorize and continue routes would otherwise dereference a nil
 	// handler on a public route.
+	// appOAuthServer is the token endpoint an app host's /oauth/token
+	// answers with (see apphost.go); nil when OAuth is not mounted.
+	var appOAuthServer *oauthServer
 	if oauthMeta.origin != "" && !oidcOK {
 		obs.Logger.Warn("OAuth authorization server not mounted: sign-in (OIDC) is unavailable", "origin", oauthMeta.origin)
 	} else if oauthMeta.origin != "" {
@@ -1317,6 +1325,7 @@ func main() {
 		mcpChain = oauthMeta.challenge(mcpChain)
 		oauthSrv := &oauthServer{oauthMetadata: oauthMeta, store: pgOAuthStore{db: pool}, log: obs.Logger,
 			oidc: oidc, authenticate: authenticator.Authenticate, issuer: issuer, userState: versionLookup(pool), auditDB: pool}
+		appOAuthServer = oauthSrv
 		http.Handle("GET /oauth/authorize", obs.HTTPMiddleware("oauth-authorize", http.HandlerFunc(oauthSrv.authorize)))
 		http.Handle("GET /oauth/continue", obs.HTTPMiddleware("oauth-continue", http.HandlerFunc(oauthSrv.continueFlow)))
 		http.Handle("POST /oauth/continue", obs.HTTPMiddleware("oauth-continue", http.HandlerFunc(oauthSrv.continueFlow)))
@@ -1401,7 +1410,8 @@ func main() {
 	// listeners. Until it finishes, "/" serves the OMNI_WEBAPP_DIR
 	// fallback (or 404s when there is none); a failed restore is logged
 	// with the version id and retried on the next boot (see apps.go).
-	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger)
+	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger,
+		appHostRegistry, cfg.OAuthRedirectBase)
 
 	// Optional TLS listener — when TLS_CERT_FILE, TLS_KEY_FILE, and HTTPS_PORT are
 	// all set, a second listener handles external HTTPS traffic. The plain-HTTP
@@ -1417,10 +1427,33 @@ func main() {
 	newServer := func(addr string, handler http.Handler) *http.Server {
 		return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	}
+	// Both listeners get one handler that looks at the request's host
+	// first: a host that is the app host of a published group app is
+	// served by that app's handler, and every other host — the main host
+	// included — is served by the existing mux exactly as before (see
+	// apphost.go). With OMNI_APPS_DOMAIN empty nothing is registered and
+	// every request goes to the mux.
+	appRouter := &appHostRouter{
+		hosts: appHostRegistry,
+		mux:   http.DefaultServeMux,
+		build: func(route appRoute) http.Handler {
+			return appHostHandler(route, appHostDeps{
+				eng:             eng,
+				limiter:         limiter,
+				authenticator:   authenticator,
+				oauth:           appOAuthServer,
+				obs:             obs,
+				live:            rootLive,
+				publicOrigin:    cfg.OAuthRedirectBase,
+				queryReplyLimit: cfg.QueryReplyLimit,
+				log:             obs.Logger,
+			})
+		},
+	}
 	if certFile != "" && keyFile != "" && httpsPort != "" {
 		obs.Logger.Info("HTTPS listener starting", "port", httpsPort)
 		go func() {
-			log.Fatal(newServer(":"+httpsPort, hstsHandler(http.DefaultServeMux)).ListenAndServeTLS(certFile, keyFile))
+			log.Fatal(newServer(":"+httpsPort, hstsHandler(appRouter)).ListenAndServeTLS(certFile, keyFile))
 		}()
 	}
 
@@ -1428,7 +1461,7 @@ func main() {
 		"bind", cfg.BindAddr, "port", port, "query", "/query",
 		"subscriptions", "/subscriptions", "metrics", "/metrics",
 		"schema_dir", schemaDir)
-	log.Fatal(newServer(cfg.BindAddr+":"+port, nil).ListenAndServe())
+	log.Fatal(newServer(cfg.BindAddr+":"+port, appRouter).ListenAndServe())
 }
 
 // hstsMaxAge is the Strict-Transport-Security lifetime the HTTPS listener

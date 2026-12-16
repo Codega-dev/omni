@@ -1,0 +1,524 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"example.com/omni/gen/ir"
+	"example.com/omni/internal/auth"
+	"example.com/omni/internal/engine"
+	"example.com/omni/internal/observability"
+)
+
+// The app host plane (plan 1035.2, step 4): host routing, the fixed route
+// list, and the audience contract — an app's token is admitted only on its
+// own host, and nowhere else.
+
+const (
+	appHostDomain = "apps.example.test"
+	appHostPublic = "https://omni.example.test"
+	appHostMCP    = appHostPublic + "/mcp"
+)
+
+// appHostRig builds one published group app's host handler with real
+// auth: an issuer, an authenticator whose bound lookup resolves the app
+// origin to its group's ltree path, a nil-db rate limiter (server
+// defaults), and a minimal engine. Tokens are minted the way /oauth/token
+// mints them (see oauthaudience_test.go).
+type appHostRig struct {
+	dir     string
+	route   appRoute
+	eng     *engine.Engine
+	auth    *auth.Authenticator
+	handler http.Handler
+
+	appToken     string
+	otherAppTok  string
+	sessionTok   string
+	delegatedTok string
+	mcpTok       string
+	apiKey       string
+}
+
+func newAppHostRig(t *testing.T) appHostRig {
+	t.Helper()
+	origin := appOrigin(appHostPublic, "accounting", appHostDomain)
+	if origin != "https://accounting."+appHostDomain {
+		t.Fatalf("app origin = %q", origin)
+	}
+	route := appRoute{
+		groupID:  "g-accounting",
+		handle:   "accounting",
+		name:     "Accounting",
+		clientID: "client-accounting",
+		origin:   origin,
+	}
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"index.html":    "<html>accounting app</html>",
+		"widget.js":     "console.log(1);",
+		"omni-app.json": `{"decoy":"this file must never answer the fixed route"}`,
+		"query":         `{"decoy":"this file must never answer the fixed route"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	iss := auth.NewIssuer([]byte("test-secret"), time.Hour)
+	mint := func(user auth.User, audience string) string {
+		tok, err := iss.IssueFor(user, time.Hour, audience)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	human := func(id string) auth.User {
+		return auth.User{ID: id, PermissionVersion: 3, Kind: "human"}
+	}
+	sessionTok, err := iss.Issue(human("u-alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := appHostRig{
+		dir:          dir,
+		route:        route,
+		appToken:     mint(human("u-app"), origin),
+		otherAppTok:  mint(human("u-sales"), appOrigin(appHostPublic, "sales", appHostDomain)),
+		sessionTok:   sessionTok,
+		delegatedTok: mint(human("u-deleg"), auth.DelegatedAudience),
+		mcpTok:       mint(human("u-mcp"), appHostMCP),
+		apiKey:       "omni_test_key",
+	}
+
+	versions := func(context.Context, string) (int, error) { return 3, nil }
+	apiKeys := func(_ context.Context, key string) (auth.User, error) {
+		if key == r.apiKey {
+			return human("u-key"), nil
+		}
+		return auth.User{}, errors.New("unknown api key")
+	}
+	r.auth = auth.NewAuthenticator(iss, versions, apiKeys)
+	r.auth.SetBoundLookup(func(_ context.Context, audience string) (string, bool, error) {
+		if audience == route.origin {
+			return "system.accounting", true, nil
+		}
+		return "", false, nil
+	})
+
+	irSchema := ir.Schema{Tables: map[string]ir.TableDef{
+		"Widgets": {
+			Name:   "Widgets",
+			Fields: []ir.FieldDef{{Name: "id", Type: ir.FieldType{Base: "uuid"}, PrimaryKey: true}},
+		},
+	}}
+	eng, err := engine.New(engine.Config{IR: irSchema})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	eng.SetSubscriptionAuthenticator(r.auth.Authenticate)
+	r.eng = eng
+
+	live := &liveApps{}
+	live.SetGroup(route.groupID, dir)
+	r.handler = appHostHandler(route, appHostDeps{
+		eng:             eng,
+		limiter:         newRateLimiter(nil, time.Now, nil),
+		authenticator:   r.auth,
+		obs:             observability.New(io.Discard, slog.LevelInfo),
+		live:            live,
+		publicOrigin:    appHostPublic,
+		queryReplyLimit: 1 << 20,
+		log:             slog.Default(),
+	})
+	return r
+}
+
+func (r appHostRig) do(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r.handler.ServeHTTP(w, req)
+	return w
+}
+
+func bearer(path, body, token string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
+}
+
+// TestAppHostServesOnlyItsList: on the app host the app's files, "/" and
+// the manifest answer 200; every main-host route answers 404; a file in
+// the app that has the name of a fixed route is never served in its place.
+func TestAppHostServesOnlyItsList(t *testing.T) {
+	rig := newAppHostRig(t)
+
+	for _, path := range []string{"/", "/widget.js"} {
+		if w := rig.do(t, httptest.NewRequest(http.MethodGet, path, nil)); w.Code != http.StatusOK {
+			t.Errorf("GET %s: %d, want 200: %s", path, w.Code, w.Body.String())
+		}
+	}
+	if w := rig.do(t, httptest.NewRequest(http.MethodGet, "/", nil)); !strings.Contains(w.Body.String(), "accounting app") {
+		t.Errorf("GET / body = %q, want the app's index.html", w.Body.String())
+	}
+
+	// The manifest: the documented keys, the authorize endpoint on the
+	// public origin, the token endpoint and resource on the app host.
+	w := rig.do(t, httptest.NewRequest(http.MethodGet, "/omni-app.json", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /omni-app.json: %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var manifest struct {
+		ClientID     string `json:"client_id"`
+		AuthorizeURL string `json:"authorize_url"`
+		TokenURL     string `json:"token_url"`
+		Resource     string `json:"resource"`
+		Group        struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Handle string `json:"handle"`
+		} `json:"group"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("manifest decode: %v: %s", err, w.Body.String())
+	}
+	if manifest.ClientID != rig.route.clientID {
+		t.Errorf("client_id = %q, want %q", manifest.ClientID, rig.route.clientID)
+	}
+	if manifest.AuthorizeURL != appHostPublic+"/oauth/authorize" {
+		t.Errorf("authorize_url = %q", manifest.AuthorizeURL)
+	}
+	if manifest.TokenURL != rig.route.origin+"/oauth/token" {
+		t.Errorf("token_url = %q", manifest.TokenURL)
+	}
+	if manifest.Resource != rig.route.origin {
+		t.Errorf("resource = %q, want the app origin", manifest.Resource)
+	}
+	if manifest.Group.ID != rig.route.groupID || manifest.Group.Name != rig.route.name || manifest.Group.Handle != rig.route.handle {
+		t.Errorf("group = %+v, want the accounting identity", manifest.Group)
+	}
+	if strings.Contains(w.Body.String(), "decoy") {
+		t.Errorf("manifest served the app's decoy file: %s", w.Body.String())
+	}
+
+	// Every main-host route is absent from the app host.
+	for _, path := range []string{
+		"/auth/google/login", "/auth/email/start", "/auth/keys",
+		"/oauth/authorize", "/oauth/continue", "/oauth/register", "/oauth/grants",
+		"/apps/publish", "/mcp", "/plugin/x", "/plugins/enable",
+		"/schema/dsl", "/scim/v2/Users", "/v1/models", "/audit/export",
+		"/metrics", "/health/backup",
+	} {
+		if w := rig.do(t, httptest.NewRequest(http.MethodGet, path, nil)); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404: %s", path, w.Code, w.Body.String())
+		}
+	}
+
+	// A file named like a fixed route never answers in its place: /query
+	// is the API (401 without a token, not the file's contents).
+	if w := rig.do(t, bearer("/query", `{"query":"{__typename}"}`, "")); w.Code != http.StatusUnauthorized {
+		t.Errorf("POST /query without a token: %d, want 401: %s", w.Code, w.Body.String())
+	}
+	if w := rig.do(t, httptest.NewRequest(http.MethodPost, "/apps/publish", strings.NewReader("{}"))); w.Code != http.StatusNotFound {
+		t.Errorf("POST /apps/publish: %d, want 404", w.Code)
+	}
+}
+
+// TestAppHostAcceptsOnlyItsToken: on /query, /files/ and the websocket,
+// the app's own token is admitted; an API key, an audience-less session,
+// a delegated token, an /mcp token and another app's token each get 401.
+func TestAppHostAcceptsOnlyItsToken(t *testing.T) {
+	rig := newAppHostRig(t)
+	query := `{"query":"{__typename}"}`
+
+	if w := rig.do(t, bearer("/query", query, rig.appToken)); w.Code != http.StatusOK {
+		t.Errorf("app token on /query: %d, want 200: %s", w.Code, w.Body.String())
+	}
+	for name, tok := range map[string]string{
+		"api key":    rig.apiKey,
+		"session":    rig.sessionTok,
+		"delegated":  rig.delegatedTok,
+		"/mcp token": rig.mcpTok,
+		"other app":  rig.otherAppTok,
+		"garbage":    "not-a-token",
+	} {
+		if w := rig.do(t, bearer("/query", query, tok)); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s on /query: %d, want 401", name, w.Code)
+		}
+	}
+
+	// /files/ rides the same middleware: the app's token passes auth
+	// (the download itself fails against the minimal engine — anything
+	// but 401), every other credential is refused before it.
+	if w := rig.do(t, func() *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/files/accounting/widget.png", nil)
+		req.Header.Set("Authorization", "Bearer "+rig.appToken)
+		return req
+	}()); w.Code == http.StatusUnauthorized {
+		t.Errorf("app token on /files/: 401, want auth admitted")
+	}
+	if w := rig.do(t, bearer("/files/accounting/widget.png", "", rig.mcpTok)); w.Code != http.StatusUnauthorized {
+		t.Errorf("/mcp token on /files/: %d, want 401", w.Code)
+	}
+
+	// The websocket: the Bearer header is authenticated at upgrade time,
+	// so a bad credential is a 401 and never an anonymous connection, and
+	// the app's own token upgrades; the connection's authentication —
+	// the shared authenticator with the app origin as accepted audience —
+	// admits the token in connection_init.
+	srv := httptest.NewServer(rig.handler)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/subscriptions"
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+
+	for name, tok := range map[string]string{
+		"api key":    rig.apiKey,
+		"session":    rig.sessionTok,
+		"delegated":  rig.delegatedTok,
+		"/mcp token": rig.mcpTok,
+		"other app":  rig.otherAppTok,
+	} {
+		header := http.Header{}
+		header.Set("Authorization", "Bearer "+tok)
+		conn, resp, err := dialer.Dial(wsURL, header)
+		if err == nil {
+			conn.Close()
+			t.Errorf("%s on websocket: upgrade succeeded, want 401", name)
+			continue
+		}
+		if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s on websocket: err = %v, resp = %v, want a 401 upgrade refusal", name, err, resp)
+		}
+	}
+
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+rig.appToken)
+	conn, _, err := dialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("app token websocket upgrade: %v", err)
+	}
+	defer conn.Close()
+	init, err := json.Marshal(map[string]any{
+		"type":    "connection_init",
+		"payload": map[string]string{"Authorization": "Bearer " + rig.appToken},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, init); err != nil {
+		t.Fatal(err)
+	}
+	// The protocol answers connection_init with connection_ack: the
+	// connection is alive and the init was accepted. The audience
+	// contract itself — the connection's authentication admitting only
+	// this app's token — is the authenticator running with the app
+	// origin as accepted audience, checked below.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, msg, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("websocket init reply: %v", err)
+	}
+	var frame struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(msg, &frame); err != nil || frame.Type != "connection_ack" {
+		t.Errorf("websocket init reply = %s, want connection_ack", msg)
+	}
+
+	// The connection's authentication is the shared authenticator with
+	// the app origin stamped as the accepted audience: the app's token
+	// resolves to the app's group, and a token for another audience is
+	// refused. An audience-less credential (a session, an API key) has
+	// no audience to mismatch — the engine leaves those to the endpoint's
+	// own gate, which on this host is the upgrade-time header check above:
+	// each of them got 401 there.
+	ctx := auth.WithAcceptedAudience(context.Background(), rig.route.origin)
+	u, err := rig.auth.Authenticate(ctx, rig.appToken)
+	if err != nil {
+		t.Errorf("app token websocket authentication: %v", err)
+	} else if u.Audience != rig.route.origin || u.GroupBound != "system.accounting" {
+		t.Errorf("app token user = %+v, want the app origin bound to its group", u)
+	}
+	for name, tok := range map[string]string{
+		"delegated":  rig.delegatedTok,
+		"/mcp token": rig.mcpTok,
+		"other app":  rig.otherAppTok,
+	} {
+		if u, err := rig.auth.Authenticate(ctx, tok); err == nil {
+			t.Errorf("%s authenticated on the app host websocket, want refusal: %+v", name, u)
+		}
+	}
+}
+
+// TestAppTokenRefusedElsewhere: the app's token is refused everywhere
+// the app host is not — the main host's mounts, the main host's
+// websocket authentication, and another group's app host.
+func TestAppTokenRefusedElsewhere(t *testing.T) {
+	rig := newAppHostRig(t)
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	// The main host's mounts: /query and the delegated audience, /mcp,
+	// and the plain Middleware mounts (/auth/keys, /schema/dsl,
+	// /plugin/x). The app token carries the app origin, which none of
+	// them accepts.
+	mounts := map[string]func(http.Handler) http.Handler{
+		"/query":     rig.auth.MiddlewareFor(auth.DelegatedAudience),
+		"/mcp":       rig.auth.MiddlewareFor(appHostMCP),
+		"/auth/keys": rig.auth.Middleware,
+	}
+	for path, mw := range mounts {
+		w := httptest.NewRecorder()
+		mw(ok).ServeHTTP(w, bearer(path, "", rig.appToken))
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("app token on main host %s: %d, want 401", path, w.Code)
+		}
+	}
+
+	// The main host's websocket authenticates from connection_init with
+	// no accepted audience: the app token fails that authentication, so
+	// the connection stays anonymous (the main host's refusal shape).
+	if _, err := rig.auth.Authenticate(context.Background(), rig.appToken); err == nil {
+		t.Errorf("app token authenticated on the main host, want refusal")
+	}
+
+	// Another group's app host: the sales host's /query and its
+	// websocket refuse the accounting app's token.
+	salesOrigin := appOrigin(appHostPublic, "sales", appHostDomain)
+	salesRoute := appRoute{groupID: "g-sales", handle: "sales", name: "Sales", clientID: "client-sales", origin: salesOrigin}
+	sales := appHostHandler(salesRoute, appHostDeps{
+		eng:             rig.eng,
+		limiter:         newRateLimiter(nil, time.Now, nil),
+		authenticator:   rig.auth,
+		obs:             observability.New(io.Discard, slog.LevelInfo),
+		live:            &liveApps{},
+		publicOrigin:    appHostPublic,
+		queryReplyLimit: 1 << 20,
+		log:             slog.Default(),
+	})
+	w := httptest.NewRecorder()
+	sales.ServeHTTP(w, bearer("/query", `{"query":"{__typename}"}`, rig.appToken))
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("app token on the sales app host /query: %d, want 401", w.Code)
+	}
+}
+
+// TestAppHostRouting: the router looks at the request's host first — the
+// app host is served by that app's handler, every other host, the main
+// host included, by the main mux. The handler is cached per host and
+// rebuilt when the route changes. With the domain empty nothing is ever
+// registered and every request goes to the mux.
+func TestAppHostRouting(t *testing.T) {
+	registry := newAppHosts(appHostDomain)
+	if got := registry.Host("Accounting"); got != "accounting."+appHostDomain {
+		t.Errorf("Host = %q", got)
+	}
+	registry.Set(appRoute{groupID: "g1", handle: "accounting", name: "Accounting", clientID: "c1", origin: "https://accounting." + appHostDomain})
+	if _, ok := registry.Lookup("ACCOUNTING." + appHostDomain + ":8443"); !ok {
+		t.Errorf("lookup of the app host with port and case failed")
+	}
+	if _, ok := registry.Lookup("omni." + appHostDomain); ok {
+		t.Errorf("unregistered host routed to an app")
+	}
+
+	built := 0
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	router := &appHostRouter{
+		hosts: registry,
+		mux:   mux,
+		build: func(appRoute) http.Handler {
+			built++
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-App-Host", "yes")
+				w.WriteHeader(http.StatusOK)
+			})
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/anything", nil)
+	req.Host = "accounting." + appHostDomain
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Header().Get("X-App-Host") != "yes" {
+		t.Errorf("app host request went to the mux, status %d", w.Code)
+	}
+	req.Host = "omni.example.test"
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Header().Get("X-App-Host") != "" {
+		t.Errorf("main host request went to an app handler")
+	}
+
+	// A republish changes the route: the next request rebuilds.
+	registry.Set(appRoute{groupID: "g1", handle: "accounting", name: "Accounting v2", clientID: "c1", origin: "https://accounting." + appHostDomain})
+	req.Host = "accounting." + appHostDomain
+	router.ServeHTTP(httptest.NewRecorder(), req)
+	if built != 2 {
+		t.Errorf("builds = %d, want 2 (cache rebuilt on route change)", built)
+	}
+
+	// Domain empty: group apps are off — no host is ever an app host.
+	off := newAppHosts("")
+	off.Set(appRoute{handle: "accounting", origin: "https://accounting." + appHostDomain})
+	if got := off.Host("accounting"); got != "" {
+		t.Errorf("Host with the domain off = %q, want empty", got)
+	}
+	if _, ok := off.Lookup("accounting." + appHostDomain); ok {
+		t.Errorf("domain off routed a host to an app")
+	}
+	offRouter := &appHostRouter{hosts: off, mux: mux, build: func(appRoute) http.Handler {
+		t.Error("built an app host handler with the domain off")
+		return mux
+	}}
+	req.Host = "accounting." + appHostDomain
+	offRouter.ServeHTTP(httptest.NewRecorder(), req)
+}
+
+// TestAppTokenGuard: the app host's /oauth/token answers only for its
+// own client; the body is handed back untouched so the endpoint parses
+// it as on the main host.
+func TestAppTokenGuard(t *testing.T) {
+	var gotBody string
+	var gotClient string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		_ = r.ParseForm()
+		gotClient = r.PostFormValue("client_id")
+		w.WriteHeader(http.StatusOK)
+	})
+	guard := appTokenGuard("client-accounting", next)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		guard.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := post("client_id=client-sales&grant_type=authorization_code"); w.Code != http.StatusUnauthorized {
+		t.Errorf("other client: %d, want 401", w.Code)
+	} else if !strings.Contains(w.Body.String(), "invalid_client") {
+		t.Errorf("other client body = %s, want invalid_client", w.Body.String())
+	}
+	w := post("client_id=client-accounting&grant_type=authorization_code&code=abc")
+	if w.Code != http.StatusOK {
+		t.Errorf("own client: %d, want 200", w.Code)
+	}
+	if gotClient != "client-accounting" || gotBody != "client_id=client-accounting&grant_type=authorization_code&code=abc" {
+		t.Errorf("body not handed back untouched: client %q body %q", gotClient, gotBody)
+	}
+}
