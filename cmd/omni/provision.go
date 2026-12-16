@@ -20,15 +20,6 @@ import (
 	"example.com/omni/platform"
 )
 
-// Checked-in B2 bucket names (config, not secrets — a new B2 account creates
-// exactly these). They live in the ini files (omni.ini B2_BUCKET,
-// backup.ini B2_BACKUP_BUCKET); the secret manager carries no bucket rows.
-const (
-	defaultFilesBucket  = "codega-files"
-	defaultDeployBucket = "codega-deploy"
-	defaultBackupBucket = "codega-backup"
-)
-
 // runProvision is the `omni provision` subcommand: the single, idempotent,
 // root one-shot that brings the whole appliance up on boot and then exits.
 // systemd (Restart=/WatchdogSec=) keeps the services alive afterwards — this
@@ -64,7 +55,7 @@ func runProvision(_ []string) {
 
 	// Secrets are downloaded once and shared with the TLS step (which needs
 	// the DO token). An empty map means "no Doppler token" — a dev box
-	// or an already-provisioned golden image — in which case the Doppler-derived
+	// or an already-provisioned box — in which case the Doppler-derived
 	// steps no-op and we trust what is already on disk. Configuration
 	// (domain, certbot email) comes from loadServerConfig(), never Doppler.
 	secrets := map[string]string{}
@@ -109,7 +100,7 @@ func runProvision(_ []string) {
 
 	// --- Best-effort phase: plugins never gate readiness. ---
 	// Plugin RPMs install directly from the configured open dnf repo
-	// (packaging/omni.repo); no credentials, no B2 download.
+	// (packaging/omni.repo); no credentials.
 	if err := convergePlugins(ctx, log, serverURL); err != nil {
 		log.Warn("plugin convergence incomplete", "err", err)
 	}
@@ -171,7 +162,7 @@ func (e *fatalError) Unwrap() error       { return e.err }
 func fatal(format string, a ...any) error { return &fatalError{fmt.Errorf(format, a...)} }
 
 // dopplerTokenPath is the one injected secret: Doppler's bootstrap service
-// token, written once by cloud-init (root, mode 0600). The provisioner reads
+// token, written by `omni deploy` or by cloud-init user data (root, mode 0600). The provisioner reads
 // it from this file — never from its own environment.
 var dopplerTokenPath = "/etc/omni/doppler.token"
 
@@ -181,7 +172,7 @@ var dopplerTokenPath = "/etc/omni/doppler.token"
 const serverSecretsOwner = "omni-app"
 
 // readDopplerToken returns the token in path, trimmed. A missing file is a
-// dev box or an already-provisioned golden image: "" and no error.
+// dev box or an already-provisioned box: "" and no error.
 func readDopplerToken(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -225,8 +216,7 @@ func chownToUser(path, name string) error {
 // ensureSecrets pulls every secret from Doppler with the one bootstrap token
 // in dopplerTokenPath and renders the per-service secrets files (never the
 // environment). This is the whole point of the simplification: one token in,
-// N scoped files out — replacing create-vm.sh's envsubst that baked ~18
-// secrets into cloud-init.
+// N scoped files out.
 //
 // Non-secret configuration lives in the ini files (configs/omni.ini,
 // /etc/omni/omni.ini) and is never rendered here: provision must never
@@ -234,7 +224,7 @@ func chownToUser(path, name string) error {
 // clobber /etc/omni/omni.ini.
 //
 // Returns an empty map (and writes nothing) when no token file is present: that
-// is a dev box or an already-provisioned golden image, where the files on disk
+// is a dev box or an already-provisioned box, where the files on disk
 // are authoritative and must not be clobbered. DOPPLER_TOKEN in the
 // environment is not a token source.
 func ensureSecrets(ctx context.Context) (map[string]string, error) {
@@ -315,7 +305,7 @@ func ensureSecrets(ctx context.Context) (map[string]string, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// s is the full Doppler map for later steps (TLS, RPM download) to use.
+	// s is the full Doppler map for later steps (TLS) to use.
 	// Configuration (DOMAIN, CERTBOT_EMAIL, GOOGLE_OAUTH_CLIENT_ID) comes
 	// from loadServerConfig(), never from Doppler.
 	return s, nil
@@ -403,7 +393,7 @@ func livePGDeps() pgDeps {
 	}
 }
 
-// ensurePostgres initialises the data directory on a bare box (a golden image
+// ensurePostgres initialises the data directory on a bare box (a restored box
 // already has one), ensures TimescaleDB preloading, starts the service, and
 // waits for it to accept connections.
 // The omni-app role and omni database are created by the RPM's %post — not here.
@@ -484,8 +474,8 @@ func ensureSharedPreloadTimescaleWith(deps pgDeps, confPath string) (bool, error
 // timescaledb extensions, the plugin roles/databases, and the peer-auth
 // HBA lines — all idempotent. The RPM's %post does this too,
 // but only when Postgres happens to be running at install time; on a bare-OS
-// boot it is not (cloud-init.sh installs the RPM before Postgres is up), so
-// provision owns it to stay self-contained. A no-op on a restored/golden box.
+// boot it is not (the RPM is installed before Postgres is up), so
+// provision owns it to stay self-contained. A no-op on a restored box.
 func ensureRole(ctx context.Context) error {
 	return ensureRoleWith(ctx, livePGDeps())
 }
@@ -603,10 +593,9 @@ func ensureHBAPeerWith(ctx context.Context, deps pgDeps) error {
 }
 
 // ensureTLS issues a wildcard cert via Let's Encrypt DNS-01 when none is on
-// disk; an existing live cert (present in a golden image, or restored) short-
-// circuits. Restoring/uploading the cert tarball to B2 — provision.sh's cache
-// that avoids re-issuing on every cold deploy — is a follow-up; a fresh issue
-// works, just slower and subject to LE rate limits on repeated bare-OS boots.
+// disk; an existing live cert (restored, or issued by an earlier run) short-
+// circuits. A fresh issue takes about a minute and is subject to Let's Encrypt
+// rate limits on repeated bare-OS boots.
 //
 // Domain and certbot email come from loadServerConfig() (ini-only); only
 // DO_API_TOKEN is read from Doppler secrets.
@@ -652,9 +641,8 @@ func issueCert(ctx context.Context, s map[string]string, domain, certbotEmail st
 // The server reads its certificate through systemd credentials: systemd,
 // as root, copies the files into the unit's private /run/credentials/
 // directory at start, so omni-app never needs read access to
-// /etc/letsencrypt. The deprecated provision.sh made the whole archive
-// world-readable instead, which handed the TLS private key to every local
-// account (each plugin runs as its own user).
+// /etc/letsencrypt. Making the archive world-readable instead would hand the
+// TLS private key to every local account (each plugin runs as its own user).
 const (
 	omniTLSDropIn     = "/etc/systemd/system/omni.service.d/tls.conf"
 	omniTLSRenewHook  = "/etc/letsencrypt/renewal-hooks/deploy/restart-omni.sh"

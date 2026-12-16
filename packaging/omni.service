@@ -1,6 +1,9 @@
 [Unit]
 Description=Omni GraphQL Server
 Documentation=https://github.com/techcyte/garnish/tree/main/codegen
+# No server before the metadata guard is in place (see omni-metadata-guard.service).
+Requires=omni-metadata-guard.service
+After=omni-metadata-guard.service
 After=network-online.target postgresql-18.service
 Wants=network-online.target postgresql-18.service
 # No start limit: systemd's default start limit (five starts in ten seconds)

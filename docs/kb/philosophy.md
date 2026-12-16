@@ -68,7 +68,7 @@ to identity providers that specialize in it. See [Auth & identity](auth-and-iden
 omni ships as a single binary that, on boot, brings the database up to match its
 schema and starts serving. No separate migration tool to run in lockstep, no
 orchestration of app-vs-db versions. This is what makes the appliance deployment
-model — one RPM, one systemd unit, a golden image — work. See
+model — one RPM, one systemd unit, one deploy command — work. See
 [Deployment](deployment.md) and [Schema management](schema-management.md).
 
 ## Pluggable, not monolithic

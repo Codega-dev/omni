@@ -186,7 +186,7 @@ schema/          the DSL schema(s) this deployment serves
 generated/       checked-in generator output (Atlas HCL, bootstrap seeder)
 configs/         the .ini config files (omni + plugins)
 packaging/       RPM spec + systemd units
-devops/ scripts/ provisioning, deploy, golden-image tooling
+devops/ scripts/ operations tooling
 examples/        example plugins (git, search, wiki, chat)
 ltree/           the ltree label/path helpers
 ```
@@ -210,7 +210,7 @@ rest of the docs.
 | File bytes | presigned transfer direct to the storage backend | Bytes never transit the server; see [Files & storage](files-and-storage.md). |
 | Deletes | hard delete (`deleteX` issues a real `DELETE`) | No hidden soft-delete convention baked into the engine — keeping it dumb. |
 | Extensibility | out-of-process plugins over reverse-RPC | Behavior the schema can't express lives outside the engine; see [Plugins](plugins.md). |
-| Deployment | one self-migrating binary, appliance model | One RPM, one systemd unit, a golden image; see [Deployment](deployment.md). |
+| Deployment | one self-migrating binary, appliance model | One RPM, one systemd unit, one command (`omni deploy`); see [Deployment](deployment.md). |
 | Resident capabilities | exactly one omni server; everything else is an omni plugin reached as `POST /plugin/<handler>` | Another standalone service is another address to configure and start; see the paragraphs below the table. |
 
 **There is exactly one omni server.** Every other resident capability is an omni plugin with a reverse-RPC handler: it lives in `omni/plugins/<name>/`, is its own Go module, imports only the public SDK, and is reached as `POST /plugin/<handler>` with the key the caller already holds. It is never a standalone service on its own port. Why: a standalone service is another address to configure and another process to start, and it fails silently across network namespaces — a NAT-mode WSL2 `localhost` is not the host's `localhost`. See [Plugins](plugins.md).

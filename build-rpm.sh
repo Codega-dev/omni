@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build all ten omni RPMs with rpmbuild.
+# Build all eleven omni RPMs with rpmbuild (ten x86_64 packages and the noarch omni-release).
 #
 # Prerequisites:
 #   dnf install rpm-build go gcc git
@@ -25,7 +25,7 @@ RELEASE=${2:-$(git rev-list --count HEAD)}
 mkdir -p build/models dist ~/rpmbuild/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 
 # ── Source tarballs ───────────────────────────────────────────────────────────
-# One vendored snapshot reused for all four packages.
+# One vendored snapshot reused for all ten compiled packages.
 echo "--> Creating vendored source snapshot"
 TMPDIR=$(mktemp -d)
 trap "rm -rf ${TMPDIR}" EXIT
@@ -50,6 +50,9 @@ for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-p
         --transform "s|^omni-${VERSION}|${pkg}-${VERSION}|" \
         "omni-${VERSION}/"
 done
+
+# ── omni-release: plain files, no source tarball ──────────────────────────────
+cp packaging/omni.repo packaging/RPM-GPG-KEY-omni packaging/omni-release/* ~/rpmbuild/SOURCES/
 
 # ── ONNX model files + runtime (cached after first download) ─────────────────
 HF="https://huggingface.co/jinaai/jina-embeddings-v2-base-code/resolve/main"
@@ -78,6 +81,16 @@ cp "build/models/${ORT_SO}"            ~/rpmbuild/SOURCES/
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 # The omni repo is open (no credentials); see packaging/REPO.md.
+echo "==> omni-release ${VERSION}-${RELEASE}"
+cp packaging/omni-release.spec ~/rpmbuild/SPECS/
+rpmbuild -bb \
+    --define "version ${VERSION}" \
+    --define "release ${RELEASE}" \
+    --define "dist %{nil}" \
+    ~/rpmbuild/SPECS/omni-release.spec
+cp ~/rpmbuild/RPMS/noarch/omni-release-${VERSION}-${RELEASE}.noarch.rpm dist/
+echo "    -> dist/omni-release-${VERSION}-${RELEASE}.noarch.rpm"
+
 for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
     echo "==> ${pkg} ${VERSION}-${RELEASE}"
     cp "packaging/${pkg}.spec" ~/rpmbuild/SPECS/

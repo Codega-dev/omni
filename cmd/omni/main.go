@@ -422,6 +422,17 @@ func main() {
 	// the environment. Configuration is never read from env either:
 	// loadServerConfig reads the ini files, and `omni dev` passes its
 	// per-child values as --dev-* flags.
+	// A first word that is no subcommand is a typo: say so and exit rather
+	// than start a server against the configured database.
+	switch classifyCLI(os.Args[1:]) {
+	case cliHelp:
+		printUsage(os.Stdout)
+		return
+	case cliUnknown:
+		fmt.Fprintf(os.Stderr, "omni: unknown command %q\n\n", os.Args[1])
+		printUsage(os.Stderr)
+		os.Exit(2)
+	}
 	launch = parseDevLaunch(os.Args[1:])
 
 	// `server bootstrap [...]` seeds the database and `server apikey
@@ -457,6 +468,10 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "provision" {
 		runProvision(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "deploy" {
+		runDeploy(os.Args[2:])
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "scim-token" {
@@ -516,6 +531,8 @@ func main() {
 	// Storage credentials come from the secrets file; the engine builds its
 	// file storages inside engine.New below.
 	storage.SetCredentials(secrets.Storage)
+	// The deployment's bucket and region (blank = the schema's own).
+	storage.SetBackblazeOverride(cfg.B2Bucket, cfg.B2Region)
 
 	// Parse the DSN so a query tracer can be attached — every DB
 	// query's duration is then recorded in the observability registry.

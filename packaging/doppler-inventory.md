@@ -11,11 +11,11 @@ this file is safe to commit.
 | Doppler name | Rendered to | Consumed by | Required? |
 |---|---|---|---|
 | `DO_API_TOKEN` | `/etc/letsencrypt/do-credentials.ini` | provision (TLS DNS-01) | yes, fresh boxes |
-| `B2_FILES_KEY_ID` / `B2_FILES_APP_KEY` | `secrets.env` | server (file storage, RPM download) | yes |
+| `B2_FILES_KEY_ID` / `B2_FILES_APP_KEY` | `secrets.env` | server (file storage) | yes |
 | `B2_BACKUP_KEY_ID` / `B2_BACKUP_APP_KEY` | `backup.env` | backup agent, cert hook | yes |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | `secrets.env` | server (SSO) | if SSO |
 | `MCI_CHAT_TOKEN` | `secrets.env` (appended, optional) | server (chat bridge) | no |
-| `SERVER_SECRETS_KEY` | `secrets.env` (appended, optional) | server (seals the `server_secrets` rows) | strongly recommended: without it every database backup holds the JWT key and admin token in plaintext. 32 random bytes, base64 (`openssl rand -base64 32`). Losing it after rows are sealed stops the server from booting, so keep it only in Doppler, never beside the backups. |
+| `SERVER_SECRETS_KEY` | `secrets.env` (appended) | server (seals the `server_secrets` rows) | yes, `omni deploy` refuses without it: otherwise every database backup holds the JWT key and admin token in plaintext. 32 random bytes, base64 (`openssl rand -base64 32`). Losing it after rows are sealed stops a restored server from booting, so keep it only in Doppler, never beside the backups. |
 | `COMMS_SMTP_PASSWORD` | `comms-plugin.secrets` | comms plugin | if SMTP auth |
 | `COMMS_IMAP_PASSWORD` | `comms-plugin.secrets` | comms plugin | if IMAP |
 | `COMMS_TWILIO_TOKEN` | `comms-plugin.secrets` | comms plugin | if Twilio |
@@ -29,8 +29,9 @@ Deliberately NOT here: `JWT_SECRET` (generated into
 the `server_secrets` DB table on first boot, sealed with `SERVER_SECRETS_KEY`
 when it is set); `DOPPLER_TOKEN` (per-droplet
 service token, created in Doppler, written to `/etc/omni/doppler.token`
-(root, 0600) by cloud-init — the single injected secret; `omni provision`
-reads the file and hands the token only to the doppler child process); peer-auth DSNs (no password, live
+(root, 0600) by `omni deploy` or by cloud-init user data — the single injected
+secret; `omni provision` reads the file and hands the token only to the doppler
+child process); peer-auth DSNs (no password, live
 in the `.ini` files); `ADMIN_EMAIL` (manual `signup-rule` seeding helper).
 
 ## `.ini` configuration (not in Doppler)
@@ -45,14 +46,22 @@ reads them via `loadServerConfig()` (`cfg.domain()`, `cfg.CertbotEmail`).
 | certbot email | `CERTBOT_EMAIL` | `admin@codega.io` | provision (certbot `-m`) |
 | Google OAuth client id (public) | `GOOGLE_OAUTH_CLIENT_ID` | unset | server (SSO) |
 
-## Checked-in defaults (not in Doppler)
+## Buckets (not in Doppler)
 
-Bucket names are config, not secrets — a new B2 account creates exactly
-these. They live in the ini files only; the secret manager carries no
-bucket rows.
+Bucket names and the region are config, not secrets, and the secret manager
+carries no rows for them. They come from the Backblaze application keys:
+each key must be limited to exactly one bucket, and `omni deploy` asks
+Backblaze (`b2_authorize_account`) which bucket and region a key belongs to.
 
-| Name | Checked-in default | Consumed as |
+| From the key pair | Written to | Consumed as |
 |---|---|---|
-| `B2_FILES_BUCKET` | `codega-files` | `omni.ini` (`B2_BUCKET`) |
-| `B2_DEPLOY_BUCKET` | `codega-deploy` | plugin-convergence RPM source (`cmd/omni/provision.go`) |
-| `B2_BACKUP_BUCKET` | `codega-backup` | `backup.ini` (`B2_BACKUP_BUCKET`) |
+| `B2_FILES_KEY_ID` / `B2_FILES_APP_KEY`: its bucket | `omni.ini` `B2_BUCKET` | replaces the bucket of every `@storage(backblaze, ...)` in the schema |
+| `B2_FILES_*`: the region of its S3 endpoint | `omni.ini` `B2_REGION` | replaces the region of every `@storage(backblaze, ...)` |
+| `B2_BACKUP_KEY_ID` / `B2_BACKUP_APP_KEY`: its bucket | `backup.ini` `B2_BACKUP_BUCKET` | the backup agent's bucket |
+
+Each key needs `listBuckets`, `listFiles`, `readFiles`, `writeFiles` and
+`deleteFiles`, and the two keys must be for two different buckets. Deploy
+refuses, naming the Doppler secret, when a key is rejected, is not limited to
+one bucket, lacks a capability, or both keys name one bucket. When
+`B2_BUCKET` or `B2_REGION` is blank (a dev checkout) the schema's own bucket
+and region are used.

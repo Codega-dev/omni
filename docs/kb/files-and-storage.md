@@ -36,6 +36,11 @@ file Files {
 }
 ```
 
+A deployment can replace the bucket and region of every `backblaze` directive
+with the `B2_BUCKET` and `B2_REGION` keys in `omni.ini` (`omni deploy` sets them
+from the Backblaze key); blank keeps the schema's values, and a dev checkout
+ships them blank.
+
 The metadata columns (`filename`, `mime_type`, `size_bytes`, `storage_key`,
 `confirmed_at`, `uploaded_at`) are the engine's contract; you add whatever else the
 row needs (`group_id`, `folder`, FKs). `storage_key` is `hidden` — it never appears

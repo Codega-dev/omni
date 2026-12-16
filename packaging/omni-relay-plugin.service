@@ -1,6 +1,11 @@
 [Unit]
 Description=Omni relay (durable execution) plugin
 Documentation=https://github.com/techcyte/garnish
+# Ordered after the metadata guard so no plugin starts while the droplet
+# user data (which holds the Doppler token) is still readable by every user.
+# Wants, not Requires: a plugin on a host without omni has no guard unit.
+Wants=omni-metadata-guard.service
+After=omni-metadata-guard.service
 After=network-online.target omni.service
 Wants=network-online.target
 # No start limit: systemd's default start limit (five starts in ten seconds)

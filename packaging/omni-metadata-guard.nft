@@ -1,0 +1,18 @@
+# Closes the cloud metadata address (169.254.169.254) to every local user but
+# root. On DigitalOcean the droplet's user data is served there, and it holds
+# the Doppler token; without this rule any local process, including each
+# plugin's own service account, could read it.
+#
+# The rule lives in its own nftables table, so firewalld (which manages only
+# its own table, and rebuilds it on every reload) never removes it. The first
+# two lines make loading idempotent: create the table if absent, then drop it
+# and define it again.
+table inet omni_metadata_guard
+delete table inet omni_metadata_guard
+
+table inet omni_metadata_guard {
+	chain output {
+		type filter hook output priority -10; policy accept;
+		ip daddr 169.254.169.254 meta skuid != 0 reject comment "omni: cloud metadata is for root only"
+	}
+}
