@@ -308,7 +308,7 @@ default.
 ```sql
 -- a plan with a 60s burst refilling 20s of query time per second ...
 INSERT INTO plans (name, query_budget_ms, query_refill_ms_per_sec)
-VALUES ('service-account', 60000, 60000);
+VALUES ('service-account', 60000, 20000);
 -- ... or no query-time limit at all
 INSERT INTO plans (name, query_budget_ms) VALUES ('service-unlimited', -1);
 

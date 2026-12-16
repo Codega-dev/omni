@@ -74,7 +74,7 @@ Every `/query` request runs through a fixed chain, wired outer-to-inner in
 3. **Rate limit** (`rateLimit`) charges the request's duration against a
    per-user token bucket and, when the user's billing group has a plan, a
    shared per-group one. Limits come from `Plans` (`query_budget_ms`,
-   `query_refill_ms_per_sec`; null = server default 20,000 / 4,000 ms, negative
+   `query_refill_ms_per_sec`; null = server default 60,000 / 20,000 ms, negative
    = unlimited), cached 30s so edits apply without a restart; see
    [Quotas & rate limits](quotas-and-rate-limits.md). WebSocket upgrades bypass it — a long-lived subscription has no
    meaningful per-request cost and the limiter's hard timeout would close the
