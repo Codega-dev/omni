@@ -2,12 +2,8 @@ package main
 
 import "os"
 
-// pgBinDir is the PGDG PostgreSQL 18 binary directory. The appliance installs
-// its database from PGDG, so the client binaries there speak the server's
-// protocol: a dump from an older client against the 18 server fails, which is
-// why every pg_dump / psql / pg_restore invocation below resolves through
-// pgBin instead of relying on $PATH order.
-const pgBinDir = "/usr/pgsql-18/bin"
+// pgBinDir (the distro's PostgreSQL client binary directory) is defined in
+// pgbin_rpm.go, behind the build tag !deb.
 
 // pgBinExists is a variable (not os.Stat directly) so tests can force either
 // branch without touching the filesystem.

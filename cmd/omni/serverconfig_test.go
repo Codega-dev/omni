@@ -479,3 +479,27 @@ func TestServerConfigQueryReplyLimit(t *testing.T) {
 		}
 	}
 }
+
+// B2_BUCKET and B2_REGION are read from the ini, blank by default: a dev
+// checkout (omni.ini, omni.dev.ini) must keep using the schema's own bucket.
+func TestServerConfigB2Override(t *testing.T) {
+	cfg := serverConfigFrom(map[string]string{"B2_BUCKET": " newfiles ", "B2_REGION": "us-west-004"})
+	if cfg.B2Bucket != "newfiles" || cfg.B2Region != "us-west-004" {
+		t.Errorf("bucket/region = %q/%q", cfg.B2Bucket, cfg.B2Region)
+	}
+	if cfg := serverConfigFrom(map[string]string{}); cfg.B2Bucket != "" || cfg.B2Region != "" {
+		t.Errorf("unset keys must stay blank, got %q/%q", cfg.B2Bucket, cfg.B2Region)
+	}
+}
+
+func TestShippedIniLeavesTheSchemaBucketAlone(t *testing.T) {
+	for _, files := range [][]string{
+		{"../../configs/omni.ini"},
+		{"../../configs/omni.dev.ini", "../../configs/omni.ini"},
+	} {
+		cfg := serverConfigFrom(inischema.ReadConfigMerged(files...))
+		if cfg.B2Bucket != "" || cfg.B2Region != "" {
+			t.Errorf("%v: B2_BUCKET/B2_REGION = %q/%q; shipped config must leave the schema's storage alone", files, cfg.B2Bucket, cfg.B2Region)
+		}
+	}
+}

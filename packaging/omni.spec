@@ -9,16 +9,25 @@ BuildArch:      x86_64
 
 # Source0: vendored source snapshot, created by build-rpm.sh.
 Source0:        omni-%{version}.tar.gz
-# NOTE: packaging/omni.repo and packaging/RPM-GPG-KEY-omni come from the
-# vendored tarball (Source0) like the other packaging/* files — no separate
-# Source lines needed. See packaging/REPO.md.
 
 BuildRequires:  golang >= 1.21
 
+# Everything `omni deploy` needs on a bare box. omni-release carries the dnf
+# repositories (omni, PGDG, TimescaleDB, Doppler, EPEL) these come from, and PGDG
+# wins over AppStream's own postgresql18-* there.
+Requires:       omni-release
+Requires:       omni-backup
 Requires:       postgresql18-server
 Requires:       postgresql18-contrib
 Requires:       timescaledb-2-postgresql-18 >= 2.32.0
 Requires:       timescaledb-2-loader-postgresql-18 >= 2.32.0
+Requires:       pgvector_18 >= 0.8.0
+Requires:       certbot
+Requires:       python3-certbot-dns-digitalocean
+Requires:       doppler
+Requires:       firewalld
+Requires:       nftables
+Requires:       dnf-automatic
 Requires:       systemd
 
 %description
@@ -75,6 +84,13 @@ install -D -m 0644 packaging/omni.target \
     %{buildroot}%{_unitdir}/omni.target
 install -D -m 0644 packaging/omni-provision.service \
     %{buildroot}%{_unitdir}/omni-provision.service
+# Closes the cloud metadata address to every user but root (the droplet's user
+# data, which holds the Doppler token, is readable there). `omni deploy`
+# enables and starts it before anything else.
+install -D -m 0644 packaging/omni-metadata-guard.service \
+    %{buildroot}%{_unitdir}/omni-metadata-guard.service
+install -D -m 0644 packaging/omni-metadata-guard.nft \
+    %{buildroot}%{_datadir}/omni/metadata-guard.nft
 # Runtime plugin convergence: the server drops a trigger file on every
 # plugins-page toggle and this path unit runs `omni converge-plugins`
 # (start enabled, stop disabled) as root — provision stays the
@@ -94,13 +110,7 @@ install -D -m 0644 packaging/tmpfiles.d/codegen.conf \
 install -D -m 0644 configs/omni.ini \
     %{buildroot}%{_sysconfdir}/omni/omni.ini
 
-# dnf repo for plugin packages: open B2 bucket, no repo daemon anywhere —
-# see packaging/REPO.md. Installed world-readable (no credentials).
-# The GPG public key ships alongside so clients verify signatures (gpgcheck=1).
-install -D -m 0644 packaging/omni.repo \
-    %{buildroot}%{_sysconfdir}/yum.repos.d/omni.repo
-install -D -m 0644 packaging/RPM-GPG-KEY-omni \
-    %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-omni
+# The dnf repository definitions and keys ship in omni-release.
 
 
 %pre
@@ -111,7 +121,6 @@ EOF
 
 %post
 systemd-tmpfiles --create %{_tmpfilesdir}/omni.conf || :
-rpm --import %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-omni 2>/dev/null || :
 
 # Create the omni-app Postgres role and database. Idempotent — safe to run
 # on an already-initialised cluster. Skipped if PostgreSQL is not running.
@@ -153,27 +162,13 @@ case "${1:-1}" in
     systemctl enable omni-converge.path >/dev/null 2>&1 || :
     cat <<'EOF'
 
-omni installed.
+omni installed. To make this box a running server for your domain:
 
-This appliance self-provisions: omni-provision.service (pulled in by omni.target)
-brings up Postgres, restores the database if empty, starts the server, and
-converges the plugin roster — all on boot. It needs one secret; the real ones
-(B2 keys, OAuth client secret) are pulled from Doppler at runtime, and the JWT
-signing key is generated and stored in the DB:
+  omni deploy <domain>
 
-  install -m 0600 /dev/null /etc/omni/doppler.token
-  printf 'dp.st....\n' > /etc/omni/doppler.token   # scoped service token (file only, never the environment)
-
-Which plugins run is the `plugins` table in the database, not this package set.
-
-Start the stack:
-  systemctl daemon-reload
-  systemctl start omni.target
-
-If PostgreSQL was not running during install, create the role/db first:
-  sudo -u postgres createuser --login omni-app
-  sudo -u postgres createdb --owner=omni-app omni
-  sudo -u omni-app psql omni -c 'CREATE EXTENSION IF NOT EXISTS ltree'
+It asks for the Doppler token (or reads /etc/omni/doppler.token), closes the
+cloud metadata address to every user but root, sets up DNS and the firewall,
+starts the stack, and prints what to do next.
 
 EOF
     ;;
@@ -190,7 +185,7 @@ esac
 %preun
 case "${1:-0}" in
 0)
-    systemctl disable --now omni.target omni-provision.service omni.service omni-converge.path omni-converge.service >/dev/null 2>&1 || :
+    systemctl disable --now omni.target omni-provision.service omni.service omni-converge.path omni-converge.service omni-metadata-guard.service >/dev/null 2>&1 || :
     ;;
 esac
 
@@ -209,15 +204,14 @@ systemctl daemon-reload || :
 %{_unitdir}/omni.slice
 %{_unitdir}/omni.target
 %{_unitdir}/omni-provision.service
+%{_unitdir}/omni-metadata-guard.service
+%{_datadir}/omni/metadata-guard.nft
 %{_unitdir}/omni-converge.service
 %{_unitdir}/omni-converge.path
 %{_sysusersdir}/omni.conf
 %{_tmpfilesdir}/omni.conf
 %dir %{_sysconfdir}/omni
 %config(noreplace) %{_sysconfdir}/omni/omni.ini
-# The open repo file: noreplace so operator edits survive upgrades.
-%config(noreplace) %{_sysconfdir}/yum.repos.d/omni.repo
-%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-omni
 
 %changelog
 * %(date "+%a %b %d %Y") Build System <build@localhost> - %{version}-%{release}

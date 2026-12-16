@@ -49,6 +49,11 @@ type serverConfig struct {
 	// GoogleOAuthClientID is the public half of the Google OIDC client
 	// (GOOGLE_OAUTH_CLIENT_ID); its secret is in the secrets file.
 	GoogleOAuthClientID string
+	// B2Bucket and B2Region (B2_BUCKET, B2_REGION) replace the bucket and
+	// region of every @storage(backblaze, ...) adapter when set; blank
+	// keeps the schema's values.
+	B2Bucket string
+	B2Region string
 	StateFile           string
 	// MCIChatURL is the mci harness chat-completions URL (MCI_CHAT_URL).
 	MCIChatURL string
@@ -198,6 +203,12 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		}
 		if v, ok := ini["GOOGLE_OAUTH_CLIENT_ID"]; ok && strings.TrimSpace(v) != "" {
 			cfg.GoogleOAuthClientID = strings.TrimSpace(v)
+		}
+		if v, ok := ini["B2_BUCKET"]; ok {
+			cfg.B2Bucket = strings.TrimSpace(v)
+		}
+		if v, ok := ini["B2_REGION"]; ok {
+			cfg.B2Region = strings.TrimSpace(v)
 		}
 		if v, ok := ini["STATE_FILE"]; ok && v != "" {
 			cfg.StateFile = v

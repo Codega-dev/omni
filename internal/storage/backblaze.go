@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -55,17 +56,9 @@ func init() {
 //
 // Credentials are creds["B2_KEY_ID"] and creds["B2_APP_KEY"].
 func newBackblazeStorage(config map[string]string, creds Credentials) (Storage, error) {
-	bucket := config["bucket"]
-	if bucket == "" {
-		return nil, fmt.Errorf("backblaze storage: 'bucket' config key is required")
-	}
-	region := config["region"]
-	if region == "" {
-		return nil, fmt.Errorf("backblaze storage: 'region' config key is required")
-	}
-	endpoint := config["endpoint"]
-	if endpoint == "" {
-		endpoint = "https://s3." + region + ".backblazeb2.com"
+	bucket, region, endpoint, err := resolveBackblazeConfig(config)
+	if err != nil {
+		return nil, err
 	}
 	keyID := creds["B2_KEY_ID"]
 	appKey := creds["B2_APP_KEY"]
@@ -86,6 +79,52 @@ func newBackblazeStorage(config map[string]string, creds Credentials) (Storage, 
 		keyPrefix:         strings.Trim(config["prefix"], "/"),
 		signContentLength: config["sign_content_length"] == "true",
 	}, nil
+}
+
+var (
+	backblazeOverrideMu sync.RWMutex
+	backblazeBucket     string
+	backblazeRegion     string
+)
+
+// SetBackblazeOverride installs the deployment's bucket and region (the
+// B2_BUCKET and B2_REGION ini keys). When set, they replace the bucket and
+// region of every @storage(backblaze, ...) adapter, whatever the schema
+// says; an empty value leaves the schema's. The server calls it once at
+// startup, before the engine opens its storages.
+func SetBackblazeOverride(bucket, region string) {
+	backblazeOverrideMu.Lock()
+	defer backblazeOverrideMu.Unlock()
+	backblazeBucket, backblazeRegion = bucket, region
+}
+
+// resolveBackblazeConfig is the bucket, region and endpoint an adapter uses:
+// the schema's config, with the deployment override applied. An overridden
+// region derives its own endpoint, because a schema endpoint belongs to the
+// schema's region.
+func resolveBackblazeConfig(config map[string]string) (bucket, region, endpoint string, err error) {
+	backblazeOverrideMu.RLock()
+	ob, or := backblazeBucket, backblazeRegion
+	backblazeOverrideMu.RUnlock()
+
+	bucket, region, endpoint = config["bucket"], config["region"], config["endpoint"]
+	if ob != "" {
+		bucket = ob
+	}
+	if or != "" {
+		region = or
+		endpoint = ""
+	}
+	if bucket == "" {
+		return "", "", "", fmt.Errorf("backblaze storage: 'bucket' config key is required")
+	}
+	if region == "" {
+		return "", "", "", fmt.Errorf("backblaze storage: 'region' config key is required")
+	}
+	if endpoint == "" {
+		endpoint = "https://s3." + region + ".backblazeb2.com"
+	}
+	return bucket, region, endpoint, nil
 }
 
 // fullKey prepends the configured prefix (if any) to an engine-supplied

@@ -42,10 +42,11 @@ type pluginRow struct {
 // to be installable: a plugin package ships a roster drop-in (see
 // loadPluginDropIns) and the server picks it up on the next boot. Don't
 // add new plugins here — ship the drop-in with the package instead.
+// Search is not here: it is the heaviest plugin by far and usually runs on
+// another machine, beside what it indexes.
 var defaultPlugins = []pluginRow{
 	{Name: "git", Package: "omni-git-plugin", Unit: "omni-git-plugin.service"},
 	{Name: "wiki", Package: "omni-wiki-plugin", Unit: "omni-wiki-plugin.service"},
-	{Name: "search", Package: "omni-search-plugin", Unit: "omni-search-plugin.service"},
 }
 
 // seedDefaultPlugins inserts one disconnected row per baseline plugin.

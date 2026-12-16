@@ -1,4 +1,4 @@
-# omni dnf repo (open). Installed by the omni RPM to
+# omni dnf repo (open). Installed by the omni-release RPM to
 # /etc/yum.repos.d/omni.repo with mode 0644 — no credentials.
 #
 # GitHub Pages serves the index (repodata); the index points dnf at the RPMs,

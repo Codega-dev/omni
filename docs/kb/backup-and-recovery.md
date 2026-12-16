@@ -3,9 +3,9 @@
 omni backs itself up. The backup agent ships in the same RPM as the server, runs as a
 systemd service alongside it, and pushes compressed database dumps to Backblaze B2 on a
 schedule — plus it restores automatically when a fresh box comes up empty. That last
-part is what makes the appliance deployment safe to replace: roll a new droplet from
-the golden image, swing the reserved IP, and the agent pulls the latest dump back in
-before the server starts serving.
+part is what makes the appliance deployment safe to replace: deploy a new box for the
+same domain and the agent pulls the latest dump back in before the server starts
+serving.
 
 ## Strategy
 
@@ -107,14 +107,14 @@ its environment. See [Configuration](configuration.md) for the full table.
 |---|---|---|
 | `B2_BACKUP_KEY_ID` | B2 key ID | **required** |
 | `B2_BACKUP_APPLICATION_KEY` | B2 application key | **required** |
-| `B2_BACKUP_BUCKET` | B2 bucket (config in `backup.ini`) | `codega-backup` |
+| `B2_BACKUP_BUCKET` | B2 bucket (config in `backup.ini`; `omni deploy` sets it from the backup key) | `codega-backup` (a checkout) |
 | `B2_PREFIX` (`B2_BACKUP_PREFIX` legacy) | key prefix within the bucket | `backups` (per-customer droplets use `backups/<domain>`) |
 | `PGHOST` / `PGUSER` / `PGDATABASE` | dump target | `/var/run/postgresql` / `postgres` / `omni` |
 | `PATHS_DIR` | directory of `*.conf` path-lists to back up alongside the DB | `/etc/omni-backup/paths.d` |
 | `STATE_FILE` | local backup/restore state (`0644`, `0750 root:omni-app` parent so `omni.service` can read it) | `/var/lib/omni-backup/state.json` |
 
 Per-customer isolation: every droplet scopes `B2_PREFIX = backups/<domain>`
-(`deploy.sh` writes it; `omni provision` rewrites an unscoped `backups` via
+(`omni deploy` sets it; `omni provision` rewrites an unscoped `backups` via
 `ensureBackupIni`), so DB dumps, pre-migration dumps, audit archives, and
 backed-up paths never collide in `codega-backup`. The backup socket is
 `root:omni-app` `0660` so `omni.service` can dial it; an unchanged tier still
@@ -145,8 +145,7 @@ being taken.
 **`GET /health/backup`** reads `state.json` and reports whether a fresh dump has
 landed: `200` when the newest dump across all tiers is within **15 minutes** (three
 missed 5-minute cycles — a genuine stall, not jitter), `503` when stale, never run,
-or the state is unreadable. It's the signal `deploy.sh`/`create-vm.sh` poll and the
-one to alert on; a `503`, or a climbing `ageSeconds`, means dumps have stalled.
+or the state is unreadable. It's the signal to alert on; a `503`, or a climbing `ageSeconds`, means dumps have stalled.
 
 ```json
 { "healthy": true, "lastBackupAt": "2026-06-20T14:00:31Z",
@@ -161,16 +160,18 @@ is alive.
 
 ### Replacing a box (the normal case)
 
-This is automatic and is the whole point of the design. Roll a per-customer
-droplet from the golden image (`CUSTOMER=acme deploy.sh` writes the
-domain-scoped `backup.ini`); on first boot the agent authorizes against B2,
+This is automatic and is the whole point of the design. Deploy a fresh box for
+the same domain (`omni deploy <domain>` scopes `backup.ini` to
+`backups/<domain>`); the agent authorizes against B2,
 finds the newest dump under `backups/<domain>/db/`, and — since the new box
 has restored nothing — downloads it and performs the restore (terminate
 connections → `DROP DATABASE` → `CREATE DATABASE <db> OWNER "omni-app"` →
 `ltree` + `timescaledb` + `timescaledb_pre_restore()` → `pg_restore --no-owner
 --no-acl` → `timescaledb_post_restore()` → `GRANT ALL ON SCHEMA public TO
-"omni-app"`) before signalling the server to start. The deploy script then
-swings the per-customer reserved IP. No manual step.
+"omni-app"`) before signalling the server to start. `omni deploy` never
+changes an existing DNS record, so delete the old box's A record (or point it
+at the new box) before deploying; the old box must be gone first, since two
+boxes on one backup folder overwrite each other.
 
 ### Restoring to a point in time
 

@@ -1,6 +1,9 @@
 [Unit]
 Description=Omni GraphQL Server
 Documentation=https://github.com/techcyte/garnish/tree/main/codegen
+# No server before the metadata guard is in place (see omni-metadata-guard.service).
+Requires=omni-metadata-guard.service
+After=omni-metadata-guard.service
 After=network-online.target postgresql-18.service
 Wants=network-online.target postgresql-18.service
 # No start limit: systemd's default start limit (five starts in ten seconds)
@@ -16,22 +19,23 @@ Group=omni-app
 # /etc/omni/secrets.env (omni-app, mode 0600, rendered by `omni provision`)
 # itself at startup.
 ExecStart=/usr/bin/omni
-# --- resource budget (4 GB appliance) ---
+# --- resource budget (shares of physical memory; first server: 2 GB) ---
 # The server proxies plugin traffic and serves GraphQL; it holds no corpus.
-# Measured at 32 MB resident with the full stack connected, so this is more
-# than an order of magnitude of headroom — sized to catch a leak, not to
-# constrain normal work.
+# A measured peak was 609 MB, so the old 512M/768M limits were too tight; the
+# limits are percentages of physical memory (45% is about 900 MB on the 2 GB
+# server) and sit inside the slice's 65%/75% share (packaging/omni.slice).
 #
 # MemoryHigh throttles and reclaims; MemoryMax kills. The gap between them
 # is the room the kernel has to pull usage back down before anything dies.
 Slice=omni.slice
 MemoryAccounting=yes
-MemoryHigh=512M
-MemoryMax=768M
+MemoryHigh=45%
+MemoryMax=60%
 # GOMEMLIMIT is a soft ceiling on the Go heap: the collector works harder
 # as it approaches rather than letting the heap grow into MemoryMax.
-# Set below MemoryHigh so Go reacts before the cgroup does.
-Environment=GOMEMLIMIT=448MiB
+# Set above the measured 609 MB peak and below MemoryHigh (45% of 2 GB), so
+# Go reacts before the cgroup does.
+Environment=GOMEMLIMIT=640MiB
 Restart=on-failure
 RestartSec=2s
 

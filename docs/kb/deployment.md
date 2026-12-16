@@ -1,43 +1,141 @@
 # Deployment
 
-omni ships as a per-customer appliance on DigitalOcean: one droplet per
-customer (no load balancer, Reserved IP per customer), golden snapshot +
-automatic B2 restore for 3-9s availability. The "one self-migrating binary" bet
-from [Philosophy](philosophy.md) is what makes this work — there is no migration
-step to sequence, no app-vs-db version coordination. Install the RPMs, hand it
-secrets, start the target, and it brings the database up to its schema and
-serves. Docker is covered below — the appliance itself never uses it.
+omni ships as a per-customer appliance: one Rocky 10 server per customer, one
+domain per server, and a restore from the B2 backup whenever a new server comes
+up empty. The "one self-migrating binary" bet from [Philosophy](philosophy.md)
+is what makes this work: there is no migration step to sequence and no
+app-versus-database version coordination. Install the RPM, run one command,
+and the server brings the database up to its schema and serves. Docker is
+covered below; the appliance itself never uses it.
 
-## The appliance model
+## Deploying a server
 
-One tenant per VPS. Each customer gets their own droplet, their own Postgres,
-their own schema — no shared multi-tenant control plane to operate. The whole
-lifecycle is three steps on DigitalOcean:
+One way, on a fresh Rocky 10 box with a public IPv4 address, as root:
 
-```
-create-vm.sh  ──▶  snapshot.sh  ──▶  deploy.sh
-(bare OS, runs    (bake a golden    (roll a per-customer droplet
- cloud-init:      image from the    from the golden image,
- open repo +      running box,      swing the reserved IP)
- omni RPMs)       scrubbed clean)
+```sh
+dnf install https://codega-dev.github.io/omni-rpms/omni-release.rpm
+dnf install omni
+omni deploy omni-test.codega.io
 ```
 
-`cloud-init.sh` runs once on a bare box via cloud-init: OS packages, the PGDG
-and TimescaleDB repos, PostgreSQL 18 + TimescaleDB + pgvector from those
-repos, Doppler CLI, firewall, automatic security updates,
-then installs `omni` + `omni-backup` from the open `omni-rpms` dnf repo (GPG
-verified, no credentials). The GPG key and repo file are embedded in the
-script itself — a bare box has no checkout to copy them from — and
-`create-vm.sh` refuses to launch when the embedded copies drift from
-`packaging/RPM-GPG-KEY-omni` / `packaging/omni.repo`. `omni provision` (shipped inside that RPM, run by
-`omni-provision.service`) does the rest: secrets, Postgres + TimescaleDB
-preload, TLS, restore-if-empty, server, plugins. `snapshot.sh` stops services,
-drops the builder database, scrubs secrets, and takes a DO snapshot — the
-**golden image**. `deploy.sh` rolls a per-customer droplet from that snapshot,
-swings the reserved IP to it, waits for health, and deletes the old one.
+Or hands-off, as DigitalOcean user data:
+
+```yaml
+#cloud-config
+write_files:
+  - path: /etc/omni/doppler.token
+    permissions: "0600"
+    content: dp.st.xxx
+runcmd:
+  - dnf install -y https://codega-dev.github.io/omni-rpms/omni-release.rpm
+  - dnf install -y omni
+  - omni deploy omni-test.codega.io
+```
+
+`omni-release` carries the dnf repositories (omni, PGDG, TimescaleDB, Doppler;
+EPEL comes with `epel-release`) and their signing keys. `omni` requires
+everything a server needs: `omni-backup`, PostgreSQL 18, TimescaleDB,
+pgvector, certbot with its DigitalOcean DNS plugin, the Doppler CLI,
+firewalld, nftables and dnf-automatic.
+
+`omni deploy <domain>` takes exactly one argument and no options. The domain
+is a lower-case host name with a dot, such as `omni-test.codega.io`, in a DNS
+zone of the DigitalOcean account that `DO_API_TOKEN` belongs to. It prints one
+progress line per step, in this order:
+
+1. Checks that it runs as root and that the domain is well formed.
+2. Refuses if the box was already deployed under another domain
+   (`/etc/omni/deployed-domain` records it). The domain scopes the backups, so
+   a box serves one domain for life.
+3. Reads the Doppler token from `/etc/omni/doppler.token`, or asks for it with
+   the input hidden and saves it there (root, mode 0600). The token is never
+   printed, logged, or passed in a command line.
+4. Closes the cloud metadata address, before anything of omni's starts (see
+   below).
+5. Downloads the secrets from Doppler and stops with one message naming every
+   required name that is missing (the table in
+   [Doppler inventory](../../packaging/doppler-inventory.md)). Then it asks
+   Backblaze about each key pair and stops, naming the Doppler secret, when a
+   key is rejected, is not limited to exactly one bucket, lacks
+   `listBuckets`, `listFiles`, `readFiles`, `writeFiles` or `deleteFiles`, or
+   when both keys are for the same bucket.
+6. Writes `OAUTH_REDIRECT_BASE`, `OAUTH_ALLOWED_REDIRECTS`, `B2_BUCKET`,
+   `B2_REGION` (both from the files key) and, when Doppler has it,
+   `GOOGLE_OAUTH_CLIENT_ID` into `/etc/omni/omni.ini`, keeping every other
+   line and comment; scopes `backup.ini` to `backups/<domain>` and sets its
+   `B2_BACKUP_BUCKET` from the backup key.
+7. Creates the DNS A record for the domain, pointing at the server's public
+   IPv4 address (from the DigitalOcean metadata service, else the outbound
+   interface). It never changes or deletes a record: an A, AAAA or CNAME for
+   that name that points anywhere else stops the deploy, because it may be a
+   live server that shares the backup folder.
+8. Enables firewalld with `http` and `https` allowed (ssh stays as it is) and
+   keeps automatic security updates on.
+9. Adds swap when the box has none: a 2 GB `/swapfile` (see below). A box that
+   already has any active swap is left alone.
+10. Enables `omni.target` and restarts `omni-provision.service`, waiting until
+    the server answers.
+11. Checks `https://<domain>/metrics` against this box, verifying the
+    certificate for the domain, so DNS does not have to have spread yet.
+12. Prints the next steps: the Google redirect URI to register, how to become
+    the administrator and allow sign-up, and the MCP URL.
+
+Every step is safe to run again: after a failure, fix the cause and run the same
+command. A failing step is named in the error; the provisioner's log is
+`journalctl -u omni-provision`.
+
+### Swap and memory limits
+
+DigitalOcean droplets have no swap, and the first server has 1 vCPU and 2 GB.
+Step 9 creates a 2 GB `/swapfile` only when `/proc/swaps` lists nothing. The file
+is allocated with `dd` (not `fallocate`: swap needs a file with no holes, and
+XFS does not promise that for `fallocate`), is mode 0600 from the moment it
+exists, is built as `/swapfile.omni-new` and renamed to `/swapfile` only after
+`mkswap`, so a run interrupted at any point is repaired by running it again.
+With SELinux on, `restorecon` labels it (`etc_runtime_t`; `swapon` needs no
+special label because it runs as an unconfined domain, including the `fsadm_t`
+domain systemd uses for the fstab swap unit at boot). One line is added to
+`/etc/fstab`, once.
+
+The memory limits are shares of physical memory, so they scale with the
+machine: `omni.slice` has `MemoryHigh=65%` and `MemoryMax=75%` for the whole
+stack, and `omni.service` has `MemoryHigh=45%`, `MemoryMax=60%` and
+`GOMEMLIMIT=640MiB` (a measured peak of the server was 609 MB). The plugin
+units keep their own fixed limits.
+
+### Distro-specific code
+
+Package install, the PostgreSQL layout, the firewall, and automatic security
+updates differ by distro and live in `_rpm.go` files (`deploy_rpm.go`,
+`provision_rpm.go`, `pglayout_rpm.go`, and `pgbin_rpm.go` in omni-backup),
+each starting with `//go:build !deb`. The shared code calls plain functions
+(`installPackage`, `openWebPorts`, `enableSecurityUpdates`,
+`initPostgresCluster`). A Debian port adds `_deb.go` files tagged `deb` with
+the same names; none exist, and `go build -tags deb ./cmd/omni` fails on the
+undefined names, which is the porting list.
+
+### The cloud metadata guard
+
+On DigitalOcean the user data that carries the Doppler token is served at
+`169.254.169.254` to any local process. `omni-metadata-guard.service` loads an
+nftables rule in its own table, `omni_metadata_guard`, that rejects traffic to
+that address from every uid but root. `omni deploy` enables and starts it
+before it reads the Doppler config, and `omni.service`,
+`omni-provision.service` and every plugin unit are ordered after it, so no
+plugin starts without it. Because the rule is in its own table, firewalld
+reloads leave it alone. It survives reboots (the unit is enabled), and the
+deploy fails if the unit does not start.
+
+### Running from cloud-init
+
+`omni deploy` may run inside cloud-init's `runcmd`, which is part of
+`cloud-final`. No omni unit is ordered after `cloud-init.target` or
+`cloud-final`, so starting the stack from there cannot wait on itself; a test
+(`TestUnitsDoNotWaitOnCloudInit`) keeps it that way. `omni-provision.service`
+is `RemainAfterExit`, so a rerun uses `restart`, not `start`.
 
 Every tunable and per-customer setting belongs in `.ini` files
-(`/etc/omni/*.ini`); Doppler holds secrets only (shared across droplets).
+(`/etc/omni/*.ini`); Doppler holds secrets only.
 
 ## PostgreSQL 18 (PGDG)
 
@@ -57,15 +155,19 @@ old distro one, and every part of the packaging assumes it:
 | initdb | `/usr/pgsql-18/bin/postgresql-18-setup initdb` | `postgresql-setup --initdb` |
 | systemd unit | `postgresql-18.service` | `postgresql.service` |
 
-Repos (wired by `cloud-init.sh` on every fresh box):
+Repos (defined by `omni-release`, with their keys shipped beside them):
 
-- PGDG: the `pgdg-redhat-repo` RPM for the box's EL major
-  (`https://download.postgresql.org/pub/repos/yum/reporpms/EL-<major>-x86_64/pgdg-redhat-repo-latest.noarch.rpm`).
-- Timescale: the packagecloud `timescale/timescaledb` repo for `el/<major>`.
-- On EL10, AppStream's own `postgresql18-*` packages (distro layout) are
-  excluded (`appstream.excludepkgs=postgresql18*`); on EL9, the built-in
-  `postgresql` module is disabled (`dnf -qy module disable postgresql`), so
-  PGDG wins either way.
+- PGDG: the `pgdg-common` and `pgdg18` sections of the project's own
+  `pgdg-redhat-all.repo` (`omni-pgdg.repo`).
+- Timescale: packagecloud's `timescale/timescaledb` repository
+  (`omni-timescaledb.repo`).
+- Doppler: Doppler's package repository (`omni-doppler.repo`).
+- EPEL, through `epel-release`.
+
+On EL10, AppStream also ships `postgresql18-*` packages (distro layout). The
+PGDG sections carry the project's own `priority=1`, which makes dnf take
+PostgreSQL from PGDG whatever the versions: a package is only considered from
+the best-priority repository that has it.
 
 In code, `cmd/omni/pglayout.go` is the one place that names this layout:
 provision, the RPM `%post` scripts and the backup agent all build from it.
@@ -163,16 +265,16 @@ Everything is FHS — there is no `/opt`.
 | `/usr/bin/omni-backup` | the backup agent |
 | `/usr/bin/omni-git-plugin`, `-wiki-plugin`, `-search-plugin`, `-comms-plugin`, `-chat-plugin`, `-auth-plugin`, `-relay-plugin`, `-accounting-plugin` | bundled plugins |
 | `/usr/share/omni/schema/*.dsl` | schema **seed** (the DB is authoritative after first boot) |
+| `/usr/share/omni/metadata-guard.nft`, `omni-metadata-guard.service` | the cloud metadata guard |
 | `/etc/omni/omni.ini` | non-sensitive config (`%config noreplace`) |
 | `/etc/omni/backup.ini` | backup agent config (`B2_PREFIX = backups/<domain>` per customer) |
 | `/var/lib/omni` | server state — including `apps/`, where published web app versions are staged and served from ([Web apps](web-apps.md)) |
 
 On install, the RPM `%post` creates the `omni-app` Postgres role and `omni` database
-(owned by it, with the `ltree` extension and a peer-auth line in `pg_hba.conf`),
-enables `omni.target`, and prints instructions for injecting secrets via a
-`/etc/systemd/system/omni.service.d/secrets.conf` drop-in. First boot self-provisions:
-self-migrate applies the schema, bootstrap seeds the auth tables, and plugin API keys
-are issued.
+when Postgres is running (owned by it, with the `ltree` extension and a peer-auth line in `pg_hba.conf`),
+enables `omni.target`, and points at `omni deploy`. `omni provision` does the same on
+a bare box, then self-migrate applies the schema, bootstrap seeds the auth tables, and
+plugin API keys are issued.
 
 ## The first operator
 
@@ -184,7 +286,8 @@ command, sign in:
 sudo -u omni-app /usr/bin/omni admin grant --email you@yourdomain
 ```
 
-A sign-in method (an identity provider connection) must be configured for
+`omni deploy` prints this command with the right paths when it finishes. A
+sign-in method (an identity provider connection) must be configured for
 the operator to sign in — the command names who may become an admin, the
 connection proves they are them. The same command is the way back in when
 every admin has lost access. See
@@ -257,28 +360,16 @@ Doppler token is `/etc/omni/doppler.token` (root, 0600).
 
 ## DigitalOcean infrastructure
 
-Each customer droplet sits behind its own **reserved IP**, so a deploy swaps
-the machine without changing DNS. `deploy.sh` creates the replacement droplet
-from the newest `omni-golden-*` snapshot (or `$IMAGE` when set), writes
-per-customer cloud-init (`doppler.token`, `omni.ini` with
-`OAUTH_REDIRECT_BASE=https://<domain>`, `backup.ini` with
-`B2_PREFIX=backups/<domain>`), swings the reserved IP, waits for the server to
-go active, polls health, then deletes the old droplet:
-
-```sh
-CUSTOMER=acme RESERVED_IP=x.x.x.x DOPPLER_TOKEN=dp.st... ./packaging/deploy.sh
-```
-
-Defaults: `DROPLET_NAME=omni-${CUSTOMER:-prod}`, `REGION=nyc1`,
-`SIZE=s-2vcpu-4gb`, `DOMAIN=${CUSTOMER:+${CUSTOMER}.}codega.io`,
-`HEALTH_URL=https://${DOMAIN}/health/backup`, and `IMAGE` resolved to the
-newest `omni-golden-*` snapshot ID (`doctl compute snapshot list`).
-
-The `omni-rpms` dnf repo is open: no credentials in `omni.repo`
-(`gpgcheck=1`, key at `/etc/pki/rpm-gpg/RPM-GPG-KEY-omni`) — see
-`packaging/REPO.md`. Strict `.ini` vs Doppler split holds everywhere:
-`DOMAIN`/`CERTBOT_EMAIL`/`GOOGLE_OAUTH_CLIENT_ID` live in `omni.ini`, Doppler
-holds secrets only (`DO_API_TOKEN`, B2 keys, OAuth secret).
+A server needs a public IPv4 address and a DNS zone in the DigitalOcean
+account behind `DO_API_TOKEN`; `omni deploy` creates the A record. The
+`omni-rpms` dnf repository is open: no credentials in `omni.repo`
+(`gpgcheck=1`, key at `/etc/pki/rpm-gpg/RPM-GPG-KEY-omni`), see
+`packaging/REPO.md`. The strict `.ini` versus Doppler split holds everywhere:
+`OAUTH_REDIRECT_BASE`, `CERTBOT_EMAIL` and `GOOGLE_OAUTH_CLIENT_ID` live in
+`omni.ini`; Doppler holds secrets only (`DO_API_TOKEN`, B2 keys, the OAuth
+client secret, `SERVER_SECRETS_KEY`). Replacing a server means removing the old
+one and its DNS record first, then deploying the new one: `omni deploy` never
+touches an existing record.
 
 ## TLS
 
@@ -304,8 +395,7 @@ records its status.
 ## Health endpoints
 
 - **`GET /health/backup`** — reports backup freshness. Returns `200` when a backup
-  was taken recently and `503` otherwise. This is the endpoint `create-vm.sh` and
-  `deploy.sh` poll to decide a box is live, and the one to alert on. See
+  was taken recently and `503` otherwise. This is the endpoint to alert on. See
   [Backup & recovery](backup-and-recovery.md).
 
 ## See also

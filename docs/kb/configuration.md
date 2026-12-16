@@ -297,7 +297,7 @@ The daemon resolves the `pg_dump` / `psql` / `pg_restore` client binaries from
 |---|---|---|
 | `B2_BACKUP_KEY_ID` | B2 key ID for the backup bucket. | **required** |
 | `B2_BACKUP_APPLICATION_KEY` | B2 application key. | **required** |
-| `B2_BACKUP_BUCKET` | B2 bucket name (config in `backup.ini`). | `codega-backup` |
+| `B2_BACKUP_BUCKET` | B2 bucket name (config in `backup.ini`; `omni deploy` sets it to the bucket of the backup key). | `codega-backup` (a checkout) |
 | `B2_BACKUP_PREFIX` | Key prefix within the bucket. | `backups` |
 | `PGHOST` | Postgres host/socket for `pg_dump`/`pg_restore`. | `/var/run/postgresql` |
 | `PGUSER` | Postgres role. | `omni-app` |
@@ -328,7 +328,8 @@ DATABASE_URL = postgres:///omni?host=/var/run/postgresql&user=omni-app
 OMNI_SCHEMA_DIR = /usr/share/omni/schema
 OMNI_WEBAPP_DIR = /usr/share/omni/webapp
 OMNI_APPS_DIR = /var/lib/omni/apps
-B2_BUCKET = codega-files
+B2_BUCKET = my-files-bucket
+B2_REGION = us-west-004
 OAUTH_REDIRECT_BASE = https://codega.io
 OAUTH_ALLOWED_REDIRECTS = https://codega.io/, https://app.codega.io/
 TLS_CERT_FILE = /run/credentials/omni.service/tls-cert
@@ -349,8 +350,9 @@ Strict `.ini` vs Doppler split: `DOMAIN` (as `OAUTH_REDIRECT_BASE`),
 `SERVER_SECRETS_KEY`); see `packaging/doppler-inventory.md`. `omni provision`
 never demands a domain from Doppler and never rewrites `omni.ini`.
 
-Per-customer droplets set `OAUTH_REDIRECT_BASE = https://<customer>.codega.io`
-(and the matching allowlist) via `deploy.sh` cloud-init; `provision` scopes
+`omni deploy <domain>` sets `OAUTH_REDIRECT_BASE = https://<domain>`, the matching
+`OAUTH_ALLOWED_REDIRECTS = https://<domain>/` and, when Doppler carries it,
+`GOOGLE_OAUTH_CLIENT_ID` in `/etc/omni/omni.ini`; `provision` scopes
 `backup.ini` to `B2_PREFIX = backups/<domain>` so every customer isolates its
 DB dumps, pre-migration dumps, audit archives, and backed-up paths in
 `codega-backup`.

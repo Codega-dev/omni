@@ -18,9 +18,7 @@
 #   repo/el<EL>/x86_64/repodata/*
 #   repo/el<EL>/x86_64/manifest.json   (name -> {file, sha256, version})
 #
-# manifest.json is the stopgap for the current B2-download provisioner: it can
-# resolve "newest omni-git-plugin" without listing the bucket. Once the
-# provisioner speaks dnf natively, the manifest stays as a human-readable index.
+# manifest.json is a human-readable index of the packages in the tree.
 set -euo pipefail
 
 if [ "$(uname -s)" != "Linux" ]; then

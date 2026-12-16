@@ -9,10 +9,14 @@ Before=slices.target
 # plugin's index sweep, git and wiki all bursting at the same moment, each
 # individually within its own budget and collectively over the machine's.
 #
-# Sized for the 4 GB appliance VM. The ~800 MB left outside the slice is not
-# slack: it is the kernel, the page cache (a search sweep walks thousands of
-# files and fills it), postgres, and sshd — which must keep answering when the
-# stack misbehaves, or the box cannot be rescued.
+# Sized as a share of physical memory, so one file fits the 2 GB first server
+# and a larger machine alike (systemd reads a percentage as a share of the
+# memory the machine has; fixed sizes of 2560M/3G protected nothing on 2 GB).
+# The 25% left outside the slice is not slack: it is the kernel, the page
+# cache (a search sweep walks thousands of files and fills it), postgres, and
+# sshd — which must keep answering when the stack misbehaves, or the box
+# cannot be rescued. `omni deploy` adds a 2 GB swap file on a box with no
+# swap, so the kernel can push cold pages out before MemoryMax matters.
 #
 # MemoryHigh is the working limit and MemoryMax the backstop, deliberately in
 # that order. Above MemoryHigh the kernel throttles allocation and reclaims
@@ -22,5 +26,5 @@ Before=slices.target
 # anywhere on the box.
 [Slice]
 MemoryAccounting=yes
-MemoryHigh=2560M
-MemoryMax=3G
+MemoryHigh=65%
+MemoryMax=75%
