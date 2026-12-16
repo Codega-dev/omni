@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"example.com/omni/gen/ir"
 	"example.com/omni/internal/auth"
@@ -112,12 +113,11 @@ func newAppHostRig(t *testing.T) appHostRig {
 		return auth.User{}, errors.New("unknown api key")
 	}
 	r.auth = auth.NewAuthenticator(iss, versions, apiKeys)
-	r.auth.SetBoundLookup(func(_ context.Context, audience string) (string, bool, error) {
-		if audience == route.origin {
-			return "system.accounting", true, nil
-		}
-		return "", false, nil
-	})
+	// The real bound lookup over a fake group row: the app origin
+	// resolves to its group's ltree path, anything else is not ok.
+	registry := newAppHosts(appHostDomain)
+	registry.Set(route)
+	r.auth.SetBoundLookup(appBoundLookup(registry, appBoundFakeDB{path: "system.accounting", handle: "accounting", found: true}))
 
 	irSchema := ir.Schema{Tables: map[string]ir.TableDef{
 		"Widgets": {
@@ -521,4 +521,67 @@ func TestAppTokenGuard(t *testing.T) {
 	if gotClient != "client-accounting" || gotBody != "client_id=client-accounting&grant_type=authorization_code&code=abc" {
 		t.Errorf("body not handed back untouched: client %q body %q", gotClient, gotBody)
 	}
+}
+
+// appBoundFakeDB is the fake group row the bound-lookup tests answer
+// with: one row per lookup, its path and handle.
+type appBoundFakeDB struct {
+	path, handle string
+	found        bool
+}
+
+func (d appBoundFakeDB) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	if !d.found {
+		return fakeRow{scan: func(...any) error { return pgx.ErrNoRows }}
+	}
+	path, handle := d.path, d.handle
+	return fakeRow{scan: func(dest ...any) error {
+		*dest[0].(*string) = path
+		*dest[1].(*string) = handle
+		return nil
+	}}
+}
+
+// TestAppBoundLookup: an audience that is the app origin of a published
+// group app resolves to that app's group's ltree path; anything else is
+// not ok; a route whose group was deleted or lost its handle answers an
+// error, so its tokens stop working.
+func TestAppBoundLookup(t *testing.T) {
+	origin := appOrigin(appHostPublic, "accounting", appHostDomain)
+	registry := newAppHosts(appHostDomain)
+	registry.Set(appRoute{groupID: "g-accounting", handle: "accounting", name: "Accounting", clientID: "c", origin: origin})
+	lookup := appBoundLookup(registry, appBoundFakeDB{path: "system.accounting", handle: "accounting", found: true})
+
+	path, ok, err := lookup(context.Background(), origin)
+	if err != nil || !ok || path != "system.accounting" {
+		t.Errorf("app origin: path %q ok %v err %v, want system.accounting, true, nil", path, ok, err)
+	}
+	for _, audience := range []string{"", auth.DelegatedAudience, appHostMCP, "https://sales." + appHostDomain} {
+		path, ok, err := lookup(context.Background(), audience)
+		if err != nil || ok || path != "" {
+			t.Errorf("audience %q: path %q ok %v err %v, want empty, false, nil", audience, path, ok, err)
+		}
+	}
+
+	// The group was deleted: an error, so the app's tokens stop working.
+	deleted := appBoundLookup(registry, appBoundFakeDB{})
+	if _, ok, err := deleted(context.Background(), origin); err == nil || ok {
+		t.Errorf("deleted group: ok %v err %v, want an error", ok, err)
+	}
+	// The group lost its handle (or took another): an error as well.
+	renamed := appBoundLookup(registry, appBoundFakeDB{path: "system.accounting", handle: "finance", found: true})
+	if _, ok, err := renamed(context.Background(), origin); err == nil || ok {
+		t.Errorf("renamed group: ok %v err %v, want an error", ok, err)
+	}
+	// A lookup failure is an error, not a quiet pass.
+	broken := appBoundLookup(registry, errorDB{})
+	if _, ok, err := broken(context.Background(), origin); err == nil || ok {
+		t.Errorf("lookup failure: ok %v err %v, want an error", ok, err)
+	}
+}
+
+type errorDB struct{}
+
+func (errorDB) QueryRow(context.Context, string, ...any) pgx.Row {
+	return fakeRow{scan: func(...any) error { return errors.New("connection lost") }}
 }

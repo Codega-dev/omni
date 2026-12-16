@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5"
 
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/engine"
@@ -90,6 +93,23 @@ func (h *appHosts) Lookup(host string) (appRoute, bool) {
 	return route, ok
 }
 
+// ByOrigin finds the route whose app origin is origin — the audience an
+// app's token carries. Origins are unique per route (one host per
+// handle), so at most one matches.
+func (h *appHosts) ByOrigin(origin string) (appRoute, bool) {
+	if h == nil {
+		return appRoute{}, false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, route := range h.routes {
+		if route.origin == origin {
+			return route, true
+		}
+	}
+	return appRoute{}, false
+}
+
 // appHostOf normalizes a Host header value for lookup: lowercase, port
 // stripped. An IPv6 literal keeps its brackets (app hosts are DNS names
 // built from a group handle, so this is belt and braces).
@@ -99,6 +119,43 @@ func appHostOf(host string) string {
 		host = host[:i]
 	}
 	return host
+}
+
+// appBoundDB is the slice of the pool the app bound lookup needs: one
+// group row per app-host authentication.
+type appBoundDB interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// appBoundLookup answers the authenticator's bound lookup for the app
+// hosts (plan 1035.2, step 5): an audience that is the app origin of a
+// published group app resolves to that app's group's ltree path, and
+// anything else is not ok — an API key or an audience-less session never
+// reaches the lookup, and a delegated or /mcp token's audience is not an
+// app origin. A route whose group was deleted or lost its handle answers
+// an error, so its tokens stop working: the error refuses the
+// authentication instead of quietly leaving the token unbound.
+func appBoundLookup(hosts *appHosts, db appBoundDB) auth.BoundLookup {
+	return func(ctx context.Context, audience string) (string, bool, error) {
+		route, ok := hosts.ByOrigin(audience)
+		if !ok {
+			return "", false, nil
+		}
+		var path, handle string
+		err := db.QueryRow(ctx,
+			`SELECT path::text, coalesce(handle, '') FROM groups WHERE id = $1::uuid`,
+			route.groupID).Scan(&path, &handle)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, fmt.Errorf("auth: the %s app's group no longer exists", route.handle)
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("auth: %s app group lookup: %w", route.handle, err)
+		}
+		if handle != route.handle {
+			return "", false, fmt.Errorf("auth: the %s app's group no longer carries that handle", route.handle)
+		}
+		return path, true, nil
+	}
 }
 
 // appHostRouter looks at the request's host first: a host that is the app

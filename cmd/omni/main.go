@@ -1071,6 +1071,11 @@ func main() {
 	// handler (see apphost.go). OMNI_APPS_DOMAIN empty: nothing is ever
 	// registered and every request goes to the main mux.
 	appHostRegistry := newAppHosts(cfg.AppsDomain)
+	// An app's token is bound to the app's group: the authenticator's
+	// bound lookup resolves an app origin to the group's ltree path, and
+	// answers an error for an app whose group was deleted or lost its
+	// handle, so its tokens stop working. Any other audience is not ok.
+	authenticator.SetBoundLookup(appBoundLookup(appHostRegistry, pool))
 	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
 		authenticator.Middleware(rateLimit(limiter,
 			appPublishHandler(&appPublisher{
