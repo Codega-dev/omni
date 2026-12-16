@@ -487,6 +487,12 @@ func main() {
 		runProjectServer(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "app" {
+		if err := runApp(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	// Server mode (no recognized subcommand above). The only flag it
 	// takes is --allow-destructive, which permits the boot

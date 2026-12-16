@@ -44,6 +44,19 @@ live only through the publish route; the trail is the only writer.
 `POST /apps/publish {"version_id": "<uuid>"}` publishes one version of the
 main app. The refusal order is the contract:
 
+From a build machine, use the CLI instead of calling the route by hand:
+
+    OMNI_API_KEY=<key> omni app publish -server https://codega.io -dir web/dist [-group <handle>] [-label <text>]
+
+The key is read from `OMNI_API_KEY` only (never a flag, never printed).
+For garnish, publish its built app with `-dir garnish/web/dist`. The command
+creates a version, uploads every regular file under `-dir` (nested included),
+then calls `POST /apps/publish` and prints the version id and the reply's
+`url`.
+
+To roll back, publish again with an earlier build directory, or call
+`POST /apps/publish` with the earlier version id.
+
 | Status | When |
 |---|---|
 | `405` | not a POST |
