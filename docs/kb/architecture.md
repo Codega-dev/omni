@@ -189,6 +189,7 @@ packaging/       RPM spec + systemd units
 devops/ scripts/ operations tooling
 examples/        example plugins (git, search, wiki, chat)
 ltree/           the ltree label/path helpers
+omnitable/        the omni-table fenced block parser
 ```
 
 ## Key architectural decisions
