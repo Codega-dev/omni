@@ -2,7 +2,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/graphql-go/graphql"
 
 	"example.com/omni/gen/ir"
 	"example.com/omni/internal/auth"
@@ -120,7 +124,9 @@ table Tickets {
   id uuid pk
   group_id uuid ->Groups.id
   title text
-  assignee_id uuid  ->Users.id
+  assignee_id uuid ->Users.id
+
+  @scoped
 }
 
 table Users {
@@ -129,23 +135,45 @@ table Users {
 }
 `
 	s := parseSchema(t, dsl)
-	src := &stubSource{rows: map[string][]map[string]any{}}
+	src := &stubSource{rows: map[string][]map[string]any{
+		"Tickets": {{"id": "t1", "group_id": "g1", "title": "Fix it", "assignee_id": "u1"}},
+		"Users":   {{"id": "u1", "name": "SecretAssignee"}},
+	}}
 	h := NewHooks()
 	eng := permissions.NewWithBound(func(context.Context, permissions.Query) ([]permissions.Rule, error) {
 		return []permissions.Rule{{Effect: permissions.EffectAllow}}, nil
 	}, func(context.Context) string { return "system.acme" })
-	// mark Users as not bound-safe by leaving default set (Tickets not in default? ensure)
 	eng.SetBoundSafeResources([]string{"tickets"})
 	RegisterPermissionHooks(h, eng, nil, nil, src, s)
-	// bound caller
-	ctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human", GroupBound: "system.acme"})
-	// reading a ticket triggers nested read of Users via FK; expect permission error for users.
-	tbl := ir.TableDef{Name: "Tickets"}
-	if err := h.RunBeforeRead(ctx, tbl, "t1"); err != nil {
-		t.Fatalf("ticket read denied: %v", err)
+	gqlSchema, err := BuildGraphQLSchema(s, src, nil, h)
+	if err != nil {
+		t.Fatalf("BuildGraphQLSchema: %v", err)
 	}
-	// direct users read should be denied for bound caller
-	if err := h.RunBeforeRead(ctx, ir.TableDef{Name: "Users"}, "u1"); err == nil {
-		t.Fatal("expected users read denied for bound caller")
+	ctx := auth.WithUser(context.Background(), auth.User{ID: "u1", Kind: "human", GroupBound: "system.acme"})
+	result := graphql.Do(graphql.Params{
+		Schema:        gqlSchema,
+		RequestString: `{ tickets { title assignee { name } } }`,
+		Context:       ctx,
+	})
+	if len(result.Errors) == 0 {
+		t.Fatal("nested read of Users should be denied for a bound caller")
+	}
+	deniedUsers := false
+	for _, e := range result.Errors {
+		msg := strings.ToLower(e.Message)
+		if strings.Contains(msg, "users") && strings.Contains(msg, "not authorized") {
+			deniedUsers = true
+			if !strings.Contains(msg, "system.acme") {
+				t.Errorf("denial message %q does not name the bound path", e.Message)
+			}
+		}
+	}
+	if !deniedUsers {
+		t.Fatalf("errors = %v, want a permission denial for users", result.Errors)
+	}
+	data, _ := json.Marshal(result.Data)
+	// The relation resolver must not hand back the user row it was denied.
+	if strings.Contains(string(data), "SecretAssignee") || strings.Contains(string(data), `"name"`) {
+		t.Errorf("denied nested user leaked into data: %s", data)
 	}
 }
