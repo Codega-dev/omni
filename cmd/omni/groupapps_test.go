@@ -176,6 +176,18 @@ func TestPublishGroupApp(t *testing.T) {
 		t.Errorf("transaction does not upsert the live pointer: %v", db.tx.stmts)
 	}
 
+	// The client registration rides the publish transaction: a publish
+	// that rolls back leaves no registered client behind.
+	ridesTx := false
+	for _, stmt := range db.tx.stmts {
+		if strings.Contains(stmt, "INSERT INTO oauthclients") {
+			ridesTx = true
+		}
+	}
+	if !ridesTx {
+		t.Errorf("the client registration does not ride the publish transaction: %v", db.tx.stmts)
+	}
+
 	// Serving switched to the staged directory, per group.
 	if dir := live.GroupDir("g-acct"); dir != filepath.Join(appsDir, "v-1") {
 		t.Errorf("live dir for g-acct = %q, want %q", dir, filepath.Join(appsDir, "v-1"))
@@ -226,6 +238,27 @@ func TestPublishGroupApp(t *testing.T) {
 	}
 	if dirs := live2.GroupDirs(); len(dirs) != 0 {
 		t.Errorf("group dirs = %v, want none", dirs)
+	}
+}
+
+// TestPublishGroupAppCommitFailure: a publish whose transaction fails to
+// commit reports failure and rolls back — the client registration rides
+// the transaction, so nothing is registered — and leaves serving
+// untouched.
+func TestPublishGroupAppCommitFailure(t *testing.T) {
+	p, db, live, _ := groupAppRig(t, "accounting", "example.test",
+		"https://app.example.test", "", "system.accounting")
+	db.failCommit = true
+
+	w := publishRequest(t, appPublishHandler(p), "u-1", `{"version_id":"v-1"}`)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", w.Code, w.Body.String())
+	}
+	if db.tx == nil || db.tx.committed || !db.tx.rolledBack {
+		t.Errorf("tx = %+v, want rolled back and not committed", db.tx)
+	}
+	if dir := live.GroupDir("g-acct"); dir != "" {
+		t.Errorf("live dir for g-acct = %q, want serving untouched", dir)
 	}
 }
 

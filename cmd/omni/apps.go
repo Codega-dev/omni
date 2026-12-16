@@ -282,16 +282,14 @@ func appPublishHandler(p *appPublisher) http.Handler {
 			http.Error(w, `{"error":"staging the version's files failed"}`, http.StatusInternalServerError)
 			return
 		}
-		var clientID string
+		var ensureClient func(context.Context, pgx.Tx) (string, error)
 		if groupApp {
-			clientID, err = p.appClient(ctx, groupID, groupName, appOrigin)
-			if err != nil {
-				p.log.Error("web app publish: app client failed", "version", body.VersionID, "err", err)
-				http.Error(w, `{"error":"publish failed"}`, http.StatusInternalServerError)
-				return
+			ensureClient = func(ctx context.Context, tx pgx.Tx) (string, error) {
+				return p.appClient(ctx, tx, groupID, groupName, appOrigin)
 			}
 		}
-		if err := p.commitPublish(ctx, groupID, body.VersionID, clientID); err != nil {
+		clientID, err := p.commitPublish(ctx, groupID, body.VersionID, ensureClient)
+		if err != nil {
 			p.log.Error("web app publish: transaction failed", "version", body.VersionID, "err", err)
 			http.Error(w, `{"error":"publish failed"}`, http.StatusInternalServerError)
 			return
@@ -487,11 +485,13 @@ func validDNSLabel(h string) bool {
 // client_id already stored on the group's WebApps row when there is one,
 // and otherwise a freshly registered public client whose name is
 // "<group name> app" and whose only redirect address is the app origin
-// plus "/". commitPublish stores the id on the WebApps row, so later
-// publishes keep the same client.
-func (p *appPublisher) appClient(ctx context.Context, groupID, groupName, appOrigin string) (string, error) {
+// plus "/". commitPublish runs it inside the publish transaction, which
+// stores the id on the WebApps row there: a publish that rolls back
+// leaves no registered client behind, and later publishes keep the same
+// client.
+func (p *appPublisher) appClient(ctx context.Context, tx pgx.Tx, groupID, groupName, appOrigin string) (string, error) {
 	var clientID *string
-	err := p.db.QueryRow(ctx,
+	err := tx.QueryRow(ctx,
 		`SELECT client_id FROM webapps WHERE group_id = $1::uuid`,
 		groupID).Scan(&clientID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -505,7 +505,7 @@ func (p *appPublisher) appClient(ctx context.Context, groupID, groupName, appOri
 	if err != nil {
 		return "", err
 	}
-	if _, err := p.db.Exec(ctx,
+	if _, err := tx.Exec(ctx,
 		`INSERT INTO oauthclients (client_id, name, redirect_uris) VALUES ($1, $2, $3)`,
 		id, groupName+" app", uris); err != nil {
 		return "", err
@@ -666,16 +666,24 @@ func fetchAppFile(ctx context.Context, st storage.Storage, f appFile, dir string
 // commitPublish flips the live pointer and stamps the version in one
 // transaction: serving never observes a version that is live without
 // the row, and the row never claims a publish that is not live. The
-// group's WebApps row is created on first publish (group_id is unique);
-// clientID is the group app's OAuth client — empty for the root app, in
-// which case the column stays NULL — and a republish keeps the client
-// already on the row.
-func (p *appPublisher) commitPublish(ctx context.Context, groupID, versionID, clientID string) error {
+// group's WebApps row is created on first publish (group_id is unique).
+// ensureClient, when set (a group app), answers the OAuth client the
+// row carries inside this same transaction — so a publish that rolls
+// back leaves no registered client behind — and is nil for the root
+// app, in which case the column stays NULL. A republish keeps the
+// client already on the row. It answers the client id the row carries.
+func (p *appPublisher) commitPublish(ctx context.Context, groupID, versionID string, ensureClient func(context.Context, pgx.Tx) (string, error)) (string, error) {
 	tx, err := p.db.Begin(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	clientID := ""
+	if ensureClient != nil {
+		if clientID, err = ensureClient(ctx, tx); err != nil {
+			return "", err
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO webapps (group_id, live_version_id, client_id)
 		VALUES ($1::uuid, $2::uuid, NULLIF($3, ''))
@@ -684,14 +692,17 @@ func (p *appPublisher) commitPublish(ctx context.Context, groupID, versionID, cl
 		    client_id = COALESCE(webapps.client_id, EXCLUDED.client_id),
 		    updated_at = now()`,
 		groupID, versionID, clientID); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE webappversions SET published_at = now() WHERE id = $1::uuid`,
 		versionID); err != nil {
-		return err
+		return "", err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return clientID, nil
 }
 
 // appURL is the origin the root app serves on: the public origin with

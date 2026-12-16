@@ -45,6 +45,9 @@ type publishDB struct {
 	stmts []string
 	args  [][]any
 	tx    *publishTx
+	// failCommit makes the transaction Begin hands out refuse its
+	// commit, standing in for a database that rejects the publish.
+	failCommit bool
 }
 
 func (d *publishDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
@@ -120,7 +123,7 @@ func (d *publishDB) Exec(_ context.Context, sql string, args ...any) (pgconn.Com
 }
 
 func (d *publishDB) Begin(context.Context) (pgx.Tx, error) {
-	d.tx = &publishTx{db: d}
+	d.tx = &publishTx{db: d, failCommit: d.failCommit}
 	return d.tx, nil
 }
 
@@ -134,15 +137,32 @@ type publishTx struct {
 	args       [][]any
 	committed  bool
 	rolledBack bool
+	failCommit bool
 }
 
-func (t *publishTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (t *publishTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return t.db.QueryRow(ctx, sql, args...)
+}
+
+func (t *publishTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	t.stmts = append(t.stmts, sql)
 	t.args = append(t.args, args)
+	if strings.Contains(sql, "INSERT INTO oauthclients") {
+		// The client registration rides the publish transaction; the pool
+		// records it as it would, so db.clientID answers the next
+		// publish's lookup.
+		return t.db.Exec(ctx, sql, args...)
+	}
 	return pgconn.CommandTag{}, nil
 }
 
-func (t *publishTx) Commit(context.Context) error { t.committed = true; return nil }
+func (t *publishTx) Commit(context.Context) error {
+	if t.failCommit {
+		return fmt.Errorf("commit failed")
+	}
+	t.committed = true
+	return nil
+}
 
 func (t *publishTx) Rollback(context.Context) error {
 	if !t.committed {
