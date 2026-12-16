@@ -220,18 +220,10 @@ func TestPluginRotate_BootstrapIdentityConflict(t *testing.T) {
 	}
 }
 
-// enrollRowDB holds one plugins row with an outstanding token.
+// enrollRowDB notes which plugins row an enrolment binds its account to.
 type enrollRowDB struct {
 	recordingDB
-	row   string
 	bound string
-}
-
-func (d *enrollRowDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if strings.Contains(sql, "enroll_token_hash = NULL") && args[0].(string) != d.row {
-		return fakeRow{scan: func(...any) error { return pgx.ErrNoRows }}
-	}
-	return d.recordingDB.QueryRow(ctx, sql, args...)
 }
 
 func (d *enrollRowDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -244,19 +236,23 @@ func (d *enrollRowDB) Exec(ctx context.Context, sql string, args ...any) (pgconn
 // The operator mints a token for "search"; the plugin enrols under its account
 // name, "search-plugin".
 func TestPluginEnroll_AccountNameFindsThePluginRow(t *testing.T) {
-	db := &enrollRowDB{row: "search"}
+	db := &enrollRowDB{}
 	s := newPluginStore(db, slog.Default())
 	s.audit = db
+	token, err := s.IssueEnrollToken(context.Background(), "search")
+	if err != nil {
+		t.Fatal(err)
+	}
 	post := func(name string) int {
 		w := httptest.NewRecorder()
 		pluginEnrollHandler(s).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/plugin/enroll",
-			strings.NewReader(`{"name":"`+name+`","token":"t"}`)))
+			strings.NewReader(`{"name":"`+name+`","token":"`+token+`"}`)))
 		return w.Code
-	}
-	if code := post("search-plugin"); code != http.StatusOK || db.bound != "search" {
-		t.Errorf("search-plugin: code=%d, bound row %q, want 200 and search", code, db.bound)
 	}
 	if code := post("wiki-plugin"); code != http.StatusForbidden {
 		t.Errorf("another plugin with this token: code=%d, want 403", code)
+	}
+	if code := post("search-plugin"); code != http.StatusOK || db.bound != "search" {
+		t.Errorf("search-plugin: code=%d, bound row %q, want 200 and search", code, db.bound)
 	}
 }
