@@ -15,7 +15,8 @@
 //	wiki.save           { slug, body | source, remove_front_matter?, draft?, message? } -> { draft }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
-//	wiki.draft.publish  { draft }                     -> { ok: true }
+//	wiki.draft.publish  { draft }                     -> { ok: true }; an error when the
+//	                                                     draft conflicts (names the files) or the push did not land; the draft is kept
 //	wiki.draft.discard  { draft }                     -> { ok: true }
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
 //	wiki.draft.comments { draft }                     -> { comments: [...] }
@@ -48,7 +49,9 @@
 //	git (default):
 //	  WIKI_GIT_WORKTREE   — git plugin worktree name; "" = default branch.
 //	  Reloads when the git plugin publishes "git.changed" (on a pull that
-//	  advances the branch).
+//	  advances the branch, or a publish that lands). A publish reloads
+//	  itself too, so it reloads twice; harmless, as reload is an
+//	  incremental, atomic swap.
 //	server:
 //	  reads .md files from the omni server's Files store (same files as the
 //	  garnish file editor); no extra config required. Reloads on the Files

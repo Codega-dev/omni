@@ -5,7 +5,8 @@
 // os.ReadFile and which the pure-Go libraries don't support well.
 //
 // **invariant:** the main worktree (mainDir) is only ever
-// fast-forwarded from origin; the plugin never commits to it directly.
+// fast-forwarded from origin (or reset to origin's branch); the plugin never
+// commits to it directly. Merge commits it makes are pushed at once, or undone.
 // Edits go to draft worktrees, each on a branch under DraftPrefix.
 package gitrepo
 
@@ -69,6 +70,7 @@ type WriteResult struct {
 // MergeResult is returned from Merge. On success Merged is true and
 // Commit holds the merge commit; on conflict Conflict is true and Files
 // lists the conflicted paths (the merge is aborted, leaving main clean).
+// A push failure is an error, never a MergeResult (main is reset to origin).
 type MergeResult struct {
 	Merged   bool     `json:"merged"`
 	Commit   string   `json:"commit,omitempty"`

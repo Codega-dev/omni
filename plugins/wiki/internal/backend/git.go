@@ -193,11 +193,39 @@ func (g *GitContentSource) CreateDraft(ctx context.Context, name string) (Draft,
 	return Draft{ID: resp.Worktree, Name: name}, nil
 }
 
+// PublishDraft merges the draft into the default branch through the git
+// plugin and deletes it once the merge has landed.
+//
+// **Requires:** draftID names an existing draft.
+// **Ensures:** nil only when the git plugin reports the merge landed (merged
+// and pushed to origin); the draft is then deleted.
+// **On conflict:** returns an error naming the conflicted files; main is left
+// clean and the draft is kept.
+// **On any other failure (including a rejected push):** returns the git
+// plugin's error; the draft is kept.
 func (g *GitContentSource) PublishDraft(ctx context.Context, draftID string) error {
-	return g.call(ctx, "git.worktrees.merge", map[string]any{
+	var res struct {
+		Merged   bool     `json:"merged"`
+		Conflict bool     `json:"conflict"`
+		Files    []string `json:"files"`
+	}
+	if err := g.call(ctx, "git.worktrees.merge", map[string]any{
 		"worktree":     draftID,
 		"delete_after": true,
-	}, nil)
+	}, &res); err != nil {
+		return err
+	}
+	if res.Conflict {
+		if len(res.Files) == 0 {
+			return fmt.Errorf("wikigit: publish %q conflicts with the published pages; the draft was kept", draftID)
+		}
+		return fmt.Errorf("wikigit: publish %q conflicts with the published pages in %s; the draft was kept",
+			draftID, strings.Join(res.Files, ", "))
+	}
+	if !res.Merged {
+		return fmt.Errorf("wikigit: publish %q: the git plugin did not report a merge; the draft was kept", draftID)
+	}
+	return nil
 }
 
 func (g *GitContentSource) DiscardDraft(ctx context.Context, draftID string) error {

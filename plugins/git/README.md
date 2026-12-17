@@ -52,7 +52,14 @@ it never trusts identity from the request body.
 ## v1 cuts
 
 - **Conflicts fail.** A merge conflict aborts (main stays clean) and
-  returns the conflicted files; resolution is out of band.
+  returns the conflicted files; the draft is kept; resolution is out of band.
+- **Publish is all-or-nothing.** A merge first fetches origin and puts the
+  main checkout level with origin's default branch (the checkout never holds
+  local-only work, so a reset loses nothing), then merges and pushes. If the
+  push fails, main is reset to origin, the draft and its worktree are kept
+  (even with `delete_after`), and the call returns an error saying the publish
+  did not land. A merge that lands also publishes `git.changed`, because the
+  timed pull would see nothing new.
 - **Drafts are public** — no per-user scoping yet (identity is still
   recorded as the commit author).
 - **No garbage collection** of stale worktrees yet.

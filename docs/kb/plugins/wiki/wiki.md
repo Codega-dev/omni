@@ -31,6 +31,12 @@ plugin for storage, with the server authenticating the hop.
   file already has front matter (send it as `source`); the content must
   be non-empty. A body that opens with `---` in a file with no front matter is
   written as is and may read back as front matter (known ambiguity).
+- `wiki.draft.publish { draft }` — merge the draft into the default branch and
+  push it. A conflict is an error that names the conflicted files; a push that
+  did not land is an error too. Either way the draft is kept and the published
+  pages unchanged. On success the answer is `{ "ok": true }`, the plugin
+  reloads, and the git plugin's `git.changed` triggers a second, harmless
+  reload.
 - `wiki.refresh {}` — rebuild from the backend now.
 
 There is no API key to manage: the plugin runs on the server's host and

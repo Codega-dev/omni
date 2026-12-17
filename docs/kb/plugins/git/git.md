@@ -20,8 +20,11 @@ rejected. Commit authorship comes from the server-vouched identity
   worktree branches off the default branch and returns the new worktree id.
 - `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
   `git.worktrees.delete { worktree }`, `git.worktrees.merge { worktree,
-  delete_after? }` — draft lifecycle. A merge conflict aborts (main stays
-  clean) and returns the conflicted files; resolution is out of band.
+  delete_after? }` — draft lifecycle. A merge first fetches origin and
+  levels main with it. A conflict aborts (main stays clean) and returns the
+  conflicted files; resolution is out of band. A failed push resets main to
+  origin and returns an error; the draft is kept either way. A merge that
+  lands publishes `git.changed`, as a pull that advances the branch does.
 
 File content is base64 in both directions, so any file type round-trips
 byte-exact. Draft branches push to origin under a configurable prefix
