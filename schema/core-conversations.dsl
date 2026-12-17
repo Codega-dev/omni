@@ -8,9 +8,9 @@
 # kept in the person's personal group; the chat plugin implements the
 # streaming workflow on top (see docs/kb/tickets.md).
 #
-# What is NOT here: the Chats and CommentDetails blocks the chat plugin's
-# fragment declares. A fragment that declares a block takes it from its
-# owner, so core declares neither name.
+# What is NOT here: the Chats and CommentDetails blocks mci's fragment
+# declares. A fragment that declares a block takes it from its owner, so
+# core declares neither name.
 
 ticket Conversations {
   model             text         ?                "The model id for the next turn; empty = the configured default"
@@ -26,9 +26,9 @@ ticket Conversations {
 # draft_body and thinking, and an audited table would stamp a compliance
 # row per rewrite. The audit trail keeps the two rows that matter — the
 # comment's empty-body insert and its one final body write (TicketComments
-# is @audit); this table is the live working set. Only the chat plugin
-# writes turn rows, under its own key; people hold read and subscribe,
-# never write.
+# is @audit); this table is the live working set. Turn rows are written
+# by the plugins that run model turns, each under its own key; people
+# hold read and subscribe, never write.
 table TicketCommentTurns {
   id                    uuid  pk  default(gen_random_uuid())             "Turn row id"
   group_id              uuid      ->Groups.id  filter                    "Required by @scoped"
