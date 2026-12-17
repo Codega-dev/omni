@@ -286,13 +286,16 @@ func (g *gqlStore) RecordRun(ctx context.Context, r runRecord) error {
 		input["dataThrough"] = r.DataThrough
 	}
 	var out struct {
-		CreateWarehouseRuns []struct {
+		CreateWarehouseRuns *struct {
 			ID string `json:"id"`
 		} `json:"createWarehouseRuns"`
 	}
 	if err := g.client.Mutation(ctx, createWarehouseRunsDoc,
 		map[string]any{"input": input}, &out); err != nil {
 		return fmt.Errorf("createWarehouseRuns: %w", err)
+	}
+	if out.CreateWarehouseRuns == nil || out.CreateWarehouseRuns.ID == "" {
+		return fmt.Errorf("createWarehouseRuns: no row returned")
 	}
 	return nil
 }
