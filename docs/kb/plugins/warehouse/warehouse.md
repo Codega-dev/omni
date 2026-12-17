@@ -108,6 +108,58 @@ Invented example (the valid case, also used in the tests):
 [{"name": "sample_counts", "metric": "samples", "group_id": "3f2a9c4e-8b1d-4e6f-a2c7-5d9e0b1f4a6c", "period": "month", "source": {"kind": "file", "path": "/var/lib/omni-warehouse/sample-counts.csv", "columns": {"customer": "Company Name", "sample_type": "Sample Type", "day": "Created At Month", "value": "#4"}}}]
 ```
 
+## CSV source
+
+A CSV source is a file export read by the `source` package. Accepted shape:
+a UTF-8 file, optionally with a leading byte-order mark; a header row on
+line 1; data records with comma separation and lazy quotes off. Header names
+are compared after trimming spaces and ignoring case. A column may be
+selected by header name or by `#<n>` (the n-th column, 1-based).
+
+Rules:
+- The file is opened and parsed on every read; an open failure is
+  `<path>: <os error>`.
+- A leading UTF-8 byte-order mark is stripped once. `encoding/csv` reads the
+  rest (comma separator, `LazyQuotes` off, `FieldsPerRecord` -1); a
+  `csv.ParseError` becomes `<path>: line <n>: <its Err>`. Blank lines are
+  skipped. An empty file is `<path>: no header row`.
+- The first record is the header. Header names are compared after trimming
+  spaces, ignoring case.
+- Mappings resolve on every call: `#<n>` is the n-th column; `n` above the
+  column count is `<path>: column "<key>": the header has <m> columns`. Any
+  other value names the one header equal to it after trimming and ignoring
+  case; no match is `<path>: column "<key>": no header "<value>"`; several
+  matches are `<path>: column "<key>": header "<value>" appears <k> times; map
+  it by #<n>`.
+- A data record with a field count differing from the header's is
+  `<path>: line <n>: <k> fields, the header has <m>`.
+- Day: the cell trimmed, parsed by the first matching layout of
+  `2006-01-02 15:04:05`, `2006-01-02T15:04:05Z07:00` and `2006-01-02`;
+  the calendar date as written is used, ignoring time of day and offset.
+  Period `week` moves the day to that week's Monday; `month` to the first
+  of the month. A blank or unparsable day is
+  `<path>: line <n>: column "day": not a date`.
+- Value: the cell trimmed, every comma removed, parsed with
+  `strconv.ParseFloat`. A blank cell skips the record. An unparsable value,
+  NaN or infinity is `<path>: line <n>: column "value": not a number`. Zero
+  and negative values are kept.
+- Metric: the mapped `metric` cell trimmed, or the `metric` argument when no
+  metric column is mapped. A blank metric cell is
+  `<path>: line <n>: column "metric": blank`.
+- Dimensions: each mapped cell trimmed; an unmapped dimension or blank cell
+  is `""`. A mapped cell that is not valid UTF-8 is
+  `<path>: line <n>: column "<key>": not UTF-8`.
+- Records sharing an aligned day, metric and dimensions are summed in file
+  order.
+- `through` is the latest aligned day among records that produced a value,
+  whatever `since` is; zero when there are none.
+- `points` holds one point per key whose aligned day is on or after `since`
+  (a zero `since` means all), sorted by day, then metric, then Customer,
+  Product, SampleType, Scanner, Region, State, Country.
+- A file with a header and no data records returns no points, a zero
+  `through` and no error.
+- `ctx.Err()` is checked every 1000 records.
+
 ## Requirements
 
 ```omni-table
