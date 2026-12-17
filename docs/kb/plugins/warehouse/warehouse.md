@@ -201,6 +201,33 @@ rows read, rows written (inserted plus updated), rows deleted, `data_through`
 message (cut to 500 bytes) explaining a failure. The run is recorded even if
 the context is cancelled, with a 10 second timeout of its own.
 
+## Schedule
+
+The plugin checks the datasets at start and at the top of every hour.
+A dataset is due when it has no `ok` run, or its last `ok` run started
+before the latest `WAREHOUSE_SYNC_HOUR`:00 UTC at or before now. A
+failed or missed sync (omni down, tables not yet applied) is retried at
+the next hourly check; a `LastOK` error counts as due, and the sync
+then records the error. In one check, due datasets sync one after
+another in file order. One sync runs per dataset at a time: a check
+skips a dataset already syncing.
+
+## Handler
+
+`warehouse.sync` starts a dataset sync and replies at once, because a
+relayed call has 30 seconds and a full load can take longer.
+
+- Request: `{"dataset": "<name>"}`; unknown fields are ignored.
+- Reply: `{"dataset": "<name>", "started": true}`.
+- Refusals: `BAD_REQUEST` when the body is not `{"dataset": "<name>"}`
+  (or the name is empty after trimming); `NOT_FOUND` when no configured
+  dataset has that name; `BUSY` when that dataset is already syncing.
+
+The sync runs on the plugin's run context, so it outlives the call. The
+outcome is read from `WarehouseRuns` — the run row it records — not
+from the reply. Only `warehouse_admin` may invoke it: the engine checks
+the `invoke` grant before the call reaches the plugin.
+
 ## Requirements
 
 ```omni-table
