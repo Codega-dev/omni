@@ -1,0 +1,16 @@
+# Warehouse role templates: instantiated per group when the operator
+# enables the module for it (POST /plugins/enable {"id": "warehouse",
+# "group_id": ...}). Each section becomes a GroupRoles row named as given
+# with template "warehouse/<name>". Invoke lines name handlers the way
+# callers invoke them; "invoke <prefix>.*" expands to the announced
+# handlers under that prefix at instantiation and on re-sync.
+
+[warehouse_user]
+read metricpoints
+subscribe metricpoints
+read warehouseruns
+
+[warehouse_admin]
+read metricpoints
+subscribe metricpoints
+read warehouseruns
