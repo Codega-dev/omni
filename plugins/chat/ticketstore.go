@@ -132,6 +132,10 @@ type StreamingTurn struct {
 	TicketID  string
 	GroupID   string
 	DraftBody string
+	// AuthorID is the comment's author: the restart sweep ends only
+	// the rows the plugin's own user wrote, and a row whose comment
+	// has another author is left as it is.
+	AuthorID string
 }
 
 // TicketStore is the ticket path's persistence: the Conversations
@@ -570,9 +574,36 @@ func (s *graphQLTicketStore) StreamingTurns(ctx context.Context) ([]StreamingTur
 		nil, &out); err != nil {
 		return nil, fmt.Errorf("chat: streaming turns: %w", err)
 	}
+	if len(out.Rows) == 0 {
+		return []StreamingTurn{}, nil
+	}
+	// The comment's author: the sweep ends only the rows the plugin's
+	// own user wrote.
+	ids := make([]string, 0, len(out.Rows))
+	for _, r := range out.Rows {
+		ids = append(ids, r.CommentID)
+	}
+	var comments struct {
+		Rows []struct {
+			ID       string `json:"id"`
+			AuthorID string `json:"authorId"`
+		} `json:"ticketComments"`
+	}
+	if err := s.mutate(ctx,
+		`query($ids: [UUID!]!) { ticketComments(filter: {id: {_in: $ids}}) { id authorId } }`,
+		map[string]any{"ids": ids}, &comments); err != nil {
+		return nil, fmt.Errorf("chat: streaming turns authors: %w", err)
+	}
+	authorByComment := make(map[string]string, len(comments.Rows))
+	for _, c := range comments.Rows {
+		authorByComment[c.ID] = c.AuthorID
+	}
 	rows := make([]StreamingTurn, 0, len(out.Rows))
 	for _, r := range out.Rows {
-		rows = append(rows, StreamingTurn{ID: r.ID, CommentID: r.CommentID, TicketID: r.TicketID, GroupID: r.GroupID, DraftBody: r.DraftBody})
+		rows = append(rows, StreamingTurn{
+			ID: r.ID, CommentID: r.CommentID, TicketID: r.TicketID,
+			GroupID: r.GroupID, DraftBody: r.DraftBody, AuthorID: authorByComment[r.CommentID],
+		})
 	}
 	return rows, nil
 }

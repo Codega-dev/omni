@@ -578,10 +578,12 @@ func (s *server) turnStopTicket(ctx context.Context, req turnStopRequest, userID
 // ---- restart sweep -----------------------------------------------------------------
 
 // interruptTicketTurns is the ticket path's restart sweep: every turn
-// row a restart orphaned mid-stream writes its comment's body once from
-// the last draft, ends error with "interrupted by restart", clears the
-// draft, and a Conversations ticket moves from running back to idle. It
-// runs once at startup, next to interruptStreaming.
+// row a restart orphaned mid-stream whose comment the plugin's own user
+// wrote writes its comment's body once from the last draft, ends error
+// with "interrupted by restart", clears the draft, and a Conversations
+// ticket moves from running back to idle. A row whose comment has
+// another author is left as it is, and its ticket is not moved. It runs
+// once at startup, next to interruptStreaming.
 func (s *server) interruptTicketTurns(ctx context.Context) {
 	if s.tickets == nil {
 		return
@@ -591,7 +593,19 @@ func (s *server) interruptTicketTurns(ctx context.Context) {
 		log.Printf("chat: restart sweep: streaming turns: %v", err)
 		return
 	}
+	if len(rows) == 0 {
+		return
+	}
+	pluginUser, err := s.tickets.PluginUserID(ctx)
+	if err != nil {
+		log.Printf("chat: restart sweep: plugin user: %v", err)
+		return
+	}
+	ended := 0
 	for _, row := range rows {
+		if row.AuthorID != pluginUser {
+			continue
+		}
 		if werr := s.tickets.FailTurn(ctx, row.ID, row.CommentID, row.DraftBody, ticketInterruptedByRestart); werr != nil {
 			log.Printf("chat: restart sweep: turn %s: %v", row.ID, werr)
 		}
@@ -605,8 +619,9 @@ func (s *server) interruptTicketTurns(ctx context.Context) {
 				log.Printf("chat: restart sweep: ticket %s move to idle: %v", row.TicketID, err)
 			}
 		}
+		ended++
 	}
-	if len(rows) > 0 {
-		log.Printf("chat: restart sweep: marked %d streaming ticket turn(s) error", len(rows))
+	if ended > 0 {
+		log.Printf("chat: restart sweep: marked %d streaming ticket turn(s) error", ended)
 	}
 }

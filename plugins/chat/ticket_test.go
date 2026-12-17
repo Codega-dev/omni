@@ -133,15 +133,21 @@ func (f *fakeTickets) seedTicket(id, kind, state string) {
 	f.stateNames["st-"+state] = state
 }
 
-// seedStreamingTurn plants an orphaned streaming row: the restart sweep's
-// work list.
+// seedStreamingTurn plants an orphaned streaming row on a comment by
+// the plugin's own user: the restart sweep's work list.
 func (f *fakeTickets) seedStreamingTurn(ticketID, draft string) (string, string) {
+	return f.seedStreamingTurnAs(ticketID, draft, f.pluginUser)
+}
+
+// seedStreamingTurnAs plants an orphaned streaming row on a comment by
+// the given author.
+func (f *fakeTickets) seedStreamingTurnAs(ticketID, draft, authorID string) (string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	commentID := fmt.Sprintf("c-%d", len(f.comments)+1)
 	turnID := fmt.Sprintf("tr-%d", len(f.turns)+1)
 	f.comments = append(f.comments, fakeComment{
-		ID: commentID, TicketID: ticketID, AuthorID: f.pluginUser, Body: "",
+		ID: commentID, TicketID: ticketID, AuthorID: authorID, Body: "",
 	})
 	f.turns = append(f.turns, fakeTurn{
 		ID: turnID, CommentID: commentID, TicketID: ticketID, GroupID: "bg-1",
@@ -368,9 +374,16 @@ func (f *fakeTickets) StreamingTurns(ctx context.Context) ([]StreamingTurn, erro
 	var out []StreamingTurn
 	for _, tr := range f.turns {
 		if tr.Status == "streaming" {
+			author := ""
+			for _, c := range f.comments {
+				if c.ID == tr.CommentID {
+					author = c.AuthorID
+					break
+				}
+			}
 			out = append(out, StreamingTurn{
 				ID: tr.ID, CommentID: tr.CommentID, TicketID: tr.TicketID,
-				GroupID: tr.GroupID, DraftBody: tr.DraftBody,
+				GroupID: tr.GroupID, DraftBody: tr.DraftBody, AuthorID: author,
 			})
 		}
 	}
@@ -929,6 +942,47 @@ func TestTicketRestartSweep(t *testing.T) {
 	// Only the Conversations ticket crosses End turn back to idle.
 	if got, want := ft.movesSnapshot(), []string{"tk-1:running->idle"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("moves = %q, want %q", got, want)
+	}
+	for _, c := range ft.callLog() {
+		if c.Key != "plugin-key" {
+			t.Errorf("%s ran under %q, want the plugin key", c.Method, c.Key)
+		}
+	}
+}
+
+func TestTicketRestartSweepLeavesOtherAuthors(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-1", "conversations", "running")
+	ft.seedTicket("tk-2", "conversations", "running")
+	// One streaming row on a comment by the plugin's own user, one on a
+	// comment by another user.
+	c1, t1 := ft.seedStreamingTurn("tk-1", "mine")
+	c2, t2 := ft.seedStreamingTurnAs("tk-2", "theirs", "u-9")
+
+	srv := newTestServer(newFakeStore(), &fakeProvider{}, testConfig())
+	srv.tickets = ft
+
+	srv.interruptTicketTurns(context.Background())
+
+	// The plugin's own row ends error; its ticket moves back to idle.
+	turn1 := ft.turnByID(t1)
+	if turn1 == nil || turn1.Status != "error" || turn1.Error != ticketInterruptedByRestart || turn1.DraftBody != "" {
+		t.Errorf("turn %s = %+v, want error/interrupted by restart/cleared draft", t1, turn1)
+	}
+	if got := ft.bodyWritesFor(c1); len(got) != 1 || got[0] != "mine" {
+		t.Errorf("comment %s body writes = %q, want one %q", c1, got, "mine")
+	}
+	// The other author's row is left as it is: no terminal write, the
+	// draft stands, and its ticket is not moved.
+	turn2 := ft.turnByID(t2)
+	if turn2 == nil || turn2.Status != "streaming" || turn2.DraftBody != "theirs" {
+		t.Errorf("turn %s = %+v, want untouched streaming", t2, turn2)
+	}
+	if got := ft.bodyWritesFor(c2); len(got) != 0 {
+		t.Errorf("comment %s body writes = %q, want none", c2, got)
+	}
+	if got, want := ft.movesSnapshot(), []string{"tk-1:running->idle"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want only the plugin's own ticket", got)
 	}
 	for _, c := range ft.callLog() {
 		if c.Key != "plugin-key" {
