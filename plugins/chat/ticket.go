@@ -41,6 +41,12 @@ const (
 	// ticketInterruptedByRestart is the error text the restart sweep
 	// stamps on turn rows still streaming from before the restart.
 	ticketInterruptedByRestart = "interrupted by restart"
+
+	// unansweredToolCall is the text the ticket path answers an
+	// assistant tool call with when no tool row in the thread ever
+	// carried its result: the provider requires an answer for every
+	// call, and the row that would have carried it never landed.
+	unansweredToolCall = "No result: the call did not finish."
 )
 
 // ---- chat.conversation.create ---------------------------------------------------
@@ -326,6 +332,12 @@ func isUserComment(item ThreadItem) bool {
 // row names its comment's role, and the reply comment being streamed is
 // not context. Images and their notes come from extras, keyed by the
 // comment id.
+//
+// Every tool call of an assistant message that no tool row anywhere in
+// the thread answers is answered with a synthetic tool message — the
+// text above — so the provider never sees a call without an answer.
+// The owed answers ride after the assistant message and the tool rows
+// that follow it; nothing is written to the store for them.
 func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadItem, extras map[string]rowExtras, replyCommentID string) []provider.Message {
 	var out []provider.Message
 	if strings.TrimSpace(configuredSystem) != "" {
@@ -334,6 +346,17 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 	if strings.TrimSpace(turnSystem) != "" {
 		out = append(out, provider.Message{Role: "system", Content: turnSystem})
 	}
+	// The calls a tool row anywhere in the thread answers, including a
+	// row the context skips.
+	answered := map[string]bool{}
+	for _, item := range thread {
+		if item.Role == "tool" && item.ToolCallID != "" {
+			answered[item.ToolCallID] = true
+		}
+	}
+	// pending holds the answers owed to the assistant message just
+	// added; they land before the next message that is not a tool row.
+	var pending []provider.Message
 	for _, item := range thread {
 		if item.CommentID == replyCommentID || item.Status == "streaming" {
 			continue
@@ -342,6 +365,12 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 		if role == "" {
 			role = "user"
 		}
+		if role == "tool" {
+			out = append(out, provider.Message{Role: "tool", Content: item.Body, ToolCallID: item.ToolCallID})
+			continue
+		}
+		out = append(out, pending...)
+		pending = nil
 		m := provider.Message{Role: role, Content: item.Body}
 		switch role {
 		case "assistant":
@@ -351,8 +380,11 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 					m.ToolCalls = calls
 				}
 			}
-		case "tool":
-			m.ToolCallID = item.ToolCallID
+			for _, call := range m.ToolCalls {
+				if call.ID != "" && !answered[call.ID] {
+					pending = append(pending, provider.Message{Role: "tool", ToolCallID: call.ID, Content: unansweredToolCall})
+				}
+			}
 		case "user":
 			if ex, ok := extras[item.CommentID]; ok {
 				for _, note := range ex.Notes {
@@ -367,6 +399,7 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 		}
 		out = append(out, m)
 	}
+	out = append(out, pending...)
 	return out
 }
 

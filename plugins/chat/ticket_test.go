@@ -991,6 +991,96 @@ func TestTicketRestartSweepLeavesOtherAuthors(t *testing.T) {
 	}
 }
 
+func TestTicketThreadAnswersUnfinishedToolCalls(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-1", "conversations", "idle")
+	ctx := plugin.WithCallerToken(humanCtx("u-1", "bg-1", nil, nil), "caller-tok")
+
+	// The thread so far: the person's message, an assistant message
+	// with two tool calls, and the tool row answering the first call.
+	cUser, err := ft.InsertPersonComment(ctx, "tk-1", "pg-1", "u-1", "read both")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cAsst, err := ft.InsertPersonComment(ctx, "tk-1", "pg-1", ft.pluginUser, "let me read both files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cTool, err := ft.InsertPersonComment(ctx, "tk-1", "pg-1", "u-1", "file contents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ft.mu.Lock()
+	ft.turns = append(ft.turns,
+		fakeTurn{ID: "tr-1", CommentID: cUser, TicketID: "tk-1", GroupID: "bg-1", Turn: 1, Role: "user", Status: "done"},
+		fakeTurn{ID: "tr-2", CommentID: cAsst, TicketID: "tk-1", GroupID: "bg-1", Turn: 2, Role: "assistant", Status: "done",
+			ToolCallsJSON: `[{"id":"call-1","function":{"name":"read_file","arguments":"{}"}},{"id":"call-2","function":{"name":"read_file","arguments":"{}"}}]`},
+		fakeTurn{ID: "tr-3", CommentID: cTool, TicketID: "tk-1", GroupID: "bg-1", Turn: 3, Role: "tool", Status: "done",
+			ToolCallID: "call-1", ToolName: "read_file", ToolOutput: "file contents", ToolOutcome: "ok"},
+	)
+	ft.mu.Unlock()
+
+	prov := &fakeProvider{result: provider.Result{Content: "done", FinishReason: "stop"}}
+	srv := newTestServer(newFakeStore(), prov, testConfig())
+	srv.tickets = ft
+	pub := &fakePublisher{}
+	srv.publish = pub.publish
+
+	out, err := srv.turnStart(ctx, []byte(`{"ticket_id":"tk-1","content":"thanks"}`))
+	if err != nil {
+		t.Fatalf("turnStart: %v", err)
+	}
+	var resp struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, "worker terminal write", func() bool { return len(ft.bodyWritesFor(resp.MessageID)) == 1 })
+
+	// The provider saw the call-1 tool row, then the owed answer to
+	// call-2 right after it, then the new message.
+	var rows []provider.Message
+	for _, m := range prov.lastMessages {
+		if m.Role != "system" {
+			rows = append(rows, m)
+		}
+	}
+	if len(rows) != 5 {
+		t.Fatalf("messages = %+v, want 5 rows", rows)
+	}
+	if rows[0].Role != "user" || rows[0].Content != "read both" {
+		t.Errorf("first row = %+v", rows[0])
+	}
+	if rows[1].Role != "assistant" || len(rows[1].ToolCalls) != 2 {
+		t.Errorf("assistant row = %+v", rows[1])
+	}
+	if rows[2].Role != "tool" || rows[2].ToolCallID != "call-1" || rows[2].Content != "file contents" {
+		t.Errorf("tool row = %+v", rows[2])
+	}
+	if rows[3].Role != "tool" || rows[3].ToolCallID != "call-2" || rows[3].Content != unansweredToolCall {
+		t.Errorf("owed answer = %+v", rows[3])
+	}
+	if rows[4].Role != "user" || rows[4].Content != "thanks" {
+		t.Errorf("last row = %+v", rows[4])
+	}
+
+	// Nothing was written to the store for the owed answer: no turn
+	// row carries call-2, and the thread holds only the planted rows
+	// plus turnStart's two.
+	for _, tr := range ft.turnsSnapshot() {
+		if tr.ToolCallID == "call-2" {
+			t.Errorf("turn row %+v written for the owed answer", tr)
+		}
+	}
+	if n := len(ft.commentsSnapshot()); n != 5 {
+		t.Errorf("comments = %d, want 5", n)
+	}
+	if n := len(ft.turnsSnapshot()); n != 5 {
+		t.Errorf("turns = %d, want 5", n)
+	}
+}
+
 func TestConversationCreate(t *testing.T) {
 	ft := newFakeTickets(t)
 	srv := newTestServer(newFakeStore(), &fakeProvider{}, testConfig())
