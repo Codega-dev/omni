@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"example.com/omni/plugin"
 )
@@ -34,6 +36,14 @@ type fakeImports struct {
 	// importTurns are the turn rows the copy wrote, in insert order,
 	// with every fact the handler handed down.
 	importTurns []ImportTurn
+
+	// holdNext makes the next ListUserSessions call for u-1 signal
+	// holdEntered and block until holdRelease closes, with the person's
+	// import lock taken: a test holds one import inside its copy while
+	// another runs. One-shot.
+	holdNext    bool
+	holdEntered chan struct{}
+	holdRelease chan struct{}
 }
 
 func newFakeImports(t *testing.T) *fakeImports {
@@ -79,6 +89,18 @@ func (f *fakeImports) transcriptSnapshot() ([]ImportSession, map[string][]Import
 func (f *fakeImports) ListUserSessions(ctx context.Context, userID string) ([]ImportSession, error) {
 	f.rec("ListUserSessions", ctx, userID)
 	f.mu.Lock()
+	hold := f.holdNext && userID == "u-1"
+	if hold {
+		f.holdNext = false
+	}
+	f.mu.Unlock()
+	if hold {
+		// Held outside the fake's lock: the other runs go on while
+		// this one waits.
+		close(f.holdEntered)
+		<-f.holdRelease
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []ImportSession
 	for _, s := range f.sessions {
@@ -108,6 +130,9 @@ func (f *fakeImports) TicketBySourceSession(ctx context.Context, sessionID strin
 	return &cp, nil
 }
 
+// TicketTurns is the test-side read of a ticket's turn rows: the copy
+// itself reads them through TicketCopiedTurns, and a test asserts the
+// rows a run left with this.
 func (f *fakeImports) TicketTurns(ctx context.Context, ticketID string) (count, maxTurn int, err error) {
 	f.rec("TicketTurns", ctx, ticketID)
 	f.mu.Lock()
@@ -121,6 +146,22 @@ func (f *fakeImports) TicketTurns(ctx context.Context, ticketID string) (count, 
 		}
 	}
 	return count, maxTurn, nil
+}
+
+func (f *fakeImports) TicketCopiedTurns(ctx context.Context, ticketID string) (copied int, hasLive bool, err error) {
+	f.rec("TicketCopiedTurns", ctx, ticketID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, tr := range f.turns {
+		if tr.TicketID == ticketID {
+			if strings.TrimSpace(tr.SourceCreatedAt) != "" {
+				copied++
+			} else {
+				hasLive = true
+			}
+		}
+	}
+	return copied, hasLive, nil
 }
 
 func (f *fakeImports) ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error) {
@@ -155,6 +196,7 @@ func (f *fakeImports) InsertImportTurn(ctx context.Context, t ImportTurn) (strin
 		ToolCallID: t.ToolCallID, ToolOutcome: t.ToolOutcome,
 		Error: t.Error, InputTokens: t.InputTokens, OutputTokens: t.OutputTokens,
 		CostCents: t.CostCents, FinishReason: t.FinishReason,
+		SourceCreatedAt: t.SourceCreatedAt,
 	})
 	f.importTurns = append(f.importTurns, t)
 	return id, nil
@@ -299,8 +341,8 @@ func TestImportCopiesSession(t *testing.T) {
 		t.Errorf("second person comment = %+v", comments[2])
 	}
 
-	// The turn rows: turn is the message's seq, so the thread order
-	// is the old order, and every fact copied.
+	// The turn rows: turn is the message's position in the copy order
+	// — seq, then created_at, then id — and every fact copied.
 	if len(fi.importTurns) != 3 {
 		t.Fatalf("import turns = %d, want 3", len(fi.importTurns))
 	}
@@ -388,8 +430,8 @@ func TestImportCopiesSession(t *testing.T) {
 func TestImportIsIdempotent(t *testing.T) {
 	fi := newFakeImports(t)
 	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
-		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "hello"},
-		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "hi"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "hello", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "hi", CreatedAt: "2024-01-01T00:00:01Z"},
 	)
 	srv, _ := newImportServer(t, fi)
 
@@ -423,13 +465,15 @@ func TestImportIsIdempotent(t *testing.T) {
 func TestImportResumesPartialCopy(t *testing.T) {
 	fi := newFakeImports(t)
 	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
-		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one"},
-		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "two"},
-		ImportMessage{ID: "m-3", SessionID: "s-1", Seq: 3, Role: "user", Status: "done", Content: "three"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "two", CreatedAt: "2024-01-01T00:00:01Z"},
+		ImportMessage{ID: "m-3", SessionID: "s-1", Seq: 3, Role: "user", Status: "done", Content: "three", CreatedAt: "2024-01-01T00:00:02Z"},
 	)
-	// An earlier run copied seq 1 before stopping part-way.
+	// An earlier run copied seq 1 before stopping part-way: its turn
+	// row carries the original time, a copied row.
 	fi.plantTicket("s-1", "tk-x", "pg-1", fakeTurn{
 		ID: "tr-old", TicketID: "tk-x", Turn: 1, Role: "user", Status: "done",
+		SourceCreatedAt: "2024-01-01T00:00:00Z",
 	})
 
 	srv, _ := newImportServer(t, fi)
@@ -508,12 +552,13 @@ func TestPendingReport(t *testing.T) {
 		ImportMessage{ID: "m-5", SessionID: "s-4", Seq: 1, Role: "user", Status: "done", Content: "e"},
 	)
 	// u-1's s-1 is fully copied; u-3's session is fully copied too.
+	// A copied turn row carries the original time.
 	fi.plantTicket("s-1", "tk-1", "pg-1",
-		fakeTurn{ID: "tr-1", TicketID: "tk-1", Turn: 1, Role: "user", Status: "done"},
-		fakeTurn{ID: "tr-2", TicketID: "tk-1", Turn: 2, Role: "assistant", Status: "done"},
+		fakeTurn{ID: "tr-1", TicketID: "tk-1", Turn: 1, Role: "user", Status: "done", SourceCreatedAt: "2024-01-01T00:00:00Z"},
+		fakeTurn{ID: "tr-2", TicketID: "tk-1", Turn: 2, Role: "assistant", Status: "done", SourceCreatedAt: "2024-01-01T00:00:01Z"},
 	)
 	fi.plantTicket("s-4", "tk-4", "pg-3",
-		fakeTurn{ID: "tr-4", TicketID: "tk-4", Turn: 1, Role: "user", Status: "done"},
+		fakeTurn{ID: "tr-4", TicketID: "tk-4", Turn: 1, Role: "user", Status: "done", SourceCreatedAt: "2024-01-04T00:00:00Z"},
 	)
 
 	srv, _ := newImportServer(t, fi)
@@ -538,5 +583,277 @@ func TestPendingReport(t *testing.T) {
 	}
 	if u2.UserID != "u-2" || u2.Sessions != 1 || u2.Copied != 0 || u2.Pending != 1 {
 		t.Errorf("u-2 row = %+v", u2)
+	}
+}
+
+// TestImportCopiesSeqZeroAndSharedSeqs: the copy order is seq, then
+// created_at, then id. Seq 0 is a message like any other, and messages
+// sharing a seq keep the old order by time and then by id. Turn is the
+// message's position in that order, from 1.
+func TestImportCopiesSeqZeroAndSharedSeqs(t *testing.T) {
+	fi := newFakeImports(t)
+	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-b", SessionID: "s-1", Seq: 0, Role: "user", Status: "done", Content: "zero", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-a", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one", CreatedAt: "2024-01-01T00:00:02Z"},
+		ImportMessage{ID: "m-c", SessionID: "s-1", Seq: 1, Role: "assistant", Status: "done", Content: "shared early", CreatedAt: "2024-01-01T00:00:01Z"},
+		ImportMessage{ID: "m-d", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "shared late", CreatedAt: "2024-01-01T00:00:02Z"},
+	)
+	srv, _ := newImportServer(t, fi)
+	if reply := runImport(t, srv); reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
+		t.Fatalf("reply = %+v", reply)
+	}
+	// The copy order: m-b (seq 0), m-c (seq 1, earlier), m-a (seq 1,
+	// 00:00:02, id m-a), m-d (seq 1, 00:00:02, id m-d).
+	want := []struct {
+		body string
+		turn int
+	}{
+		{"zero", 1},
+		{"shared early", 2},
+		{"one", 3},
+		{"shared late", 4},
+	}
+	comments := fi.commentsSnapshot()
+	if len(comments) != 4 || len(fi.importTurns) != 4 {
+		t.Fatalf("comments = %d, turns = %d, want 4 each", len(comments), len(fi.importTurns))
+	}
+	for i, w := range want {
+		if comments[i].Body != w.body {
+			t.Errorf("comment %d = %q, want %q", i, comments[i].Body, w.body)
+		}
+		tr := fi.importTurns[i]
+		if tr.Turn != w.turn || tr.CommentID != comments[i].ID {
+			t.Errorf("turn %d = %+v, want turn %d on comment %s", i, tr, w.turn, comments[i].ID)
+		}
+	}
+	if fi.importTurns[0].SourceCreatedAt != "2024-01-01T00:00:00Z" {
+		t.Errorf("seq 0 turn source_created_at = %q", fi.importTurns[0].SourceCreatedAt)
+	}
+}
+
+// TestImportAfterContinuedChat: a session fully copied, then the person
+// continues the chat on the ticket — the ticket path writes a live turn
+// row with no source_created_at. A later import finds the copy complete
+// and skips: the live row is left where it is and nothing is written
+// again.
+func TestImportAfterContinuedChat(t *testing.T) {
+	fi := newFakeImports(t)
+	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "two", CreatedAt: "2024-01-01T00:00:01Z"},
+	)
+	srv, _ := newImportServer(t, fi)
+	if reply := runImport(t, srv); reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
+		t.Fatalf("first reply = %+v", reply)
+	}
+	tk := fi.ticketsBySource["s-1"].ID
+	// The person continues the chat: a live turn row, no source time.
+	fi.mu.Lock()
+	fi.turns = append(fi.turns, fakeTurn{ID: "tr-live", TicketID: tk, Turn: 3, Role: "user", Status: "done"})
+	fi.mu.Unlock()
+
+	reply := runImport(t, srv)
+	if reply.Copied != 0 || reply.Skipped != 1 || len(reply.Failed) != 0 {
+		t.Fatalf("second reply = %+v, want skipped", reply)
+	}
+	if n := countCalls(fi.callLog(), "CreateImportTicket"); n != 1 {
+		t.Errorf("CreateImportTicket calls = %d, want 1", n)
+	}
+	if n := len(fi.importTurns); n != 2 {
+		t.Errorf("import turns = %d, want 2: nothing written again", n)
+	}
+	if n := len(fi.commentsSnapshot()); n != 2 {
+		t.Errorf("comments = %d, want 2: nothing written again", n)
+	}
+}
+
+// TestImportIncompleteAndContinued: an earlier run copied part of a
+// session, then the person continued the chat on the ticket and the
+// ticket path wrote a live turn row at the next position. The copy can
+// no longer place the remaining messages, so it fails without writing
+// anything, and the report carries the ticket's copied-row count.
+func TestImportIncompleteAndContinued(t *testing.T) {
+	fi := newFakeImports(t)
+	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "two", CreatedAt: "2024-01-01T00:00:01Z"},
+		ImportMessage{ID: "m-3", SessionID: "s-1", Seq: 3, Role: "user", Status: "done", Content: "three", CreatedAt: "2024-01-01T00:00:02Z"},
+	)
+	// An earlier run copied message 1 before stopping part-way; the
+	// person then continued the chat.
+	fi.plantTicket("s-1", "tk-x", "pg-1",
+		fakeTurn{ID: "tr-old", TicketID: "tk-x", Turn: 1, Role: "user", Status: "done", SourceCreatedAt: "2024-01-01T00:00:00Z"},
+		fakeTurn{ID: "tr-live", TicketID: "tk-x", Turn: 2, Role: "user", Status: "done"},
+	)
+	srv, _ := newImportServer(t, fi)
+	reply := runImport(t, srv)
+	if reply.Copied != 0 || reply.Skipped != 0 || len(reply.Failed) != 1 {
+		t.Fatalf("reply = %+v, want the session failed", reply)
+	}
+	if f := reply.Failed[0]; f.SessionID != "s-1" || f.Messages != 3 || f.Copied != 1 {
+		t.Errorf("failure = %+v, want {s-1, 3 messages, 1 copied}", f)
+	}
+	if n := len(fi.importTurns); n != 0 {
+		t.Errorf("import turns = %d, want 0: nothing written", n)
+	}
+	if n := len(fi.commentsSnapshot()); n != 0 {
+		t.Errorf("comments = %d, want 0: nothing written", n)
+	}
+}
+
+// TestImportReusesCommentWithoutTurn: an earlier run wrote a message's
+// comment and stopped before its turn row. The next run gives that
+// comment its turn row instead of writing the comment a second time.
+func TestImportReusesCommentWithoutTurn(t *testing.T) {
+	fi := newFakeImports(t)
+	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "assistant", Status: "done", Content: "two", CreatedAt: "2024-01-01T00:00:01Z"},
+	)
+	// An earlier run created the ticket and wrote message 1's comment
+	// but died before its turn row: the ticket exists, no copied turn
+	// row, and the thread holds one comment without a turn row.
+	fi.plantTicket("s-1", "tk-x", "pg-1")
+	fi.mu.Lock()
+	fi.comments = append(fi.comments, fakeComment{ID: "c-orphan", TicketID: "tk-x", AuthorID: "u-1", Body: "one", InsertBody: "one"})
+	fi.mu.Unlock()
+
+	srv, _ := newImportServer(t, fi)
+	if reply := runImport(t, srv); reply.Copied != 1 || reply.Skipped != 0 || len(reply.Failed) != 0 {
+		t.Fatalf("reply = %+v", reply)
+	}
+	// The orphan comment got its turn row; message 2's comment is new.
+	// Two comments in all, not three.
+	comments := fi.commentsSnapshot()
+	if len(comments) != 2 {
+		t.Fatalf("comments = %d, want 2: the orphan is reused, not rewritten", len(comments))
+	}
+	if comments[0].ID != "c-orphan" || comments[0].Body != "one" {
+		t.Errorf("first comment = %+v, want the orphan", comments[0])
+	}
+	if len(fi.importTurns) != 2 {
+		t.Fatalf("import turns = %d, want 2", len(fi.importTurns))
+	}
+	if fi.importTurns[0].Turn != 1 || fi.importTurns[0].CommentID != "c-orphan" {
+		t.Errorf("first turn = %+v, want turn 1 on the orphan comment", fi.importTurns[0])
+	}
+	if fi.importTurns[1].Turn != 2 || fi.importTurns[1].CommentID != comments[1].ID {
+		t.Errorf("second turn = %+v, want turn 2 on the new comment", fi.importTurns[1])
+	}
+}
+
+// TestImportSerializedPerPerson: two imports for one person run one
+// after the other inside the plugin process — the second waits for the
+// first to finish and then sees the copy it made — while an import for
+// another person runs while the first is still held.
+func TestImportSerializedPerPerson(t *testing.T) {
+	fi := newFakeImports(t)
+	fi.holdNext = true
+	fi.holdEntered = make(chan struct{})
+	fi.holdRelease = make(chan struct{})
+	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "hello", CreatedAt: "2024-01-01T00:00:00Z"},
+	)
+	fi.seedSession(ImportSession{ID: "s-2", UserID: "u-2", Title: "other chat", CreatedAt: "2024-01-02T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-2", Seq: 1, Role: "user", Status: "done", Content: "hi", CreatedAt: "2024-01-02T00:00:00Z"},
+	)
+	srv, _ := newImportServer(t, fi)
+
+	// Run A: u-1's import, held inside the copy with the person's
+	// import lock taken.
+	doneA := make(chan importReply, 1)
+	go func() {
+		out, err := srv.conversationsImport(importCtx(), []byte(`{}`))
+		if err != nil {
+			t.Errorf("import A: %v", err)
+			return
+		}
+		var r importReply
+		if err := json.Unmarshal(out, &r); err != nil {
+			t.Errorf("import A reply: %v", err)
+			return
+		}
+		doneA <- r
+	}()
+	<-fi.holdEntered
+
+	// Run B: the same person. It waits on the person's lock, not on
+	// the copy: the one-shot hold is spent, so once it gets the lock it
+	// reads and copies freely.
+	doneB := make(chan importReply, 1)
+	go func() {
+		out, err := srv.conversationsImport(importCtx(), []byte(`{}`))
+		if err != nil {
+			t.Errorf("import B: %v", err)
+			return
+		}
+		var r importReply
+		if err := json.Unmarshal(out, &r); err != nil {
+			t.Errorf("import B reply: %v", err)
+			return
+		}
+		doneB <- r
+	}()
+
+	// While A holds the copy, B has not read u-1's sessions: it waits
+	// on the lock.
+	time.Sleep(100 * time.Millisecond)
+	u1Reads := 0
+	for _, c := range fi.callLog() {
+		if c.Method == "ListUserSessions" && c.Detail == "u-1" {
+			u1Reads++
+		}
+	}
+	if u1Reads != 1 {
+		t.Errorf("u-1 session reads while A holds the copy = %d, want 1: B is not waiting on the person's lock", u1Reads)
+	}
+
+	// Run C: another person runs while A is still held.
+	doneC := make(chan importReply, 1)
+	go func() {
+		ctx := plugin.WithCallerToken(humanCtx("u-2", "bg-1", nil, nil), "caller-tok-2")
+		out, err := srv.conversationsImport(ctx, []byte(`{}`))
+		if err != nil {
+			t.Errorf("import C: %v", err)
+			return
+		}
+		var r importReply
+		if err := json.Unmarshal(out, &r); err != nil {
+			t.Errorf("import C reply: %v", err)
+			return
+		}
+		doneC <- r
+	}()
+	select {
+	case r := <-doneC:
+		if r.Copied != 1 || r.Skipped != 0 || len(r.Failed) != 0 {
+			t.Errorf("import C reply = %+v, want it to copy s-2 while A is held", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("another person's import waits on the held one")
+	}
+
+	// Release A; B then finishes on the copy A made.
+	close(fi.holdRelease)
+	select {
+	case r := <-doneA:
+		if r.Copied != 1 || r.Skipped != 0 || len(r.Failed) != 0 {
+			t.Errorf("import A reply = %+v, want it to copy s-1", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("import A did not finish")
+	}
+	select {
+	case r := <-doneB:
+		if r.Copied != 0 || r.Skipped != 1 || len(r.Failed) != 0 {
+			t.Errorf("import B reply = %+v, want skipped: A's copy is done", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("import B did not finish")
+	}
+	// One ticket per session, none twice: without the lock B would
+	// have created a second ticket for s-1 beside A's.
+	if n := countCalls(fi.callLog(), "CreateImportTicket"); n != 2 {
+		t.Errorf("tickets created = %d, want 2: one per session, none twice", n)
 	}
 }

@@ -890,24 +890,25 @@ func (s *graphQLTicketStore) TicketBySourceSession(ctx context.Context, sessionI
 	return &ImportTicketRef{ID: out.Tickets[0].ID, GroupID: out.Tickets[0].GroupID}, nil
 }
 
-func (s *graphQLTicketStore) TicketTurns(ctx context.Context, ticketID string) (count, maxTurn int, err error) {
+func (s *graphQLTicketStore) TicketCopiedTurns(ctx context.Context, ticketID string) (copied int, hasLive bool, err error) {
 	var out struct {
 		Turns []struct {
-			Turn int `json:"turn"`
+			SourceCreatedAt string `json:"sourceCreatedAt"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.mutate(ctx,
-		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { turn } }`,
+		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { sourceCreatedAt } }`,
 		map[string]any{"t": ticketID}, &out); err != nil {
-		return 0, 0, fmt.Errorf("chat: ticket turns: %w", err)
+		return 0, false, fmt.Errorf("chat: ticket turns: %w", err)
 	}
-	count = len(out.Turns)
 	for _, row := range out.Turns {
-		if row.Turn > maxTurn {
-			maxTurn = row.Turn
+		if strings.TrimSpace(row.SourceCreatedAt) != "" {
+			copied++
+		} else {
+			hasLive = true
 		}
 	}
-	return count, maxTurn, nil
+	return copied, hasLive, nil
 }
 
 func (s *graphQLTicketStore) ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error) {

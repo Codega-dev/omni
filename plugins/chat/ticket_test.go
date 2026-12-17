@@ -62,6 +62,10 @@ type fakeTurn struct {
 	OutputTokens  int
 	CostCents     int
 	FinishReason  string
+	// SourceCreatedAt is the original message's time on an imported
+	// turn row; "" on a row the ticket path wrote. The copy reads a row
+	// as copied when it is set.
+	SourceCreatedAt string
 }
 
 type fakeAtt struct {
