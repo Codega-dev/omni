@@ -15,6 +15,7 @@ package gitrepo
 import (
 	"bytes"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,12 @@ func Open(cfg Config) (*Repo, error) {
 	r.defaultBranch = strings.TrimSpace(branch)
 	if err := os.MkdirAll(r.worktreeRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("gitrepo: mkdir worktrees: %w", err)
+	}
+	// Bring every draft and details branch on origin back to disk. A failure
+	// (origin unreachable, one bad draft) is logged, not fatal: the plugin
+	// still serves what it has, and Restore can run again.
+	if err := r.Restore(); err != nil {
+		log.Printf("git plugin: restore: %v", err)
 	}
 	return r, nil
 }

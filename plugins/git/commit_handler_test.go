@@ -108,8 +108,8 @@ func TestLegacyHandlers_CompatibleAndPushing(t *testing.T) {
 }
 
 // TestCommitHandler_BaseAndRefusals proves an absent base is unchecked while
-// "" means "must not exist", that stale is data, and that rename and meta are
-// UNSUPPORTED coded errors.
+// "" means "must not exist", that stale is data, and that rename is an
+// UNSUPPORTED coded error.
 func TestCommitHandler_BaseAndRefusals(t *testing.T) {
 	_, srv, _ := eventFixture(t)
 	hello := gitrepo.Version([]byte("hello\n"))
@@ -142,8 +142,6 @@ func TestCommitHandler_BaseAndRefusals(t *testing.T) {
 
 	for name, req := range map[string]map[string]any{
 		"rename": {"message": "Move", "ops": []map[string]any{{"op": "rename", "from": "README.md", "to": "START.md"}}},
-		"meta": {"message": "Meta", "meta": []map[string]any{{"op": "put", "name": "draft.json", "content_b64": b64("{}")}},
-			"ops": []map[string]any{{"op": "write", "path": "a.md", "content_b64": b64("a\n")}}},
 	} {
 		_, err := call(t, srv.commit, req)
 		var coded *plugin.CodedError
@@ -155,5 +153,59 @@ func TestCommitHandler_BaseAndRefusals(t *testing.T) {
 		"message": "No content", "ops": []map[string]any{{"op": "write", "path": "a.md"}},
 	}); err == nil {
 		t.Error("a write op without content_b64 succeeded")
+	}
+}
+
+// TestDraftsHandlers_ListAndDetails proves the wire shape of git.drafts.list,
+// git.drafts.meta.read and git.drafts.meta.write, including a stale base as
+// data, a creating commit's meta, and base64 content.
+func TestDraftsHandlers_ListAndDetails(t *testing.T) {
+	_, srv, _ := eventFixture(t)
+	c, err := call(t, srv.commit, map[string]any{
+		"message": "Add notes", "author_email": "ana@example.com",
+		"ops":  []map[string]any{{"op": "write", "path": "notes.md", "content_b64": b64("n\n")}},
+		"meta": []map[string]any{{"op": "append", "name": "comments.jsonl", "content_b64": b64("first\n")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := c["worktree"].(string)
+
+	r, err := call(t, srv.metaRead, map[string]any{"worktree": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _ := r["files"].(map[string]any)
+	if files["comments.jsonl"] != b64("first\n") || files["draft.json"] == nil || r["version"] == "" {
+		t.Errorf("read = %v", r)
+	}
+
+	w, err := call(t, srv.metaWrite, map[string]any{"worktree": id, "base": r["version"],
+		"ops": []map[string]any{{"op": "put", "name": "assignee.txt", "content_b64": b64("bob")}}})
+	if err != nil || w["status"] != "written" || w["version"] == r["version"] {
+		t.Fatalf("write = %v %v", w, err)
+	}
+	st, err := call(t, srv.metaWrite, map[string]any{"worktree": id, "base": r["version"],
+		"ops": []map[string]any{{"op": "append", "name": "comments.jsonl", "content_b64": b64("x\n")}}})
+	if err != nil || st["status"] != "stale" || st["version"] != w["version"] {
+		t.Errorf("stale write = %v %v", st, err)
+	}
+	if _, err := call(t, srv.metaWrite, map[string]any{"worktree": id,
+		"ops": []map[string]any{{"op": "put", "name": "x"}}}); err == nil {
+		t.Error("a put without content_b64 succeeded")
+	}
+
+	l, err := call(t, srv.draftsList, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := l["drafts"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("list = %v", l)
+	}
+	row := rows[0].(map[string]any)
+	details, _ := row["details"].(map[string]any)
+	if row["id"] != id || row["pushed"] != true || row["meta_version"] != w["version"] || details["creator"] != "ana@example.com" {
+		t.Errorf("row = %v", row)
 	}
 }

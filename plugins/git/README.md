@@ -35,6 +35,9 @@ it never trusts identity from the request body.
 | `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit, version }` |
 | `git.remove` | `{ worktree, path }` | `{ ok: true }` |
 | `git.rename` | `{ worktree, oldPath, newPath }` | `{ ok: true }` |
+| `git.drafts.list` | `{}` | `{ drafts: [{id, branch, head, updated, ahead, pushed, meta_version, details?}] }` |
+| `git.drafts.meta.read` | `{ worktree }` | `{ version, files: {name: content_b64} }` |
+| `git.drafts.meta.write` | `{ worktree, base?, ops: [{op: "put"\|"append"\|"delete", name, content_b64?}] }` | `{ status: "written"\|"stale", version }` |
 | `git.worktrees.list` | `{}` | `{ worktrees: [{id, branch, path}] }` |
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
 | `git.worktrees.delete` | `{ worktree }` | `{ ok: true }` |
@@ -61,9 +64,34 @@ it never trusts identity from the request body.
   absent base is not checked. `expect_head` (existing draft) answers
   `status: "moved"` when the draft's HEAD differs; `from` (new draft)
   branches off exactly that trunk commit. A path appears in one op only;
-  a remove of a folder removes everything under it. `rename` ops and `meta`
-  are refused as `UNSUPPORTED` for now. Stale and moved are answers, not
-  errors, because a plugin error carries no data.
+  a remove of a folder removes everything under it. `rename` ops are refused
+  as `UNSUPPORTED` for now. Stale and moved are answers, not errors, because a
+  plugin error carries no data. `meta` (new drafts only) adds details ops to
+  the draft's first details record.
+- **Draft details.** Each draft has a details branch,
+  `<prefix>-meta/<id>` (`garnish-draft-meta/<id>`): an orphan branch that
+  shares no history with trunk, is never checked out and is never merged, so
+  publish cannot carry its files to trunk. Its files are opaque to git (the
+  wiki defines them: `draft.json` with creator, created time, assignee and
+  name; `comments.jsonl`; `review/...`). A new draft always gets a
+  `draft.json` with the creator (the commit author's email) and created time,
+  pushed together with the draft in one atomic push. `git.drafts.meta.write`
+  makes one plumbing commit per call, under the repo lock, and pushes it,
+  rolling back if the push fails. `put` with `base` (the `version` read; `""`
+  = no details yet) is a compare-and-swap: a mismatch answers `stale` with the
+  current version. `append` adds bytes to the end of a file under the lock, so
+  concurrent comments never need `base` and never lose each other. Details are
+  deleted with the draft: by `git.worktrees.delete`, and by a landed
+  `git.worktrees.merge` with `delete_after`, locally and on origin. A conflict
+  or failed push keeps them. `git.drafts.list` shows each draft's `ahead` (its
+  own commits), `pushed` (false while the local branch differs from origin),
+  `meta_version` and `details` (its `draft.json`).
+- **Restore.** On startup (`Open`) the plugin fetches every
+  `<prefix>/*` and `<prefix>-meta/*` branch from origin, gives each draft a
+  worktree and each details branch a local branch, and fast-forwards any that
+  are behind. A branch that is ahead of origin is pushed, never reset; one that
+  has diverged, or whose origin branch is gone, is kept and logged. It is
+  idempotent, so a lost disk loses nothing that reached origin.
 - **All-or-nothing.** If an op, the commit or the push fails, a new draft is
   deleted and an existing one is reset to its old HEAD, and the call returns
   an error: the clone never keeps a commit origin lacks. `git.write`,

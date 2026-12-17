@@ -67,6 +67,11 @@ type CommitRequest struct {
 	AuthorName, AuthorEmail string
 	// Ops apply in order. A path appears in at most one op.
 	Ops []CommitOp
+	// Meta, for a new draft only, are extra details ops written with the
+	// draft's first details commit. A new draft always gets a draft.json
+	// (creator, created time, name, no assignee); a Meta put of draft.json
+	// replaces that default.
+	Meta []MetaOp
 }
 
 // StaleFile is one op whose Base no longer matches.
@@ -100,7 +105,8 @@ type CommitResult struct {
 // the repo lock, so no other git operation interleaves. In order it:
 // resolves the draft (or picks a new draft's start commit), checks
 // ExpectHead, checks every op's Base, creates a new draft's worktree, applies
-// the ops, commits once authored as the caller, and pushes the draft branch.
+// the ops, commits once authored as the caller, writes a new draft's first
+// details record (see CommitRequest.Meta) and pushes the draft branch.
 //
 // **invariant:** a draft never holds a commit origin lacks because of Commit,
 // and the main checkout is never touched: new drafts branch off trunk in their
@@ -115,9 +121,9 @@ type CommitResult struct {
 // **On stale bases:** if any op's Base differs from the file's current
 // version, nothing is written and the answer lists every stale op.
 // **On a rename op:** ErrRenameUnsupported, nothing written.
-// **On any failure after the worktree changed** (an op, the commit or the
-// push): a new draft's worktree and branch are deleted; an existing draft is
-// reset to its old HEAD and cleaned. The error says nothing was saved.
+// **On any failure after the worktree changed** (an op, the commit, the
+// details write or the push): a new draft's worktree, branch and details
+// branch are deleted; an existing draft is reset to its old HEAD and cleaned. The error says nothing was saved.
 // **On error:** a malformed request, an unknown worktree, an escaping path, a
 // refused draft name, or a git failure.
 func (r *Repo) Commit(req CommitRequest) (CommitResult, error) {
@@ -159,6 +165,9 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	newDraft := req.Worktree == "" || req.Worktree == r.defaultBranch
 	if newDraft && req.ExpectHead != "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: expect_head applies to an existing draft only")
+	}
+	if !newDraft && len(req.Meta) > 0 {
+		return CommitResult{}, fmt.Errorf("gitrepo: meta applies to a new draft only")
 	}
 	if !newDraft && req.From != "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: from applies to a new draft only")
@@ -242,6 +251,7 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	fail := func(err error) (CommitResult, error) {
 		if created {
 			r.dropDraftLocked(dir, branch)
+			r.dropMetaLocked(id, false)
 		} else {
 			_, _ = run(dir, "reset", "-q", "--hard", start)
 			_, _ = run(dir, "clean", "-q", "-f", "-d")
@@ -274,10 +284,23 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	}
 	head := strings.TrimSpace(headOut)
 
-	// 6. Push. A push that origin reports rejected, or whose outcome can't
-	// be confirmed on origin, rolls back: the draft never keeps a commit
-	// origin lacks.
-	if _, perr := run(dir, "push", "-q", "-u", "origin", branch); perr != nil {
+	// A new draft's first details record (creator, created time) goes in
+	// before the draft is pushed, so a draft on origin always has one.
+	if created {
+		if _, err := r.writeMetaLocked(id, nil, newDraftMeta(id, req), req.AuthorName, req.AuthorEmail, false); err != nil {
+			return fail(err)
+		}
+	}
+
+	// 6. Push (a new draft's details go in the same atomic push). A push
+	// that origin reports rejected, or whose outcome can't be confirmed on
+	// origin, rolls back: the draft never keeps a commit origin lacks.
+	pushArgs := []string{"push", "-q", "-u", "origin", branch}
+	if created {
+		mref := "refs/heads/" + r.metaBranch(id)
+		pushArgs = append(pushArgs, "--atomic", mref+":"+mref)
+	}
+	if _, perr := run(dir, pushArgs...); perr != nil {
 		if got, err := r.originHeadLocked(branch); err != nil || got != head {
 			return fail(fmt.Errorf("gitrepo: push draft branch: %w", perr))
 		}

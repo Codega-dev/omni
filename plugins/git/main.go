@@ -20,6 +20,9 @@
 //	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit, version }
 //	git.remove            { worktree, path }                  -> { ok }
 //	git.rename            { worktree, oldPath, newPath }      -> { ok }
+//	git.drafts.list       {}                                  -> { drafts: [{ id, branch, head, updated, ahead, pushed, meta_version, details? }] }
+//	git.drafts.meta.read  { worktree }                        -> { version, files: { name: content_b64 } }
+//	git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}] } -> { status: "written"|"stale", version }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
 //	git.worktrees.delete  { worktree }                        -> { ok }
@@ -164,6 +167,9 @@ func main() {
 	p.Handle("git.ls", srv.ls)
 	p.Handle("git.changes", srv.changes)
 	p.Handle("git.commit", srv.commit)
+	p.Handle("git.drafts.list", srv.draftsList)
+	p.Handle("git.drafts.meta.read", srv.metaRead)
+	p.Handle("git.drafts.meta.write", srv.metaWrite)
 	p.Handle("git.write", srv.write)
 	p.Handle("git.remove", srv.remove)
 	p.Handle("git.rename", srv.rename)
@@ -267,22 +273,106 @@ type commitRequest struct {
 		From       string  `json:"from"`
 		To         string  `json:"to"`
 	} `json:"ops"`
-	Meta json.RawMessage `json:"meta"`
+	Meta []metaOpWire `json:"meta"`
+}
+
+// metaOpWire is one details op on the wire (git.commit's meta and
+// git.drafts.meta.write's ops). ContentB64 is required for put and append.
+type metaOpWire struct {
+	Op         string  `json:"op"`
+	Name       string  `json:"name"`
+	ContentB64 *string `json:"content_b64"`
+}
+
+// metaOps decodes wire details ops.
+//
+// **On error:** a put or append without content_b64, or invalid base64.
+func metaOps(in []metaOpWire) ([]gitrepo.MetaOp, error) {
+	out := make([]gitrepo.MetaOp, 0, len(in))
+	for i, o := range in {
+		op := gitrepo.MetaOp{Op: o.Op, Name: o.Name}
+		if o.Op == gitrepo.MetaPut || o.Op == gitrepo.MetaAppend {
+			if o.ContentB64 == nil {
+				return nil, fmt.Errorf("git: details op %d (%s %s) needs content_b64", i, o.Op, o.Name)
+			}
+			b, err := base64.StdEncoding.DecodeString(*o.ContentB64)
+			if err != nil {
+				return nil, fmt.Errorf("git: details op %d (%s %s): %w", i, o.Op, o.Name, err)
+			}
+			op.Content = b
+		}
+		out = append(out, op)
+	}
+	return out, nil
+}
+
+// draftsList serves git.drafts.list: every draft with its details.
+func (s *server) draftsList(_ context.Context, _ []byte) ([]byte, error) {
+	drafts, err := s.repo.Drafts()
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(map[string]any{"drafts": drafts})
+}
+
+// metaRead serves git.drafts.meta.read.
+func (s *server) metaRead(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	st, err := s.repo.ReadMeta(req.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	for name, b := range st.Files {
+		files[name] = base64.StdEncoding.EncodeToString(b)
+	}
+	return jsonResp(map[string]any{"version": st.Version, "files": files})
+}
+
+// metaWrite serves git.drafts.meta.write. A stale base is an answer, not an
+// error.
+func (s *server) metaWrite(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string       `json:"worktree"`
+		Base     *string      `json:"base"`
+		Ops      []metaOpWire `json:"ops"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	ops, err := metaOps(req.Ops)
+	if err != nil {
+		return nil, err
+	}
+	name, email := authorFrom(ctx)
+	res, err := s.repo.WriteMeta(req.Worktree, req.Base, ops, name, email)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
 }
 
 // commit serves git.commit: several ops, one commit, one push (see
 // gitrepo.Repo.Commit). Stale and moved are answers, not errors, because a
 // plugin error can't carry the stale list.
 //
-// **On a rename op or meta:** CodedError UNSUPPORTED; nothing is written.
+// **On a rename op:** CodedError UNSUPPORTED; nothing is written.
+// **Meta:** for a new draft only; the draft's first details record (creator
+// and created time) is always written, with these ops added.
 // **On error:** a malformed request or any failure Commit reports.
 func (s *server) commit(ctx context.Context, body []byte) ([]byte, error) {
 	var req commitRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	if len(req.Meta) > 0 && string(req.Meta) != "null" {
-		return nil, plugin.Refusef(plugin.CodeUnsupported, "git.commit: meta is not available yet")
+	meta, err := metaOps(req.Meta)
+	if err != nil {
+		return nil, err
 	}
 	ops := make([]gitrepo.CommitOp, 0, len(req.Ops))
 	for i, o := range req.Ops {
@@ -303,7 +393,7 @@ func (s *server) commit(ctx context.Context, body []byte) ([]byte, error) {
 	res, err := s.repo.Commit(gitrepo.CommitRequest{
 		Worktree: req.Worktree, From: req.From, ExpectHead: req.ExpectHead,
 		DraftName: req.DraftName, Message: req.Message,
-		AuthorName: name, AuthorEmail: email, Ops: ops,
+		AuthorName: name, AuthorEmail: email, Ops: ops, Meta: meta,
 	})
 	if errors.Is(err, gitrepo.ErrRenameUnsupported) {
 		return nil, plugin.Refusef(plugin.CodeUnsupported, "%s", gitrepo.ErrRenameUnsupported.Error())

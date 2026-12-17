@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -181,6 +182,11 @@ func (r *Repo) createWorktreeLocked(from, id string) (Worktree, error) {
 func (r *Repo) Worktrees() ([]Worktree, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.worktreesLocked()
+}
+
+// worktreesLocked is Worktrees with r.mu held, sorted by id.
+func (r *Repo) worktreesLocked() ([]Worktree, error) {
 	out, err := run(r.mainDir, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
@@ -205,11 +211,12 @@ func (r *Repo) Worktrees() ([]Worktree, error) {
 			Path:   path,
 		})
 	}
+	sort.Slice(res, func(i, j int) bool { return res[i].ID < res[j].ID })
 	return res, nil
 }
 
-// DeleteWorktree removes a draft worktree, its local branch, and (best
-// effort) its origin branch.
+// DeleteWorktree removes a draft worktree, its local branch, its details
+// branch, and (best effort) both origin branches.
 func (r *Repo) DeleteWorktree(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -223,6 +230,7 @@ func (r *Repo) DeleteWorktree(id string) error {
 	}
 	_, _ = run(r.mainDir, "branch", "-D", branch)
 	_, _ = run(r.mainDir, "push", "origin", "--delete", branch)
+	r.dropMetaLocked(id, true)
 	return nil
 }
 
@@ -242,7 +250,10 @@ func (r *Repo) DeleteWorktree(id string) error {
 //     publish did not land. The draft branch and worktree are kept.
 //   - Any other git failure (e.g. unknown draft): an error; the draft is kept.
 //
-// deleteAfter removes the draft only after the push succeeded.
+// deleteAfter removes the draft and its details branch (locally and on
+// origin) only after the push succeeded; a conflict, a failed push or any
+// other error keeps both. The details branch is never merged: trunk gets
+// only the draft's own branch.
 func (r *Repo) Merge(id string, deleteAfter bool, authorName, authorEmail string) (MergeResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -283,6 +294,8 @@ func (r *Repo) Merge(id string, deleteAfter bool, authorName, authorEmail string
 		_, _ = run(r.mainDir, "worktree", "remove", "--force", filepath.Join(r.worktreeRoot, id))
 		_, _ = run(r.mainDir, "branch", "-D", branch)
 		_, _ = run(r.mainDir, "push", "origin", "--delete", branch)
+		// The draft is published: its details (comments, assignee) go with it.
+		r.dropMetaLocked(id, true)
 	}
 	return res, nil
 }

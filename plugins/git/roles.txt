@@ -6,6 +6,8 @@ invoke git.read
 invoke git.readdir
 invoke git.ls
 invoke git.changes
+invoke git.drafts.list
+invoke git.drafts.meta.read
 invoke git.log
 invoke git.show
 invoke git.views.describe

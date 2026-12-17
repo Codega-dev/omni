@@ -143,15 +143,16 @@ func (r *Repo) pickDraftIDLocked(base string) (string, error) {
 func (r *Repo) takenDraftIDsLocked() (map[string]bool, error) {
 	taken := map[string]bool{}
 	pre := r.draftPrefix + "/"
+	mpre := r.draftPrefix + "-meta/"
 	refs, err := run(r.mainDir, "for-each-ref", "--format=%(refname)",
-		"refs/heads/"+pre, "refs/remotes/origin/"+pre)
+		"refs/heads/"+pre, "refs/remotes/origin/"+pre, "refs/heads/"+mpre, "refs/remotes/origin/"+mpre)
 	if err != nil {
 		return nil, err
 	}
 	for _, ref := range splitLines(refs) {
 		ref = strings.TrimPrefix(ref, "refs/heads/")
 		ref = strings.TrimPrefix(ref, "refs/remotes/origin/")
-		taken[strings.TrimPrefix(ref, pre)] = true
+		taken[strings.TrimPrefix(strings.TrimPrefix(ref, pre), mpre)] = true
 	}
 	if entries, err := os.ReadDir(r.worktreeRoot); err == nil {
 		for _, e := range entries {
@@ -168,6 +169,9 @@ func (r *Repo) takenDraftIDsLocked() (map[string]bool, error) {
 			continue
 		}
 		if id, ok := strings.CutPrefix(ref, "refs/heads/"+pre); ok {
+			taken[id] = true
+		}
+		if id, ok := strings.CutPrefix(ref, "refs/heads/"+mpre); ok {
 			taken[id] = true
 		}
 	}
