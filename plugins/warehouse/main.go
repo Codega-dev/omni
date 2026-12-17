@@ -12,6 +12,14 @@
 // caller sees only rows of the groups they belong to. The roles grant
 // read/subscribe on the tables; only the plugin writes them.
 //
+// The schedule runs each dataset once a day at WAREHOUSE_SYNC_HOUR
+// (UTC): the plugin checks at start and at the top of every hour, and
+// a dataset whose last ok run is older than that hour syncs; a failed
+// or missed one is retried at the next hourly check. The
+// warehouse.sync handler starts a sync on request and replies at once
+// (only warehouse_admin may invoke it, the engine checks the invoke
+// grant); the outcome of a run is read from WarehouseRuns.
+//
 // Configuration comes from /etc/omni/warehouse-plugin.ini (production)
 // or configs/warehouse-plugin.ini (dev fallback), read directly — never
 // from the environment. There is no API key to manage: the plugin runs
@@ -31,7 +39,9 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"example.com/omni-plugin-warehouse/internal/source"
 	"example.com/omni/plugin"
 )
 
@@ -90,6 +100,36 @@ func main() {
 		}
 		return
 	}
+
+	// The daily schedule starts beside p.Run, as relay's sweep does,
+	// and ends with the process. When unconfigured, none of this
+	// starts.
+	store := newGQLStore(p.Client)
+	s := &syncer{
+		store: store,
+		open: func(d Dataset) (source.Source, error) {
+			return source.NewFileSource(d.Source.Path, d.Source.Columns, d.Metric, d.Period)
+		},
+		now:        time.Now,
+		windowDays: cfg.WindowDays,
+		logf:       log.Printf,
+	}
+	sched := &scheduler{
+		runner:  s,
+		store:   store,
+		now:     time.Now,
+		hour:    cfg.SyncHour,
+		logf:    log.Printf,
+		running: map[string]bool{},
+	}
+	byName := make(map[string]Dataset, len(cfg.Datasets))
+	for _, d := range cfg.Datasets {
+		byName[d.Name] = d
+	}
+	h := &syncHandler{sched: sched, datasets: byName, base: ctx}
+	p.Handle("warehouse.sync", h.serve)
+
+	go sched.run(ctx, cfg.Datasets)
 
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("warehouse plugin: %v", err)
