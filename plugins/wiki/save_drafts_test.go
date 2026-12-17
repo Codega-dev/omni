@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"example.com/omni-plugin-wiki/internal/backend"
 )
 
 func callHandler(t *testing.T, fn func(context.Context, []byte) ([]byte, error), req any) []byte {
@@ -36,12 +40,13 @@ func callHandlerErr(t *testing.T, fn func(context.Context, []byte) ([]byte, erro
 func TestSave_SecondSaveRidesDraft(t *testing.T) {
 	fs := newFakeSource(map[string]string{"a.md": "1"})
 	s := &server{src: fs}
+	s.gitAt = func(string) (draftStore, error) { return fs, nil }
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}
 
 	out := callHandler(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# one\n",
+		"slug": "a", "body": "# one\n",
 	})
 	var first struct {
 		Draft string `json:"draft"`
@@ -50,7 +55,7 @@ func TestSave_SecondSaveRidesDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = callHandler(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# two\n", "draft": first.Draft,
+		"slug": "a", "body": "# two\n", "draft": first.Draft,
 	})
 	var second struct {
 		Draft string `json:"draft"`
@@ -154,10 +159,10 @@ func TestSave_NastyInputSweep(t *testing.T) {
 		if err := s.reload(); err != nil {
 			t.Fatalf("%s: reload: %v", name, err)
 		}
-		if err := callHandlerErr(t, s.save, map[string]any{"slug": "nope", "body": body}); err == nil {
+		if err := callHandlerErr(t, s.save, map[string]any{"slug": "nope", "source": body}); err == nil {
 			t.Errorf("%s: save to unknown slug succeeded", name)
 		}
-		out := callHandler(t, s.save, map[string]any{"slug": "a", "body": body})
+		out := callHandler(t, s.save, map[string]any{"slug": "a", "source": body, "remove_front_matter": true})
 		var resp struct {
 			Draft string `json:"draft"`
 		}
@@ -213,7 +218,7 @@ func TestSave_WritesAndReturnsDraft(t *testing.T) {
 	}
 
 	out := callHandler(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# new\n",
+		"slug": "a", "source": "---\ntitle: A\n---\n# new\n",
 	})
 	var resp struct {
 		Draft string `json:"draft"`
@@ -267,7 +272,7 @@ func TestSave_ServerBackendUnsupported(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := callHandlerErr(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# x\n",
+		"slug": "a", "source": "---\ntitle: A\n---\n# x\n",
 	})
 	if err == nil || !strings.Contains(err.Error(), "git backend") {
 		t.Errorf("err = %v, want the git-backend message", err)
@@ -406,5 +411,63 @@ func TestDraftComments_RoundTrip(t *testing.T) {
 	}
 	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "  "}); err == nil {
 		t.Error("empty comment succeeded")
+	}
+}
+
+// publishServer builds a wiki server over a real git content source whose git
+// plugin is an httptest stub answering git.worktrees.merge with the given
+// status and body; every other op answers an empty success.
+func publishServer(t *testing.T, status int, reply string) *server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "git.worktrees.merge") {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(reply))
+			return
+		}
+		_, _ = w.Write([]byte(`{"entries":[]}`))
+	}))
+	t.Cleanup(ts.Close)
+	src, err := backend.NewGitContentSource(ts.URL+"/query", "key", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &server{src: src}
+}
+
+// TestDraftPublish_SurfacesGitOutcomes proves wiki.draft.publish reports a
+// conflict (naming the files) and a push that did not land as errors, and
+// keeps the {"ok":true} answer for a publish that landed.
+func TestDraftPublish_SurfacesGitOutcomes(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		reply   string
+		wantErr []string // empty: success expected
+	}{
+		{"landed", 200, `{"merged":true,"commit":"abc"}`, nil},
+		{"conflict", 200, `{"conflict":true,"files":["a.md","b/c.md"]}`, []string{"a.md", "b/c.md", "conflicts"}},
+		{"push failed", 502, `{"message":"gitrepo: publish did not land (draft kept)"}`, []string{"did not land"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := publishServer(t, tc.status, tc.reply)
+			raw, _ := json.Marshal(map[string]any{"draft": "wt-x"})
+			out, err := s.draftPublish(context.Background(), raw)
+			if len(tc.wantErr) == 0 {
+				if err != nil || string(out) != `{"ok":true}` {
+					t.Fatalf("out=%s err=%v, want ok", out, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("publish reported success: %s", out)
+			}
+			for _, w := range tc.wantErr {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err = %q, want %q", err, w)
+				}
+			}
+		})
 	}
 }

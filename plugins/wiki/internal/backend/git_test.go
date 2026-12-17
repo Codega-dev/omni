@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -19,6 +20,9 @@ type gitStub struct {
 	files  map[string]string // path → content (default worktree)
 	writes []map[string]any
 	wts    []string
+	// mergeReply/mergeStatus, when set, replace the canned merge answer.
+	mergeReply  string
+	mergeStatus int
 }
 
 func (s *gitStub) handler() http.Handler {
@@ -101,7 +105,16 @@ func (s *gitStub) handler() http.Handler {
 		w.Write([]byte(`{"ok":true}`))
 	})
 	mux.HandleFunc("/plugin/git.worktrees.merge", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"merged":true}`))
+		s.mu.Lock()
+		reply, status := s.mergeReply, s.mergeStatus
+		s.mu.Unlock()
+		if reply == "" {
+			reply = `{"merged":true,"commit":"abc"}`
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+		}
+		w.Write([]byte(reply))
 	})
 	return mux
 }
@@ -205,5 +218,46 @@ func TestGit_ReadMissingIsError(t *testing.T) {
 	src := testGitSource(t, stub)
 	if _, err := src.Read(context.Background(), "nope.md"); err == nil {
 		t.Error("read of missing file succeeded")
+	}
+}
+
+// TestGit_PublishDraftConflictNamesFiles proves a conflict answer (a nil
+// error with conflict:true from the git plugin) becomes an error naming the
+// conflicted files, instead of reporting success.
+func TestGit_PublishDraftConflictNamesFiles(t *testing.T) {
+	stub := &gitStub{mergeReply: `{"conflict":true,"files":["a.md","docs/b.md"]}`}
+	src := testGitSource(t, stub)
+	err := src.PublishDraft(context.Background(), "wt-x")
+	if err == nil {
+		t.Fatal("conflicted publish reported success")
+	}
+	for _, want := range []string{"a.md", "docs/b.md", "kept"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, want it to mention %q", err, want)
+		}
+	}
+}
+
+// TestGit_PublishDraftFailedPushIsError proves the git plugin's error for a
+// push that did not land reaches the caller.
+func TestGit_PublishDraftFailedPushIsError(t *testing.T) {
+	stub := &gitStub{
+		mergeStatus: http.StatusBadGateway,
+		mergeReply:  `{"message":"gitrepo: publish did not land (draft \"wt-x\" kept, main reset to origin): push main: rejected"}`,
+	}
+	src := testGitSource(t, stub)
+	err := src.PublishDraft(context.Background(), "wt-x")
+	if err == nil || !strings.Contains(err.Error(), "did not land") {
+		t.Errorf("err = %v, want the did-not-land message", err)
+	}
+}
+
+// TestGit_PublishDraftUnmergedAnswerIsError proves an answer that neither
+// merged nor conflicted is not treated as success.
+func TestGit_PublishDraftUnmergedAnswerIsError(t *testing.T) {
+	stub := &gitStub{mergeReply: `{}`}
+	src := testGitSource(t, stub)
+	if err := src.PublishDraft(context.Background(), "wt-x"); err == nil {
+		t.Error("empty merge answer reported success")
 	}
 }
