@@ -12,7 +12,9 @@
 //
 // Handlers:
 //
-//	git.read              { worktree?, path }                 -> { content_b64 }
+//	git.read              { worktree?, path?, version? }      -> { content_b64, version }
+//	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
+//	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
 //	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
@@ -149,6 +151,8 @@ func main() {
 	}}
 	p.Handle("git.read", srv.read)
 	p.Handle("git.readdir", srv.readdir)
+	p.Handle("git.ls", srv.ls)
+	p.Handle("git.changes", srv.changes)
 	p.Handle("git.write", srv.write)
 	p.Handle("git.remove", srv.remove)
 	p.Handle("git.rename", srv.rename)
@@ -183,17 +187,55 @@ func (s *server) read(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Worktree string `json:"worktree"`
 		Path     string `json:"path"`
+		Version  string `json:"version"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	content, err := s.repo.Read(req.Worktree, req.Path)
+	var content []byte
+	var err error
+	if req.Version != "" {
+		// A version read ignores worktree and path: it names content.
+		content, err = s.repo.ReadVersion(req.Version)
+	} else {
+		content, err = s.repo.Read(req.Worktree, req.Path)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return jsonResp(map[string]any{
 		"content_b64": base64.StdEncoding.EncodeToString(content),
+		"version":     gitrepo.Version(content),
 	})
+}
+
+func (s *server) ls(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+		Prefix   string `json:"prefix"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := s.repo.Ls(req.Worktree, req.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
+}
+
+func (s *server) changes(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := s.repo.Changes(req.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
 }
 
 func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {

@@ -42,6 +42,7 @@ func setupOrigin(t *testing.T) string {
 	if out, err := exec.Command("git", "init", "--bare", origin).CombinedOutput(); err != nil {
 		t.Fatalf("init bare: %v %s", err, out)
 	}
+	seedGit(t, origin, "config", "uploadpack.allowFilter", "true")
 	seedGit(t, seed, "remote", "add", "origin", origin)
 	seedGit(t, seed, "push", "origin", "main")
 	// A bare repo created with `git init --bare` keeps HEAD pointing at
@@ -568,15 +569,17 @@ func TestGitRepo_MergeUnknownDraftIsError(t *testing.T) {
 	}
 }
 
-// openShallow opens a Repo on a truly shallow clone (file:// honours --depth).
-func openShallow(t *testing.T, origin string) *Repo {
+// openPartial opens a Repo on a partial clone (file:// honours --filter; Open
+// no longer makes shallow clones, so these publish tests now cover the
+// partial clone the plugin actually serves).
+func openPartial(t *testing.T, origin string) *Repo {
 	t.Helper()
 	r, err := Open(Config{URL: "file://" + origin, Dir: filepath.Join(t.TempDir(), "clone")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := run(r.mainDir, "rev-parse", "--is-shallow-repository"); strings.TrimSpace(out) != "true" {
-		t.Fatalf("clone is not shallow: %q", out)
+	if out, _ := run(r.mainDir, "config", "remote.origin.promisor"); strings.TrimSpace(out) != "true" {
+		t.Fatalf("clone is not partial: %q", out)
 	}
 	return r
 }
@@ -585,7 +588,7 @@ func openShallow(t *testing.T, origin string) *Repo {
 // shallow clone when origin moved after the draft was committed.
 func TestGitRepo_MergeShallowOriginAdvancedAfterDraft(t *testing.T) {
 	origin := setupOrigin(t)
-	r := openShallow(t, origin)
+	r := openPartial(t, origin)
 	w, err := r.Write("", "mine.md", []byte("mine\n"), "ann", "ann@x", "Add mine")
 	if err != nil {
 		t.Fatal(err)
@@ -610,7 +613,7 @@ func TestGitRepo_MergeShallowOriginAdvancedAfterDraft(t *testing.T) {
 // the shallow tip after a Pull) and then advanced again.
 func TestGitRepo_MergeShallowOriginAdvancedBeforeAndAfterDraft(t *testing.T) {
 	origin := setupOrigin(t)
-	r := openShallow(t, origin)
+	r := openPartial(t, origin)
 	advanceOrigin(t, origin, "one.md", "1\n")
 	if changed, err := r.Pull(); err != nil || !changed {
 		t.Fatalf("Pull = %v, %v", changed, err)

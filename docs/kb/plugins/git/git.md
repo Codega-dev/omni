@@ -14,8 +14,15 @@ rejected. Commit authorship comes from the server-vouched identity
 
 ## Handlers
 
-- `git.read { worktree?, path }` — file content as `content_b64`. An empty
-  worktree means the default branch.
+- `git.read { worktree?, path?, version? }` — file content as `content_b64`
+  plus its `version` (the git blob id of the bytes). An empty worktree means
+  the default branch. With `version`, it reads that blob back and ignores
+  `worktree` and `path`.
+- `git.ls { worktree?, prefix? }` — `{ head, files: [{path, version, size}] }`:
+  every tracked file at the worktree's HEAD, in one call.
+- `git.changes { worktree }` — `{ head, trunk, base, files: [{path, status,
+  version, old_version}] }`: a draft's own changes since its merge base with
+  trunk (`A`, `M`, `D`).
 - `git.write { worktree?, path, content_b64, message }` — a write with no
   worktree branches off the default branch and returns the new worktree id.
 - `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
@@ -25,6 +32,10 @@ rejected. Commit authorship comes from the server-vouched identity
   conflicted files; resolution is out of band. A failed push resets main to
   origin and returns an error; the draft is kept either way. A merge that
   lands publishes `git.changed`, as a pull that advances the branch does.
+
+The repo is a partial clone (`--filter=blob:none`): full history, blobs
+fetched on demand. A shallow clone from an earlier version is converted in
+place on startup.
 
 File content is base64 in both directions, so any file type round-trips
 byte-exact. Draft branches push to origin under a configurable prefix
