@@ -9,10 +9,9 @@ import (
 // TestConversationsDeclared pins the core Conversations vocabulary: the
 // chat ticket kind with its six columns, the turn table beside every
 // model-written comment (@scoped, not audited, one row per comment), and
-// the absence of the plugin's own block names — the chat plugin's
-// fragment declares Chats and CommentDetails, and a fragment that
-// declares a block takes it from its owner, so core must not declare
-// either.
+// the absence of the block names owned elsewhere — mci's fragment
+// declares Chats and CommentDetails, and a fragment that declares a
+// block takes it from its owner, so core must not declare either.
 func TestConversationsDeclared(t *testing.T) {
 	s, err := parser.ParseDir(".")
 	if err != nil {

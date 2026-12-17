@@ -269,17 +269,40 @@ var knownValidateRules = map[string]bool{
 // it — that is delete+insert, which the DSL expresses by removing
 // the row's owner, not by a rename.
 //
+// Table renames (`table <OldName>`) are checked too: the old name must
+// differ from the new and must not be declared anywhere in the schema
+// (a table renamed away is gone), and no two table renames may share
+// an old name or rename two tables to the same new name.
+//
 // Column renames (`column <old> <new>`) are validated separately:
 // `new` must be a field of the desired table, `old` must not be,
 // `old` and `new` must differ, the renamed column must not be the
 // primary key, and no two column lines in a block may share an `old`
 // or a `new`.
 func (p *parser) validateRenames() error {
+	seenTableOld := map[string]int{}
+	seenTableNew := map[string]int{}
 	for i := range p.schema.Renames {
 		r := &p.schema.Renames[i]
 		t, ok := p.schema.Tables[r.Table]
 		if !ok {
 			return p.errf(r.Line, "rename targets unknown table %q", r.Table)
+		}
+		if r.OldTable != "" {
+			if r.OldTable == r.Table {
+				return p.errf(r.Line, "rename on %q: table line renames the table to itself — old and new must differ", r.Table)
+			}
+			if _, stillDeclared := p.schema.Tables[r.OldTable]; stillDeclared {
+				return p.errf(r.Line, "rename on %q: table line names %q, which the schema still declares — a table renamed away must not be declared under its old name", r.Table, r.OldTable)
+			}
+			if first, dup := seenTableOld[r.OldTable]; dup {
+				return p.errf(r.Line, "rename on %q: table line names %q, which the rename on %q already renames — one table rename per old name", r.Table, r.OldTable, p.schema.Renames[first].Table)
+			}
+			if first, dup := seenTableNew[r.Table]; dup {
+				return p.errf(r.Line, "rename on %q: table lines rename %q and %q to the same table — one table rename per target", r.Table, p.schema.Renames[first].OldTable, r.OldTable)
+			}
+			seenTableOld[r.OldTable] = i
+			seenTableNew[r.Table] = i
 		}
 		if err := p.validateRenameColumns(r, t); err != nil {
 			return err

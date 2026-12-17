@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 
 	"example.com/omni/plugin"
 )
@@ -22,8 +24,11 @@ import (
 //
 // created_at cannot be set on create, so the copy records the original
 // times instead: the session's in Conversations.source_created_at and
-// each message's in TicketCommentTurns.source_created_at, and sets
-// turn = seq, so the thread order is the old order.
+// each message's in TicketCommentTurns.source_created_at. The messages
+// are copied in the order seq, then created_at, then id, and turn is
+// the message's position in that order, from 1: a copied turn row is
+// one with source_created_at set, and every count and decision about
+// what is already copied looks at copied rows only.
 //
 // Turn rows are written only under the plugin's own key: [chat_user]
 // has no write ticketcommentturns, and this copy must not add one.
@@ -89,7 +94,7 @@ type ImportTicket struct {
 // ImportTurn is one TicketCommentTurns row the import writes, under the
 // plugin's own key — never as the caller: turn rows are the model's
 // facts, and [chat_user] holds no write on them. Turn is the message's
-// seq, so the thread order is the old order.
+// position in the copy order — seq, then created_at, then id — from 1.
 type ImportTurn struct {
 	CommentID         string
 	TicketID          string
@@ -130,9 +135,11 @@ type importStore interface {
 	// TicketBySourceSession returns the Conversations ticket naming
 	// sessionID in source_session_id, or nil when there is none.
 	TicketBySourceSession(ctx context.Context, sessionID string) (*ImportTicketRef, error)
-	// TicketTurns returns a ticket's turn-row count and its highest
-	// turn number.
-	TicketTurns(ctx context.Context, ticketID string) (count, maxTurn int, err error)
+	// TicketCopiedTurns reports a ticket's turn rows as the copy reads
+	// them: how many are copied rows — source_created_at set — and
+	// whether the ticket holds any turn row that is not a copied one,
+	// a live row a continued chat on the ticket wrote.
+	TicketCopiedTurns(ctx context.Context, ticketID string) (copied int, hasLive bool, err error)
 	// ListImportMessages returns the session's ChatMessages rows in
 	// seq order, with every fact the turn row copies.
 	ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error)
@@ -150,9 +157,11 @@ type importRequest struct {
 	GroupID string `json:"group_id"`
 }
 
-// importFailure is one session the copy could not finish: the ticket
-// holds fewer turn rows than the session has messages, and a later run
-// resumes it.
+// importFailure is one session the copy could not finish: the ticket's
+// copied turn rows number fewer than the session has messages, and a
+// later run resumes it — or the ticket holds a turn row that is not a
+// copied one, a live row a continued chat wrote, and the positions are
+// taken. Copied is the ticket's copied-row count.
 type importFailure struct {
 	SessionID string `json:"session_id"`
 	Messages  int    `json:"messages"`
@@ -170,10 +179,14 @@ type importReply struct {
 // Conversations tickets in their personal group, once per session: the
 // ticket, the person's comments and their attachments run as the caller;
 // the assistant and system comments and every turn row run under the
-// plugin's own key. A session whose ticket already holds as many turn
-// rows as the session has messages is skipped; a session an earlier run
-// left part-way is resumed. The reply counts what happened:
-// { copied, skipped, failed: [{session_id, messages, copied}] }.
+// plugin's own key. A session whose ticket already holds as many copied
+// turn rows as the session has messages is skipped; a session an
+// earlier run left part-way is resumed. Two imports for one person run
+// one after the other inside the plugin process: the copy decides per
+// session from the ticket it reads, and two runs at once would both
+// find the session not copied yet and write it twice. The reply counts
+// what happened: { copied, skipped, failed: [{session_id, messages,
+// copied}] }.
 func (s *server) conversationsImport(ctx context.Context, body []byte) ([]byte, error) {
 	var req importRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -190,6 +203,10 @@ func (s *server) conversationsImport(ctx context.Context, body []byte) ([]byte, 
 	if err != nil {
 		return nil, plugin.Refusef(plugin.CodeNotAllowed, "chat: this handler answers only a request with a caller token")
 	}
+	lock := s.personImportLock(userID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	groupID, err := s.tickets.EnsurePersonalGroup(callCtx, req.GroupID)
 	if err != nil {
 		return nil, err
@@ -208,40 +225,81 @@ func (s *server) conversationsImport(ctx context.Context, body []byte) ([]byte, 
 		if err != nil {
 			return nil, err
 		}
-		if ref != nil {
-			count, _, err := s.imports.TicketTurns(ctx, ref.ID)
-			if err != nil {
-				return nil, err
-			}
-			if count == len(msgs) {
-				reply.Skipped++
-				continue
-			}
-		}
-		copied, err := s.importSession(ctx, callCtx, sess, groupID, userID, msgs, ref)
+		outcome, copied, err := s.importSession(ctx, callCtx, sess, groupID, userID, msgs, ref)
 		if err != nil {
 			return nil, err
 		}
-		if copied == len(msgs) {
+		switch outcome {
+		case importDone:
 			reply.Copied++
-		} else {
+		case importSkipped:
+			reply.Skipped++
+		case importFailed:
 			reply.Failed = append(reply.Failed, importFailure{SessionID: sess.ID, Messages: len(msgs), Copied: copied})
 		}
 	}
 	return json.Marshal(reply)
 }
 
-// importSession copies one session into its Conversations ticket: it
-// creates the ticket as the caller when no earlier run made one, reuses
-// the ticket source_session_id names when an earlier run stopped
-// part-way, then writes every message whose seq is past the ticket's
-// highest copied turn as one group-audience comment with one turn row
-// and its attachments beside it. It returns the ticket's turn-row count
-// afterwards; the caller compares it with the session's message count.
-func (s *server) importSession(ctx, callCtx context.Context, sess ImportSession, groupID, userID string, msgs []ImportMessage, ref *ImportTicketRef) (int, error) {
-	ticketID, ticketGroup := "", groupID
+// importOutcome is what the copy did with one session.
+type importOutcome int
+
+const (
+	// importDone: this run copied every message of the session.
+	importDone importOutcome = iota
+	// importSkipped: an earlier run left the session complete.
+	importSkipped
+	// importFailed: the copy is incomplete and the ticket holds a turn
+	// row that is not a copied one — the person has continued the chat
+	// and the positions are taken; nothing more is copied.
+	importFailed
+)
+
+// importSession copies one session into its Conversations ticket. The
+// messages are copied in the order seq, then created_at, then id, and
+// turn is the message's position in that order, from 1. A copied turn
+// row is one with source_created_at set; the ticket's copied-row count
+// decides what is already done: a session whose copied rows already
+// number its messages is skipped, and a session an earlier run left
+// part-way continues with the first message not yet copied. A comment
+// an earlier run left without a turn row is given its turn row, not
+// written a second time, and the attachments of an already-copied
+// message are finished when an earlier run broke off before them. When
+// the ticket holds a turn row that is not a copied one and the copy is
+// incomplete, nothing more is copied. It returns what happened and,
+// for the failed report, the ticket's copied-row count.
+func (s *server) importSession(ctx, callCtx context.Context, sess ImportSession, groupID, userID string, msgs []ImportMessage, ref *ImportTicketRef) (importOutcome, int, error) {
+	// The copy order: seq, then created_at, then id.
+	sort.SliceStable(msgs, func(i, j int) bool {
+		if msgs[i].Seq != msgs[j].Seq {
+			return msgs[i].Seq < msgs[j].Seq
+		}
+		if msgs[i].CreatedAt != msgs[j].CreatedAt {
+			return msgs[i].CreatedAt < msgs[j].CreatedAt
+		}
+		return msgs[i].ID < msgs[j].ID
+	})
+
+	ticketID, ticketGroup, copied := "", groupID, 0
+	skip := false
 	if ref != nil {
 		ticketID, ticketGroup = ref.ID, ref.GroupID
+		var hasLive bool
+		var err error
+		copied, hasLive, err = s.imports.TicketCopiedTurns(ctx, ticketID)
+		if err != nil {
+			return importFailed, 0, err
+		}
+		if hasLive && copied < len(msgs) {
+			// The person has continued the chat and the positions are
+			// taken: nothing more is copied.
+			return importFailed, copied, nil
+		}
+		// A complete copy is skipped — but only after the thread scan
+		// below has finished the already-copied messages'
+		// attachments: an earlier run may have broken off after the
+		// last message's turn row and before its attachments.
+		skip = copied == len(msgs)
 	} else {
 		title := strings.TrimSpace(sess.Title)
 		if title == "" {
@@ -258,36 +316,88 @@ func (s *server) importSession(ctx, callCtx context.Context, sess ImportSession,
 			SourceCreatedAt: sess.CreatedAt,
 		})
 		if err != nil {
-			return 0, err
+			return importFailed, 0, err
 		}
 	}
-	_, maxTurn, err := s.imports.TicketTurns(ctx, ticketID)
+
+	// The thread as the earlier runs left it: the copied messages'
+	// comments — their attachments finished when an earlier run broke
+	// off before writing them — and at most one comment without a turn
+	// row, the one an earlier run wrote and left without its turn row.
+	thread, err := s.tickets.ListThread(ctx, ticketID)
 	if err != nil {
-		return 0, err
+		return importFailed, copied, err
 	}
-	for _, m := range msgs {
-		if m.Seq <= maxTurn {
+	var orphan *ThreadItem
+	for i := range thread {
+		item := &thread[i]
+		if item.TurnID == "" {
+			orphan = item
 			continue
 		}
-		commentID, err := s.importComment(ctx, callCtx, ticketID, ticketGroup, userID, m)
-		if err != nil {
-			return 0, err
-		}
-		if err := s.importTurn(ctx, ticketID, ticketGroup, commentID, m); err != nil {
-			return 0, err
-		}
-		for _, att := range m.Attachments {
-			kind := "other"
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MIME)), "image/") {
-				kind = "screenshot"
-			}
-			if err := s.tickets.InsertTicketAttachment(callCtx, ticketID, ticketGroup, commentID, att.FileID, kind); err != nil {
-				return 0, err
+		// The thread's order is the comments' created_at, which need
+		// not be the copy order; a copied turn is one of 1..copied in
+		// copy order, so its message is msgs[item.Turn-1]. A live
+		// turn — a continued chat's — sits past the copied rows and
+		// is left alone.
+		if item.Turn >= 1 && item.Turn <= copied && item.Turn <= len(msgs) {
+			if err := s.importAttachments(callCtx, ticketID, ticketGroup, item.CommentID, item.Attachments, msgs[item.Turn-1]); err != nil {
+				return importFailed, copied, err
 			}
 		}
 	}
-	count, _, err := s.imports.TicketTurns(ctx, ticketID)
-	return count, err
+	if skip {
+		return importSkipped, copied, nil
+	}
+
+	// The first message not yet copied sits at the ticket's
+	// copied-row count. The orphan comment, when the thread holds one,
+	// is that message's comment already.
+	for i := copied; i < len(msgs); i++ {
+		m := msgs[i]
+		commentID, existing := "", []TicketAttachment(nil)
+		if orphan != nil && i == copied {
+			commentID, existing = orphan.CommentID, orphan.Attachments
+			orphan = nil
+		} else {
+			var err error
+			commentID, err = s.importComment(ctx, callCtx, ticketID, ticketGroup, userID, m)
+			if err != nil {
+				return importFailed, copied, err
+			}
+		}
+		if err := s.importTurn(ctx, ticketID, ticketGroup, commentID, m, i+1); err != nil {
+			return importFailed, copied, err
+		}
+		if err := s.importAttachments(callCtx, ticketID, ticketGroup, commentID, existing, m); err != nil {
+			return importFailed, copied, err
+		}
+	}
+	return importDone, len(msgs), nil
+}
+
+// importAttachments writes the message's attachments the comment does
+// not hold yet: a run that broke off between a message's turn row and
+// its attachments leaves the rest to the next run, written once. Kind
+// is screenshot for an image and other otherwise.
+func (s *server) importAttachments(callCtx context.Context, ticketID, groupID, commentID string, existing []TicketAttachment, m ImportMessage) error {
+	have := make(map[string]bool, len(existing))
+	for _, a := range existing {
+		have[a.FileID] = true
+	}
+	for _, att := range m.Attachments {
+		if have[att.FileID] {
+			continue
+		}
+		kind := "other"
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MIME)), "image/") {
+			kind = "screenshot"
+		}
+		if err := s.tickets.InsertTicketAttachment(callCtx, ticketID, groupID, commentID, att.FileID, kind); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // importComment writes one message as a group-audience comment: the
@@ -308,10 +418,11 @@ func (s *server) importComment(ctx, callCtx context.Context, ticketID, groupID, 
 }
 
 // importTurn writes one message's facts as a turn row under the
-// plugin's own key: turn is the message's seq, a message still
-// streaming is copied as stopped — a row still streaming is not a live
-// turn — and every other fact is copied as it stands.
-func (s *server) importTurn(ctx context.Context, ticketID, groupID, commentID string, m ImportMessage) error {
+// plugin's own key: turn is the message's position in the copy order —
+// seq, then created_at, then id — from 1, a message still streaming is
+// copied as stopped — a row still streaming is not a live turn — and
+// every other fact is copied as it stands.
+func (s *server) importTurn(ctx context.Context, ticketID, groupID, commentID string, m ImportMessage, turn int) error {
 	status := m.Status
 	if status == "streaming" {
 		status = "stopped"
@@ -320,7 +431,7 @@ func (s *server) importTurn(ctx context.Context, ticketID, groupID, commentID st
 		CommentID:         commentID,
 		TicketID:          ticketID,
 		GroupID:           groupID,
-		Turn:              m.Seq,
+		Turn:              turn,
 		Role:              m.Role,
 		Status:            status,
 		Thinking:          m.Thinking,
@@ -341,6 +452,23 @@ func (s *server) importTurn(ctx context.Context, ticketID, groupID, commentID st
 	return err
 }
 
+// personImportLock returns the mutex one person's imports serialize on:
+// two imports for one person run one after the other inside the plugin
+// process, imports for different people do not wait on each other.
+func (s *server) personImportLock(userID string) *sync.Mutex {
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
+	if s.importLocks == nil {
+		s.importLocks = map[string]*sync.Mutex{}
+	}
+	lock, ok := s.importLocks[userID]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.importLocks[userID] = lock
+	}
+	return lock
+}
+
 // ---- chat.conversations.pending ---------------------------------------------------
 
 // pendingPerson is one person in the pending report's reply.
@@ -356,8 +484,9 @@ type pendingPerson struct {
 // copy has finished and how many are still pending. It reads under the
 // plugin's own key — no caller token — and lists only people with
 // pending > 0. A session counts as copied when a Conversations ticket
-// names it in source_session_id and holds as many turn rows as the
-// session has messages. It is not in roles.txt: operators run it.
+// names it in source_session_id and holds as many copied turn rows —
+// source_created_at set — as the session has messages. It is not in
+// roles.txt: operators run it.
 func (s *server) conversationsPending(ctx context.Context, _ []byte) ([]byte, error) {
 	if s.imports == nil {
 		return nil, fmt.Errorf("chat: ticket path is not configured")
@@ -386,7 +515,7 @@ func (s *server) conversationsPending(ctx context.Context, _ []byte) ([]byte, er
 			if ref == nil {
 				continue
 			}
-			count, _, err := s.imports.TicketTurns(ctx, ref.ID)
+			copiedRows, _, err := s.imports.TicketCopiedTurns(ctx, ref.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -394,7 +523,7 @@ func (s *server) conversationsPending(ctx context.Context, _ []byte) ([]byte, er
 			if err != nil {
 				return nil, err
 			}
-			if count == len(msgs) {
+			if copiedRows == len(msgs) {
 				copied++
 			}
 		}

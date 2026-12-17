@@ -52,6 +52,11 @@ type server struct {
 
 	mu     sync.Mutex
 	cancel map[string]context.CancelFunc // row id → turn cancel; a session message id or a ticket reply comment id
+	// importMu guards importLocks, and importLocks holds one mutex per
+	// person: two imports for one person run one after the other
+	// inside the plugin process.
+	importMu    sync.Mutex
+	importLocks map[string]*sync.Mutex
 	// requests maps (person, digest) to a ChatTurnRequests row id so a
 	// conversation's later turns do not query again. Guarded by mu;
 	// cleared when it reaches turnRequestCacheCap.

@@ -1,0 +1,5 @@
+{
+  "name": "warehouse",
+  "package": "omni-warehouse-plugin",
+  "unit": "omni-warehouse-plugin.service"
+}

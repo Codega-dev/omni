@@ -931,8 +931,10 @@ func ConvergeAccessRequestsWorkflow(ctx context.Context, s ir.Schema, ds DataSou
 
 // Conversations workflow states, converged by the server for this kind:
 // a chat sits idle, the model starts and ends turns (idle → running →
-// idle), and a person archives the session (idle → archived). Every
-// state is a human turn: the model only ever moves the ticket.
+// idle), a person archives the session (idle → archived), frees a chat
+// stuck in running (Reset: running → idle) and brings back an archived
+// one (Reopen: archived → idle). Every state is a human turn: the model
+// only ever moves the ticket.
 const (
 	ConversationsKind     = "conversations"
 	ConversationsIdle     = "idle"
@@ -951,7 +953,9 @@ func ConversationsStates() []string {
 // conversations. Every state has an incoming edge (running → idle is
 // re-entrant), so the structural rule alone could never elect an entry;
 // idle carries the is_initial mark instead. The turn edges belong to the
-// plugin that streams the reply; Archive belongs to the person.
+// plugin that streams the reply; Archive, Reset and Reopen belong to the
+// person: Archive files the session away, Reset frees a chat stuck in
+// running, Reopen brings back an archived one.
 func conversationsDefinition() workflowDefinition {
 	return workflowDefinition{
 		kind: ConversationsKind,
@@ -964,11 +968,13 @@ func conversationsDefinition() workflowDefinition {
 			{from: ConversationsIdle, to: ConversationsRunning, name: "Start turn", roles: []string{workflow.RoleKindPlugin}},
 			{from: ConversationsRunning, to: ConversationsIdle, name: "End turn", roles: []string{workflow.RoleKindPlugin}},
 			{from: ConversationsIdle, to: ConversationsArchived, name: "Archive", roles: []string{workflow.RoleKindHuman}},
+			{from: ConversationsRunning, to: ConversationsIdle, name: "Reset", roles: []string{workflow.RoleKindHuman}},
+			{from: ConversationsArchived, to: ConversationsIdle, name: "Reopen", roles: []string{workflow.RoleKindHuman}},
 		},
 	}
 }
 
-// ConvergeConversationsWorkflow ensures the three states and three edges
+// ConvergeConversationsWorkflow ensures the three states and five edges
 // for kind conversations exist, idempotently, with idle marked is_initial
 // when the WorkflowStates table carries the column. It runs at boot (and
 // in tests) through the DataSource so schemas without a WorkflowStates

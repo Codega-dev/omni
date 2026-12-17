@@ -219,14 +219,52 @@ rename Tickets {
 
 A `column <old> <new>` line declares that a column of the block's table was
 once called `old` and is now called `new`. Several `column` lines may appear
-in one block. A block may hold `column` lines, `match`/`set` pairs, or both;
-`since` applies to all of them. The planner runs the column renames as a
+in one block. A block may hold `column` lines, a `table` line, `match`/`set`
+pairs, or any combination of them; `since` applies to all of them. The planner runs the column renames as a
 pre-pass between introspection and diff: for each line whose physical table
 still has `old` and lacks `new` it emits `ALTER TABLE t RENAME COLUMN old TO
 new` first in the plan, before every diff op, and rewrites the introspected
 shape so the diff sees no drop and no add for that column. A line whose table
 lacks `old`, or already has `new`, emits nothing: converged. Ticket kinds
 resolve to their `_data` extension tables exactly as row renames do.
+
+The same block also carries table history — a table renamed in place:
+
+```
+rename Epics {
+  table DevPlans
+  column level stage
+  since "2.0"
+}
+```
+
+A `table <OldName>` line declares that the block's table was once called
+`OldName` and is now called by the block's name; the planner renames the
+physical table in place rather than dropping and recreating it. Table
+renames run as a pre-pass before everything else: `RENAME TABLE` moves the
+table (ticket kinds to their `_data` extension table, as always), the old
+kind's read view is dropped so the dead kind name stops serving the same
+data, and the constraints, indexes, and foreign keys whose names embed the
+old table name are renamed to their desired names — a pure table rename
+plans as non-destructive renames, never a drop plus an add. A self-referencing
+foreign key (or one pointing at another table renamed in the same plan) is
+carried along: the planner rewrites the introspected reference before pairing
+constraints, so the key renames instead of diffing as a destructive drop and
+add.
+
+A table rename is also an identity rename. Wherever core stores the kind's
+name, the planner emits a conditional `UPDATE` after all DDL, in the same
+transaction: `tickets.kind`, `workflowstates.ticket_kind`, and
+`rolepermissions.resource` move from the old kind name to the new, and the
+free text saved views (`name`, `title`, `source`) and board layouts (`layout`)
+store gets the kind name and its GraphQL field replaced — every row keeps its
+id. A rename whose workflow states exist under both the old and the new kind
+name is refused before anything changes: the identity `UPDATE` would collide
+on `WorkflowStates`' unique `(ticket_kind, name)`. If the old table is already
+gone the rename emits nothing — converged; if both the old table and the
+rename target exist, or the old name is ambiguous between the `_data`
+extension table and the bare name, the plan stops naming the relations
+instead of guessing.
 
 Rules:
 
@@ -243,6 +281,11 @@ Rules:
   `old` must not be; `old` and `new` must differ; the renamed column must not
   be the primary key; no two `column` lines in a block may share an `old` or
   a `new`.
+- `table` names a table rename and takes exactly one identifier — the old
+  table's DSL name. At most one `table` line per block; `old` and the block's
+  name must differ; `old` must not be a table the schema still declares (a
+  table renamed away disappears); and no two table renames may share an old
+  name or rename to the same new name.
 - Values are bare identifiers or `"quoted strings"` (for spaces, dots, quotes).
   They are emitted as SQL string literals, which Postgres coerces to the column's
   type. Write the DSL table name (`rename Bugs`, not `rename bugs_data`); the
@@ -348,13 +391,16 @@ for who may address and the fire-and-forget limits.
 - `searchable` is used on a non-text column, `hierarchical` on a non-ltree column,
   or `time` on anything but a series timestamptz field;
 - a `validate(...)` names an unknown rule;
-- a rename block carries neither a `column` line nor a `match`+`set` pair, or
-  carries a `match` without a `set` (or the reverse); matches or sets an
-  unknown column; sets the primary key; carries a `column` line whose `new`
-  is not a field, whose `old` is still a field, whose `old` and `new` are the
-  same, that touches the primary key, or that shares an `old` or a `new` with
-  another `column` line; carries two `since` lines; or names a table that does
-  not exist;
+- a rename block carries neither a `column` line, a `table` line, nor a
+  `match`+`set` pair, or carries a `match` without a `set` (or the reverse);
+  matches or sets an unknown column; sets the primary key; carries a `column`
+  line whose `new` is not a field, whose `old` is still a field, whose `old`
+  and `new` are the same, that touches the primary key, or that shares an
+  `old` or a `new` with another `column` line; carries a `table` line that
+  renames the table to itself, that names a table the schema still declares,
+  that takes anything but one identifier, or more than one `table` line, or
+  shares an old name or a new name with another table rename; carries two
+  `since` lines; or names a table that does not exist;
 - a channel block's name has a `*` anywhere but as its last segment (or is a bare
   `*`), a segment that is not an identifier, or repeats an earlier channel's
   name; or the block carries a line other than one `access open|granted|scoped`,
@@ -374,7 +420,8 @@ block      = ("table" | "series" | "file" | "ticket") ident "{"
               { blank | comment | renameLine } "}" .
             | "channel" channelName [ string ] "{"
               { blank | comment | accessLine } "}" .
-renameLine = ("match" | "set") { column value } | "column" ident ident | "since" value .
+renameLine = ("match" | "set") { column value } | "column" ident ident
+           | "table" ident | "since" value .
 channelName = ident { "." ident } [ ".*" ] .
 accessLine = "access" ( "open" | "granted" | "scoped" ) .
 column     = ident .

@@ -41,6 +41,12 @@ const (
 	// ticketInterruptedByRestart is the error text the restart sweep
 	// stamps on turn rows still streaming from before the restart.
 	ticketInterruptedByRestart = "interrupted by restart"
+
+	// unansweredToolCall is the text the ticket path answers an
+	// assistant tool call with when no tool row in the thread ever
+	// carried its result: the provider requires an answer for every
+	// call, and the row that would have carried it never landed.
+	unansweredToolCall = "No result: the call did not finish."
 )
 
 // ---- chat.conversation.create ---------------------------------------------------
@@ -326,6 +332,12 @@ func isUserComment(item ThreadItem) bool {
 // row names its comment's role, and the reply comment being streamed is
 // not context. Images and their notes come from extras, keyed by the
 // comment id.
+//
+// Every tool call of an assistant message that no tool row anywhere in
+// the thread answers is answered with a synthetic tool message — the
+// text above — so the provider never sees a call without an answer.
+// The owed answers ride after the assistant message and the tool rows
+// that follow it; nothing is written to the store for them.
 func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadItem, extras map[string]rowExtras, replyCommentID string) []provider.Message {
 	var out []provider.Message
 	if strings.TrimSpace(configuredSystem) != "" {
@@ -334,6 +346,17 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 	if strings.TrimSpace(turnSystem) != "" {
 		out = append(out, provider.Message{Role: "system", Content: turnSystem})
 	}
+	// The calls a tool row anywhere in the thread answers, including a
+	// row the context skips.
+	answered := map[string]bool{}
+	for _, item := range thread {
+		if item.Role == "tool" && item.ToolCallID != "" {
+			answered[item.ToolCallID] = true
+		}
+	}
+	// pending holds the answers owed to the assistant message just
+	// added; they land before the next message that is not a tool row.
+	var pending []provider.Message
 	for _, item := range thread {
 		if item.CommentID == replyCommentID || item.Status == "streaming" {
 			continue
@@ -342,6 +365,12 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 		if role == "" {
 			role = "user"
 		}
+		if role == "tool" {
+			out = append(out, provider.Message{Role: "tool", Content: item.Body, ToolCallID: item.ToolCallID})
+			continue
+		}
+		out = append(out, pending...)
+		pending = nil
 		m := provider.Message{Role: role, Content: item.Body}
 		switch role {
 		case "assistant":
@@ -351,8 +380,11 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 					m.ToolCalls = calls
 				}
 			}
-		case "tool":
-			m.ToolCallID = item.ToolCallID
+			for _, call := range m.ToolCalls {
+				if call.ID != "" && !answered[call.ID] {
+					pending = append(pending, provider.Message{Role: "tool", ToolCallID: call.ID, Content: unansweredToolCall})
+				}
+			}
 		case "user":
 			if ex, ok := extras[item.CommentID]; ok {
 				for _, note := range ex.Notes {
@@ -367,6 +399,7 @@ func ticketThreadMessages(configuredSystem, turnSystem string, thread []ThreadIt
 		}
 		out = append(out, m)
 	}
+	out = append(out, pending...)
 	return out
 }
 
@@ -515,12 +548,14 @@ func (s *server) endTicketState(ticketKind, ticketID, replyCommentID string) {
 
 // ---- chat.turn.stop, ticket path ---------------------------------------------------
 
-// turnStopTicket stops the turn whose reply comment is message_id on the
-// ticket. It reads the ticket as the caller and refuses NOT_ALLOWED when
-// the caller cannot see it, cancels the worker, then writes the body
-// once from the last draft under the plugin's key, ends the row stopped
-// with the draft cleared, and moves a Conversations ticket back to
-// idle.
+// turnStopTicket stops the turn whose reply comment is message_id on
+// the ticket. It reads the ticket as the caller and refuses NOT_ALLOWED
+// when the caller cannot see it, reads the turn row under the plugin's
+// key and refuses NOT_ALLOWED when that row names no turn on this
+// ticket — the stop path never touches a turn on another ticket — then
+// cancels the worker, writes the body once from the last draft under
+// the plugin's key, ends the row stopped with the draft cleared, and
+// moves a Conversations ticket back to idle.
 //
 // **invariant:** the stop path and the worker write the body exactly
 // once: stop writes only when it took the cancel-map entry. When it did
@@ -541,6 +576,13 @@ func (s *server) turnStopTicket(ctx context.Context, req turnStopRequest, userID
 	if ticket == nil {
 		return nil, plugin.Refusef(plugin.CodeNotAllowed, "chat: ticket %s not found", req.TicketID)
 	}
+	turn, err := s.tickets.GetTurnByComment(ctx, req.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	if turn == nil || turn.TicketID != req.TicketID {
+		return nil, plugin.Refusef(plugin.CodeNotAllowed, "chat: message %s is not a turn on ticket %s", req.MessageID, req.TicketID)
+	}
 
 	s.mu.Lock()
 	cancel, ok := s.cancel[req.MessageID]
@@ -555,14 +597,8 @@ func (s *server) turnStopTicket(ctx context.Context, req turnStopRequest, userID
 		return json.Marshal(map[string]any{"ok": true})
 	}
 
-	turn, err := s.tickets.GetTurnByComment(ctx, req.MessageID)
-	if err != nil {
+	if err := s.tickets.StopTurn(ctx, turn.ID, req.MessageID, turn.DraftBody); err != nil {
 		return nil, err
-	}
-	if turn != nil {
-		if err := s.tickets.StopTurn(ctx, turn.ID, req.MessageID, turn.DraftBody); err != nil {
-			return nil, err
-		}
 	}
 	if ticket.Kind == ticketKindConversations {
 		if err := s.tickets.MoveTicketState(ctx, req.TicketID, ticket.Kind, ticketStateIdle); err != nil {
@@ -575,10 +611,12 @@ func (s *server) turnStopTicket(ctx context.Context, req turnStopRequest, userID
 // ---- restart sweep -----------------------------------------------------------------
 
 // interruptTicketTurns is the ticket path's restart sweep: every turn
-// row a restart orphaned mid-stream writes its comment's body once from
-// the last draft, ends error with "interrupted by restart", clears the
-// draft, and a Conversations ticket moves from running back to idle. It
-// runs once at startup, next to interruptStreaming.
+// row a restart orphaned mid-stream whose comment the plugin's own user
+// wrote writes its comment's body once from the last draft, ends error
+// with "interrupted by restart", clears the draft, and a Conversations
+// ticket moves from running back to idle. A row whose comment has
+// another author is left as it is, and its ticket is not moved. It runs
+// once at startup, next to interruptStreaming.
 func (s *server) interruptTicketTurns(ctx context.Context) {
 	if s.tickets == nil {
 		return
@@ -588,7 +626,19 @@ func (s *server) interruptTicketTurns(ctx context.Context) {
 		log.Printf("chat: restart sweep: streaming turns: %v", err)
 		return
 	}
+	if len(rows) == 0 {
+		return
+	}
+	pluginUser, err := s.tickets.PluginUserID(ctx)
+	if err != nil {
+		log.Printf("chat: restart sweep: plugin user: %v", err)
+		return
+	}
+	ended := 0
 	for _, row := range rows {
+		if row.AuthorID != pluginUser {
+			continue
+		}
 		if werr := s.tickets.FailTurn(ctx, row.ID, row.CommentID, row.DraftBody, ticketInterruptedByRestart); werr != nil {
 			log.Printf("chat: restart sweep: turn %s: %v", row.ID, werr)
 		}
@@ -602,8 +652,9 @@ func (s *server) interruptTicketTurns(ctx context.Context) {
 				log.Printf("chat: restart sweep: ticket %s move to idle: %v", row.TicketID, err)
 			}
 		}
+		ended++
 	}
-	if len(rows) > 0 {
-		log.Printf("chat: restart sweep: marked %d streaming ticket turn(s) error", len(rows))
+	if ended > 0 {
+		log.Printf("chat: restart sweep: marked %d streaming ticket turn(s) error", ended)
 	}
 }

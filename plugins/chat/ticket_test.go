@@ -62,6 +62,10 @@ type fakeTurn struct {
 	OutputTokens  int
 	CostCents     int
 	FinishReason  string
+	// SourceCreatedAt is the original message's time on an imported
+	// turn row; "" on a row the ticket path wrote. The copy reads a row
+	// as copied when it is set.
+	SourceCreatedAt string
 }
 
 type fakeAtt struct {
@@ -133,15 +137,21 @@ func (f *fakeTickets) seedTicket(id, kind, state string) {
 	f.stateNames["st-"+state] = state
 }
 
-// seedStreamingTurn plants an orphaned streaming row: the restart sweep's
-// work list.
+// seedStreamingTurn plants an orphaned streaming row on a comment by
+// the plugin's own user: the restart sweep's work list.
 func (f *fakeTickets) seedStreamingTurn(ticketID, draft string) (string, string) {
+	return f.seedStreamingTurnAs(ticketID, draft, f.pluginUser)
+}
+
+// seedStreamingTurnAs plants an orphaned streaming row on a comment by
+// the given author.
+func (f *fakeTickets) seedStreamingTurnAs(ticketID, draft, authorID string) (string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	commentID := fmt.Sprintf("c-%d", len(f.comments)+1)
 	turnID := fmt.Sprintf("tr-%d", len(f.turns)+1)
 	f.comments = append(f.comments, fakeComment{
-		ID: commentID, TicketID: ticketID, AuthorID: f.pluginUser, Body: "",
+		ID: commentID, TicketID: ticketID, AuthorID: authorID, Body: "",
 	})
 	f.turns = append(f.turns, fakeTurn{
 		ID: turnID, CommentID: commentID, TicketID: ticketID, GroupID: "bg-1",
@@ -355,7 +365,7 @@ func (f *fakeTickets) GetTurnByComment(ctx context.Context, commentID string) (*
 	defer f.mu.Unlock()
 	for _, tr := range f.turns {
 		if tr.CommentID == commentID {
-			return &TurnRow{ID: tr.ID, DraftBody: tr.DraftBody, Status: tr.Status}, nil
+			return &TurnRow{ID: tr.ID, TicketID: tr.TicketID, DraftBody: tr.DraftBody, Status: tr.Status}, nil
 		}
 	}
 	return nil, nil
@@ -368,9 +378,16 @@ func (f *fakeTickets) StreamingTurns(ctx context.Context) ([]StreamingTurn, erro
 	var out []StreamingTurn
 	for _, tr := range f.turns {
 		if tr.Status == "streaming" {
+			author := ""
+			for _, c := range f.comments {
+				if c.ID == tr.CommentID {
+					author = c.AuthorID
+					break
+				}
+			}
 			out = append(out, StreamingTurn{
 				ID: tr.ID, CommentID: tr.CommentID, TicketID: tr.TicketID,
-				GroupID: tr.GroupID, DraftBody: tr.DraftBody,
+				GroupID: tr.GroupID, DraftBody: tr.DraftBody, AuthorID: author,
 			})
 		}
 	}
@@ -837,6 +854,71 @@ func TestTicketTurnStop(t *testing.T) {
 	}
 }
 
+func TestTicketTurnStopRefusesOtherTicket(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-a", "conversations", "idle")
+	ft.seedTicket("tk-b", "conversations", "idle")
+	rel := make(chan struct{})
+	prov := &fakeProvider{
+		script:  [][2]string{{"half text", ""}},
+		release: rel,
+		result:  provider.Result{Content: "full text", FinishReason: "stop"},
+	}
+	srv := newTestServer(newFakeStore(), prov, testConfig())
+	srv.tickets = ft
+	pub := &fakePublisher{}
+	srv.publish = pub.publish
+
+	ctx := plugin.WithCallerToken(humanCtx("u-1", "bg-1", nil, nil), "caller-tok")
+	out, err := srv.turnStart(ctx, []byte(`{"ticket_id":"tk-b","content":"hi"}`))
+	if err != nil {
+		t.Fatalf("turnStart: %v", err)
+	}
+	var resp struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatal(err)
+	}
+	replyID := resp.MessageID
+	// The first draft chunk has landed; the worker now blocks on release.
+	waitPublished(t, pub, 1)
+
+	// chat.turn.stop names ticket A and B's message id: NOT_ALLOWED,
+	// and nothing is written or moved.
+	_, err = srv.turnStop(ctx, []byte(`{"message_id":"`+replyID+`","ticket_id":"tk-a"}`))
+	if codedCode(err) != plugin.CodeNotAllowed {
+		t.Fatalf("err = %v, want not_allowed", err)
+	}
+	if got := ft.bodyWritesFor(replyID); len(got) != 0 {
+		t.Errorf("body writes = %q, want none", got)
+	}
+	if got, want := ft.movesSnapshot(), []string{"tk-b:idle->running"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want only turnStart's move", got)
+	}
+
+	// B's turn keeps running: the cancel entry was left alone, so the
+	// worker still owns the terminal write.
+	close(rel)
+	waitCond(t, "worker terminal write", func() bool { return len(ft.bodyWritesFor(replyID)) == 1 })
+	if got := ft.bodyWritesFor(replyID); got[0] != "full text" {
+		t.Errorf("worker body = %q, want the provider's final content", got[0])
+	}
+	turn := ft.turnByComment(replyID)
+	if turn == nil || turn.Status != "done" || turn.DraftBody != "" {
+		t.Fatalf("turn = %+v, want done with the draft cleared", turn)
+	}
+	if got, want := ft.movesSnapshot(), []string{"tk-b:idle->running", "tk-b:running->idle"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want %q", got, want)
+	}
+	// No stop write ran for the other ticket's turn.
+	for _, c := range ft.callLog() {
+		if c.Method == "StopTurn" {
+			t.Errorf("StopTurn ran under %q; the other ticket's turn must not be stopped", c.Key)
+		}
+	}
+}
+
 func TestTicketRestartSweep(t *testing.T) {
 	ft := newFakeTickets(t)
 	ft.seedTicket("tk-1", "conversations", "running")
@@ -869,6 +951,137 @@ func TestTicketRestartSweep(t *testing.T) {
 		if c.Key != "plugin-key" {
 			t.Errorf("%s ran under %q, want the plugin key", c.Method, c.Key)
 		}
+	}
+}
+
+func TestTicketRestartSweepLeavesOtherAuthors(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-1", "conversations", "running")
+	ft.seedTicket("tk-2", "conversations", "running")
+	// One streaming row on a comment by the plugin's own user, one on a
+	// comment by another user.
+	c1, t1 := ft.seedStreamingTurn("tk-1", "mine")
+	c2, t2 := ft.seedStreamingTurnAs("tk-2", "theirs", "u-9")
+
+	srv := newTestServer(newFakeStore(), &fakeProvider{}, testConfig())
+	srv.tickets = ft
+
+	srv.interruptTicketTurns(context.Background())
+
+	// The plugin's own row ends error; its ticket moves back to idle.
+	turn1 := ft.turnByID(t1)
+	if turn1 == nil || turn1.Status != "error" || turn1.Error != ticketInterruptedByRestart || turn1.DraftBody != "" {
+		t.Errorf("turn %s = %+v, want error/interrupted by restart/cleared draft", t1, turn1)
+	}
+	if got := ft.bodyWritesFor(c1); len(got) != 1 || got[0] != "mine" {
+		t.Errorf("comment %s body writes = %q, want one %q", c1, got, "mine")
+	}
+	// The other author's row is left as it is: no terminal write, the
+	// draft stands, and its ticket is not moved.
+	turn2 := ft.turnByID(t2)
+	if turn2 == nil || turn2.Status != "streaming" || turn2.DraftBody != "theirs" {
+		t.Errorf("turn %s = %+v, want untouched streaming", t2, turn2)
+	}
+	if got := ft.bodyWritesFor(c2); len(got) != 0 {
+		t.Errorf("comment %s body writes = %q, want none", c2, got)
+	}
+	if got, want := ft.movesSnapshot(), []string{"tk-1:running->idle"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want only the plugin's own ticket", got)
+	}
+	for _, c := range ft.callLog() {
+		if c.Key != "plugin-key" {
+			t.Errorf("%s ran under %q, want the plugin key", c.Method, c.Key)
+		}
+	}
+}
+
+func TestTicketThreadAnswersUnfinishedToolCalls(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-1", "conversations", "idle")
+	ctx := plugin.WithCallerToken(humanCtx("u-1", "bg-1", nil, nil), "caller-tok")
+
+	// The thread so far: the person's message, an assistant message
+	// with two tool calls, and the tool row answering the first call.
+	cUser, err := ft.InsertPersonComment(ctx, "tk-1", "pg-1", "u-1", "read both")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cAsst, err := ft.InsertPersonComment(ctx, "tk-1", "pg-1", ft.pluginUser, "let me read both files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cTool, err := ft.InsertPersonComment(ctx, "tk-1", "pg-1", "u-1", "file contents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ft.mu.Lock()
+	ft.turns = append(ft.turns,
+		fakeTurn{ID: "tr-1", CommentID: cUser, TicketID: "tk-1", GroupID: "bg-1", Turn: 1, Role: "user", Status: "done"},
+		fakeTurn{ID: "tr-2", CommentID: cAsst, TicketID: "tk-1", GroupID: "bg-1", Turn: 2, Role: "assistant", Status: "done",
+			ToolCallsJSON: `[{"id":"call-1","function":{"name":"read_file","arguments":"{}"}},{"id":"call-2","function":{"name":"read_file","arguments":"{}"}}]`},
+		fakeTurn{ID: "tr-3", CommentID: cTool, TicketID: "tk-1", GroupID: "bg-1", Turn: 3, Role: "tool", Status: "done",
+			ToolCallID: "call-1", ToolName: "read_file", ToolOutput: "file contents", ToolOutcome: "ok"},
+	)
+	ft.mu.Unlock()
+
+	prov := &fakeProvider{result: provider.Result{Content: "done", FinishReason: "stop"}}
+	srv := newTestServer(newFakeStore(), prov, testConfig())
+	srv.tickets = ft
+	pub := &fakePublisher{}
+	srv.publish = pub.publish
+
+	out, err := srv.turnStart(ctx, []byte(`{"ticket_id":"tk-1","content":"thanks"}`))
+	if err != nil {
+		t.Fatalf("turnStart: %v", err)
+	}
+	var resp struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, "worker terminal write", func() bool { return len(ft.bodyWritesFor(resp.MessageID)) == 1 })
+
+	// The provider saw the call-1 tool row, then the owed answer to
+	// call-2 right after it, then the new message.
+	var rows []provider.Message
+	for _, m := range prov.lastMessages {
+		if m.Role != "system" {
+			rows = append(rows, m)
+		}
+	}
+	if len(rows) != 5 {
+		t.Fatalf("messages = %+v, want 5 rows", rows)
+	}
+	if rows[0].Role != "user" || rows[0].Content != "read both" {
+		t.Errorf("first row = %+v", rows[0])
+	}
+	if rows[1].Role != "assistant" || len(rows[1].ToolCalls) != 2 {
+		t.Errorf("assistant row = %+v", rows[1])
+	}
+	if rows[2].Role != "tool" || rows[2].ToolCallID != "call-1" || rows[2].Content != "file contents" {
+		t.Errorf("tool row = %+v", rows[2])
+	}
+	if rows[3].Role != "tool" || rows[3].ToolCallID != "call-2" || rows[3].Content != unansweredToolCall {
+		t.Errorf("owed answer = %+v", rows[3])
+	}
+	if rows[4].Role != "user" || rows[4].Content != "thanks" {
+		t.Errorf("last row = %+v", rows[4])
+	}
+
+	// Nothing was written to the store for the owed answer: no turn
+	// row carries call-2, and the thread holds only the planted rows
+	// plus turnStart's two.
+	for _, tr := range ft.turnsSnapshot() {
+		if tr.ToolCallID == "call-2" {
+			t.Errorf("turn row %+v written for the owed answer", tr)
+		}
+	}
+	if n := len(ft.commentsSnapshot()); n != 5 {
+		t.Errorf("comments = %d, want 5", n)
+	}
+	if n := len(ft.turnsSnapshot()); n != 5 {
+		t.Errorf("turns = %d, want 5", n)
 	}
 }
 
