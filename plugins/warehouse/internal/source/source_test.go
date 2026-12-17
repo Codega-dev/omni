@@ -391,8 +391,8 @@ func TestNewFileSourceRejectsBadArguments(t *testing.T) {
 		metric  string
 	}{
 		{"foo", map[string]string{"day": "d", "value": "v"}, "m"},
-		{"", map[string]string{"value": "v"}, "m"},          // lacks day
-		{"", map[string]string{"day": "d"}, "m"},           // lacks value
+		{"", map[string]string{"value": "v"}, "m"},                         // lacks day
+		{"", map[string]string{"day": "d"}, "m"},                           // lacks value
 		{"", map[string]string{"day": "d", "value": "v", "foo": "x"}, "m"}, // bad key
 		{"", map[string]string{"day": "d", "value": "v"}, ""},              // no metric
 	}
@@ -458,4 +458,3 @@ func TestFixturesUseInventedNames(t *testing.T) {
 		}
 	}
 }
-
