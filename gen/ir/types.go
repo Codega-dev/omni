@@ -44,8 +44,20 @@ type RenameDef struct {
 	// Table is the DSL table name (e.g. "WorkflowStates"). The
 	// planner resolves it to the physical table — ticket kinds map
 	// to their `_data` extension tables — so authors always write
-	// the DSL name.
+	// the DSL name. When the block carries a `table` line, Table is
+	// the name the table goes FORWARD by; OldTable is what it was
+	// called before.
 	Table string
+	// OldTable is the DSL name the block's table carried before the
+	// rename, from the block's `table <OldName>` line. Empty when the
+	// block carries only row or column renames — the table's DSL name
+	// never changed. When set, the planner renames the physical table
+	// in place (and, for a ticket kind, its `_data` extension table)
+	// instead of dropping and recreating it, so the table's rows — and
+	// a ticket kind's tickets, comments, links, and history — keep
+	// their ids. The old name must not be declared anywhere in the
+	// schema: a table renamed away is gone.
+	OldTable string
 	// Match lists column=value pairs ANDed in the UPDATE's WHERE
 	// clause. Non-empty by construction: the parser rejects an
 	// empty match, since an unguarded UPDATE would rewrite the

@@ -116,7 +116,11 @@ type TurnFinish struct {
 
 // TurnRow is one turn row as the stop path reads it.
 type TurnRow struct {
-	ID        string
+	ID string
+	// TicketID is the ticket the turn belongs to: the stop path
+	// refuses a request whose message_id names a turn on a different
+	// ticket than the one it names.
+	TicketID  string
 	DraftBody string
 	Status    string
 }
@@ -128,6 +132,10 @@ type StreamingTurn struct {
 	TicketID  string
 	GroupID   string
 	DraftBody string
+	// AuthorID is the comment's author: the restart sweep ends only
+	// the rows the plugin's own user wrote, and a row whose comment
+	// has another author is left as it is.
+	AuthorID string
 }
 
 // TicketStore is the ticket path's persistence: the Conversations
@@ -535,19 +543,20 @@ func (s *graphQLTicketStore) GetTurnByComment(ctx context.Context, commentID str
 	var out struct {
 		Rows []struct {
 			ID        string `json:"id"`
+			TicketID  string `json:"ticketId"`
 			DraftBody string `json:"draftBody"`
 			Status    string `json:"status"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.mutate(ctx,
-		`query($c: UUID!) { ticketCommentTurns(filter: {commentId: {_eq: $c}}) { id draftBody status } }`,
+		`query($c: UUID!) { ticketCommentTurns(filter: {commentId: {_eq: $c}}) { id ticketId draftBody status } }`,
 		map[string]any{"c": commentID}, &out); err != nil {
 		return nil, fmt.Errorf("chat: turn by comment: %w", err)
 	}
 	if len(out.Rows) == 0 {
 		return nil, nil
 	}
-	return &TurnRow{ID: out.Rows[0].ID, DraftBody: out.Rows[0].DraftBody, Status: out.Rows[0].Status}, nil
+	return &TurnRow{ID: out.Rows[0].ID, TicketID: out.Rows[0].TicketID, DraftBody: out.Rows[0].DraftBody, Status: out.Rows[0].Status}, nil
 }
 
 func (s *graphQLTicketStore) StreamingTurns(ctx context.Context) ([]StreamingTurn, error) {
@@ -565,9 +574,36 @@ func (s *graphQLTicketStore) StreamingTurns(ctx context.Context) ([]StreamingTur
 		nil, &out); err != nil {
 		return nil, fmt.Errorf("chat: streaming turns: %w", err)
 	}
+	if len(out.Rows) == 0 {
+		return []StreamingTurn{}, nil
+	}
+	// The comment's author: the sweep ends only the rows the plugin's
+	// own user wrote.
+	ids := make([]string, 0, len(out.Rows))
+	for _, r := range out.Rows {
+		ids = append(ids, r.CommentID)
+	}
+	var comments struct {
+		Rows []struct {
+			ID       string `json:"id"`
+			AuthorID string `json:"authorId"`
+		} `json:"ticketComments"`
+	}
+	if err := s.mutate(ctx,
+		`query($ids: [UUID!]!) { ticketComments(filter: {id: {_in: $ids}}) { id authorId } }`,
+		map[string]any{"ids": ids}, &comments); err != nil {
+		return nil, fmt.Errorf("chat: streaming turns authors: %w", err)
+	}
+	authorByComment := make(map[string]string, len(comments.Rows))
+	for _, c := range comments.Rows {
+		authorByComment[c.ID] = c.AuthorID
+	}
 	rows := make([]StreamingTurn, 0, len(out.Rows))
 	for _, r := range out.Rows {
-		rows = append(rows, StreamingTurn{ID: r.ID, CommentID: r.CommentID, TicketID: r.TicketID, GroupID: r.GroupID, DraftBody: r.DraftBody})
+		rows = append(rows, StreamingTurn{
+			ID: r.ID, CommentID: r.CommentID, TicketID: r.TicketID,
+			GroupID: r.GroupID, DraftBody: r.DraftBody, AuthorID: authorByComment[r.CommentID],
+		})
 	}
 	return rows, nil
 }
@@ -854,24 +890,25 @@ func (s *graphQLTicketStore) TicketBySourceSession(ctx context.Context, sessionI
 	return &ImportTicketRef{ID: out.Tickets[0].ID, GroupID: out.Tickets[0].GroupID}, nil
 }
 
-func (s *graphQLTicketStore) TicketTurns(ctx context.Context, ticketID string) (count, maxTurn int, err error) {
+func (s *graphQLTicketStore) TicketCopiedTurns(ctx context.Context, ticketID string) (copied int, hasLive bool, err error) {
 	var out struct {
 		Turns []struct {
-			Turn int `json:"turn"`
+			SourceCreatedAt string `json:"sourceCreatedAt"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.mutate(ctx,
-		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { turn } }`,
+		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { sourceCreatedAt } }`,
 		map[string]any{"t": ticketID}, &out); err != nil {
-		return 0, 0, fmt.Errorf("chat: ticket turns: %w", err)
+		return 0, false, fmt.Errorf("chat: ticket turns: %w", err)
 	}
-	count = len(out.Turns)
 	for _, row := range out.Turns {
-		if row.Turn > maxTurn {
-			maxTurn = row.Turn
+		if strings.TrimSpace(row.SourceCreatedAt) != "" {
+			copied++
+		} else {
+			hasLive = true
 		}
 	}
-	return count, maxTurn, nil
+	return copied, hasLive, nil
 }
 
 func (s *graphQLTicketStore) ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error) {

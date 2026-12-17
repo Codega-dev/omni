@@ -464,3 +464,150 @@ func TestRename_ColumnArityAndIdentErrors(t *testing.T) {
 		})
 	}
 }
+
+func mustParseTableRename(t *testing.T, dsl string) ir.Schema {
+	t.Helper()
+	s, err := Parse("t.dsl", []byte(dsl))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return s
+}
+
+func TestRename_TableLineParses(t *testing.T) {
+	s := mustParseTableRename(t, renameFixtureTable+`
+rename WorkflowStates {
+  table OldWorkflowStates
+}
+`)
+	if len(s.Renames) != 1 {
+		t.Fatalf("renames = %d, want 1", len(s.Renames))
+	}
+	r := s.Renames[0]
+	if r.Table != "WorkflowStates" {
+		t.Errorf("table = %q, want WorkflowStates", r.Table)
+	}
+	if r.OldTable != "OldWorkflowStates" {
+		t.Errorf("old table = %q, want OldWorkflowStates", r.OldTable)
+	}
+	if len(r.Match) != 0 || len(r.Set) != 0 || len(r.Columns) != 0 {
+		t.Errorf("a table-only block must carry no match/set/column lines, got %+v", r)
+	}
+}
+
+func TestRename_TableLineWithoutSinceStillParses(t *testing.T) {
+	s := mustParseTableRename(t, renameFixtureTable+`
+rename WorkflowStates {
+  table OldStates
+  since "2.0"
+}
+`)
+	if s.Renames[0].OldTable != "OldStates" {
+		t.Errorf("old table = %q, want OldStates", s.Renames[0].OldTable)
+	}
+	if s.Renames[0].Since != "2.0" {
+		t.Errorf("since = %q, want 2.0", s.Renames[0].Since)
+	}
+}
+
+func TestRename_TableLineWithColumnLine(t *testing.T) {
+	s := mustParseTableRename(t, `
+table Epics {
+  id    uuid pk
+  title text filter
+}
+rename Epics {
+  table DevPlans
+  column headline title
+}
+`)
+	r := s.Renames[0]
+	if r.OldTable != "DevPlans" || r.Table != "Epics" {
+		t.Errorf("rename = %q -> %q, want DevPlans -> Epics", r.OldTable, r.Table)
+	}
+	if len(r.Columns) != 1 || r.Columns[0] != (ir.ColumnRename{From: "headline", To: "title"}) {
+		t.Errorf("columns = %+v, want one headline->title rename", r.Columns)
+	}
+}
+
+func TestRename_TableLineWithMatchSet(t *testing.T) {
+	s := mustParseTableRename(t, renameFixtureTable+`
+rename WorkflowStates {
+  table OldStates
+  match name a
+  set name b
+}
+`)
+	r := s.Renames[0]
+	if r.OldTable != "OldStates" {
+		t.Errorf("old table = %q, want OldStates", r.OldTable)
+	}
+	if len(r.Match) != 1 || len(r.Set) != 1 {
+		t.Errorf("match/set = %+v/%+v, want one pair each", r.Match, r.Set)
+	}
+}
+
+func TestRename_TableErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		dsl  string
+		want string
+	}{
+		{"two table lines", renameFixtureTable + "\nrename WorkflowStates {\n  table One\n  table Two\n}\n", "more than one table line"},
+		{"table arity none", renameFixtureTable + "\nrename WorkflowStates {\n  table\n}\n", "exactly one identifier"},
+		{"table arity extra", renameFixtureTable + "\nrename WorkflowStates {\n  table One Two\n}\n", "exactly one identifier"},
+		{"bad ident", renameFixtureTable + "\nrename WorkflowStates {\n  table bad-name\n}\n", "invalid table name"},
+		{"self rename", renameFixtureTable + "\nrename WorkflowStates {\n  table WorkflowStates\n}\n", "to itself"},
+		{"old still declared", `
+table Alpha {
+  id uuid pk
+}
+table Beta {
+  id uuid pk
+}
+rename Alpha {
+  table Beta
+}
+`, "still declares"},
+		{"unknown new", renameFixtureTable + "\nrename Nope {\n  table DevPlans\n}\n", `unknown table "Nope"`},
+		{"shared old", `
+table Alpha {
+  id uuid pk
+}
+table Beta {
+  id uuid pk
+}
+rename Alpha {
+  table Gamma
+}
+rename Beta {
+  table Gamma
+}
+`, "one table rename per old name"},
+		{"same new target", `
+table Alpha {
+  id uuid pk
+}
+rename Alpha {
+  table Gamma
+}
+rename Alpha {
+  table Delta
+}
+`, "one table rename per target"},
+		{"unclosed", renameFixtureTable + "\nrename WorkflowStates {\n  table DevPlans\n", "never closed"},
+		{"match without set", renameFixtureTable + "\nrename WorkflowStates {\n  table DevPlans\n  match name a\n}\n", "no set"},
+		{"set without match", renameFixtureTable + "\nrename WorkflowStates {\n  table DevPlans\n  set name b\n}\n", "no match"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse("t.dsl", []byte(tc.dsl))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.want)
+			}
+		})
+	}
+}

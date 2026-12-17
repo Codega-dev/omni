@@ -521,9 +521,11 @@ The plan/apply core lives in `internal/schemaops` over `gen/migration`:
   a dependent object is created.
 
 The diff is purely structural and compares by *shape*, not by name — so a rename
-is drop plus add unless the schema declares it with a `rename … column` line
-(see [Schema DSL](schema-dsl.md#rename-blocks)), which the planner applies as
-a value-preserving `RENAME COLUMN` before the diff runs. `apply` runs the whole plan inside
+is drop plus add unless the schema declares it with a `rename … column` or
+`rename … table` line (see [Schema DSL](schema-dsl.md#rename-blocks)), which
+the planner applies as value-preserving `RENAME COLUMN`s before the diff runs,
+and table renames as `RENAME TABLE`s plus identity `UPDATE`s across the core
+kind/name tables. `apply` runs the whole plan inside
 `migration.Migrate`'s single transaction: any failure rolls back atomically.
 
 ## See also

@@ -8,7 +8,7 @@ Name:           omni-release
 Version:        %{version}
 Release:        %{release}
 Summary:        dnf repositories and signing keys for omni
-License:        Proprietary
+License:        BSD-3-Clause
 BuildArch:      noarch
 
 # The repository definitions and keys are plain files from the omni source

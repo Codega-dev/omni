@@ -81,14 +81,22 @@ reference, null for a new chat) and `source_created_at` (the copied
 session's `created_at`; null for a new chat).
 
 The converged workflow is `idle` (entry) → `running` → `idle`, plus
-`idle` → `archived`. Omni seeds it at boot the same way it seeds the
-AccessRequests workflow. The `Start turn` (idle → running) and `End turn`
-(running → idle) edges belong to `kind:plugin` — the model only ever moves
-the ticket — and `Archive` (idle → archived) to `kind:human`. Every state
-is a human turn. `idle` carries the `is_initial` mark: every state has an
-incoming edge (`running → idle` is re-entrant), so the structural rule
-could never elect an entry, and the mark is what makes a create that names
-no state start in `idle`.
+`idle` → `archived`, `running` → `idle` (Reset) and `archived` → `idle`
+(Reopen). Omni seeds it at boot the same way it seeds the AccessRequests
+workflow. The `Start turn` (idle → running) and `End turn` (running →
+idle) edges belong to `kind:plugin` — the model only ever moves the
+ticket — and `Archive` (idle → archived), `Reset` (running → idle) and
+`Reopen` (archived → idle) to `kind:human`. Every state is a human turn.
+`idle` carries the `is_initial` mark: every state has an incoming edge
+(`running → idle` is re-entrant), so the structural rule could never
+elect an entry, and the mark is what makes a create that names no state
+start in `idle`.
+
+A person crosses `Reset` to free a chat stuck in `running` — the plugin
+that started the turn died and never came back to cross `End turn` — and
+`Reopen` to bring back an archived chat. `Reset` moves the ticket and
+does not stop a running turn: a plugin still streaming keeps writing its
+turn row.
 
 Chats and comments are one thing: every message is a `TicketComments` row
 (see [Comments](#comments)). A model-written comment also gets one
@@ -107,8 +115,8 @@ original time). `comment_id` is unique: at most one turn row per comment,
 and a comment without one is a person's. The table is `@scoped` and
 deliberately **not** `@audit` — the streaming turn rewrites `draft_body`
 about every 300 ms, and an audited table would stamp a compliance row per
-rewrite. Only the chat plugin writes turn rows, under its own key; people
-hold read and subscribe, never write.
+rewrite. Turn rows are written by the plugins that run model turns, each
+under its own key; people hold read and subscribe, never write.
 
 Streaming storage leaves exactly two audit rows for a finished reply: the
 comment is inserted with an empty body (audit row one), and at the end of

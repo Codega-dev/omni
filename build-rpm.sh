@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build all eleven omni RPMs with rpmbuild (ten x86_64 packages and the noarch omni-release).
+# Build all twelve omni RPMs with rpmbuild (eleven x86_64 packages and the noarch omni-release).
 #
 # Prerequisites:
 #   dnf install rpm-build go gcc git
@@ -25,7 +25,7 @@ RELEASE=${2:-$(git rev-list --count HEAD)}
 mkdir -p build/models dist ~/rpmbuild/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 
 # ── Source tarballs ───────────────────────────────────────────────────────────
-# One vendored snapshot reused for all ten compiled packages.
+# One vendored snapshot reused for all eleven compiled packages.
 echo "--> Creating vendored source snapshot"
 TMPDIR=$(mktemp -d)
 trap "rm -rf ${TMPDIR}" EXIT
@@ -40,11 +40,11 @@ ln -s "$(cd ../glimmer && pwd)" "${TMPDIR}/glimmer"
 # Each packaged plugin is its own Go module (plugins/<name>/go.mod with a
 # replace to the repo root), so it needs its own vendor/ for the offline
 # rpmbuild step. The rsync above excluded only the root vendor/.
-for plug in git wiki search comms auth relay accounting chat; do
+for plug in git wiki search comms auth relay accounting chat warehouse; do
     ( cd "${TMPDIR}/omni-${VERSION}/plugins/${plug}" && go mod vendor )
 done
 
-for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
+for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-warehouse-plugin omni-backup; do
     tar -czf ~/rpmbuild/SOURCES/${pkg}-${VERSION}.tar.gz \
         -C "${TMPDIR}" \
         --transform "s|^omni-${VERSION}|${pkg}-${VERSION}|" \
@@ -91,7 +91,7 @@ rpmbuild -bb \
 cp ~/rpmbuild/RPMS/noarch/omni-release-${VERSION}-${RELEASE}.noarch.rpm dist/
 echo "    -> dist/omni-release-${VERSION}-${RELEASE}.noarch.rpm"
 
-for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-backup; do
+for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-warehouse-plugin omni-backup; do
     echo "==> ${pkg} ${VERSION}-${RELEASE}"
     cp "packaging/${pkg}.spec" ~/rpmbuild/SPECS/
     rpmbuild -bb \

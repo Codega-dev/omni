@@ -33,6 +33,8 @@ handlers, ini, roles, packaging, no tables.
   plus the source model that indexes this knowledge base. `ModeExclusive`.
 - **[wiki](wiki/wiki.md)** — GLFM pages over the file store or the git
   plugin; no tables.
+- **[warehouse](warehouse/warehouse.md)** — syncs daily metric totals
+  into group-scoped tables from configured datasets. `ModeExclusive`.
 
 Every product page ends with its requirements table over the `plugins/<name>`
 component tree.

@@ -74,6 +74,19 @@ func (p *parser) run(lines []srcLine) (ir.Schema, error) {
 			continue
 
 		case lineTableOpen:
+			if inRename {
+				// A `table <OldName>` line inside a rename block: the
+				// lexer classified it as a table header because it
+				// starts with "table", but inside a rename it is the
+				// block's table-rename line. Reclassify and let
+				// parseRenameLine judge it.
+				ln.kind = lineField
+				ln.tokens = tokenizeField(ln.text)
+				if err := p.parseRenameLine(&curRename, &seenSince, ln); err != nil {
+					return ir.Schema{}, err
+				}
+				continue
+			}
 			if inTable {
 				return ir.Schema{}, p.errf(ln.num,
 					"a table is opened before table %q is closed with '}'", cur.Name)
@@ -214,9 +227,10 @@ func (p *parser) run(lines []srcLine) (ir.Schema, error) {
 			}
 			if inRename {
 				hasColumns := len(curRename.Columns) > 0
+				hasTable := curRename.OldTable != ""
 				hasMatch := len(curRename.Match) > 0
 				hasSet := len(curRename.Set) > 0
-				if !hasColumns {
+				if !hasColumns && !hasTable {
 					if !hasMatch {
 						return ir.Schema{}, p.errf(curRenameLine,
 							"rename on %q has no match line — an unguarded UPDATE would rewrite the whole table", curRename.Table)
@@ -877,8 +891,8 @@ func renameHeader(text string) (string, error) {
 }
 
 // parseRenameLine interprets one line inside a rename block: a `match`
-// or `set` column-value list, a `column <old> <new>` column rename,
-// or the single `since` annotation.
+// or `set` column-value list, a `column <old> <new>` column rename, a
+// `table <OldName>` table rename, or the single `since` annotation.
 // seenSince tracks whether the block already had its `since` line so a
 // second one is a parse error rather than a silent overwrite.
 func (p *parser) parseRenameLine(r *ir.RenameDef, seenSince *bool, ln srcLine) error {
@@ -897,6 +911,18 @@ func (p *parser) parseRenameLine(r *ir.RenameDef, seenSince *bool, ln srcLine) e
 		} else {
 			r.Set = append(r.Set, pairs...)
 		}
+		return nil
+	case "table":
+		if r.OldTable != "" {
+			return p.errf(ln.num, "rename on %q has more than one table line", r.Table)
+		}
+		if len(toks) != 2 {
+			return p.errf(ln.num, "rename on %q: table takes exactly one identifier, e.g. table OldName", r.Table)
+		}
+		if !isIdent(toks[1]) {
+			return p.errf(ln.num, "rename on %q: invalid table name %q in table line", r.Table, toks[1])
+		}
+		r.OldTable = toks[1]
 		return nil
 	case "column":
 		if len(toks) != 3 {
@@ -929,7 +955,7 @@ func (p *parser) parseRenameLine(r *ir.RenameDef, seenSince *bool, ln srcLine) e
 		*seenSince = true
 		return nil
 	default:
-		return p.errf(ln.num, "unknown rename line %q — want match, set, column, or since", toks[0])
+		return p.errf(ln.num, "unknown rename line %q — want match, set, column, table, or since", toks[0])
 	}
 }
 
