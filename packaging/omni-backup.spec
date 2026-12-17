@@ -4,7 +4,7 @@ Name:           omni-backup
 Version:        %{version}
 Release:        %{release}
 Summary:        GFS backup agent for the omni stack (pg_dump to Backblaze B2)
-License:        Proprietary
+License:        BSD-3-Clause
 BuildArch:      x86_64
 
 # Source0: git archive of the omni module root (created by build-rpm.sh).

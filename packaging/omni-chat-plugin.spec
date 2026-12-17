@@ -8,7 +8,7 @@ Name:           omni-chat-plugin
 Version:        %{version}
 Release:        %{release}
 Summary:        Chat plugin for the omni GraphQL server
-License:        Proprietary
+License:        BSD-3-Clause
 BuildArch:      x86_64
 
 # Source0: git archive of the omni module root (created by build-rpm.sh).

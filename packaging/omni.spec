@@ -8,7 +8,7 @@ Name:           omni
 Version:        %{version}
 Release:        %{release}
 Summary:        Omni GraphQL server
-License:        Proprietary
+License:        BSD-3-Clause
 BuildArch:      x86_64
 
 # Source0: vendored source snapshot, created by build-rpm.sh.
