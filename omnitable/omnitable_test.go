@@ -26,6 +26,12 @@ func TestParseErrors(t *testing.T) {
 	if _, err := Parse("query: table\nancestors: maybe"); err == nil {
 		t.Fatal("expected error")
 	}
+	if _, err := Parse("query: requirements"); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := Parse("query: requirements\ncomponent: glimmer/inputs/combobox"); err != nil {
+		t.Fatalf("expected accept, got %v", err)
+	}
 }
 
 func TestFind(t *testing.T) {
@@ -78,5 +84,3 @@ func TestMaterializeRenderError(t *testing.T) {
 type renderErr struct{ msg string }
 
 func (e *renderErr) Error() string { return e.msg }
-EOF
-echo done

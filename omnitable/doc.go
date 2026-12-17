@@ -14,5 +14,3 @@
 // **invariant:** Materialize replaces exactly the fenced block spans reported by Find and leaves every other byte of the document untouched.
 // **invariant:** Parse(Find(doc)[i].Body) never panics on arbitrary input; malformed blocks surface as errors, not as silently-dropped content.
 package omnitable
-EOF
-echo done
