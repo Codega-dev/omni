@@ -14,3 +14,4 @@ read warehouseruns
 read metricpoints
 subscribe metricpoints
 read warehouseruns
+invoke warehouse.*
