@@ -515,12 +515,14 @@ func (s *server) endTicketState(ticketKind, ticketID, replyCommentID string) {
 
 // ---- chat.turn.stop, ticket path ---------------------------------------------------
 
-// turnStopTicket stops the turn whose reply comment is message_id on the
-// ticket. It reads the ticket as the caller and refuses NOT_ALLOWED when
-// the caller cannot see it, cancels the worker, then writes the body
-// once from the last draft under the plugin's key, ends the row stopped
-// with the draft cleared, and moves a Conversations ticket back to
-// idle.
+// turnStopTicket stops the turn whose reply comment is message_id on
+// the ticket. It reads the ticket as the caller and refuses NOT_ALLOWED
+// when the caller cannot see it, reads the turn row under the plugin's
+// key and refuses NOT_ALLOWED when that row names no turn on this
+// ticket — the stop path never touches a turn on another ticket — then
+// cancels the worker, writes the body once from the last draft under
+// the plugin's key, ends the row stopped with the draft cleared, and
+// moves a Conversations ticket back to idle.
 //
 // **invariant:** the stop path and the worker write the body exactly
 // once: stop writes only when it took the cancel-map entry. When it did
@@ -541,6 +543,13 @@ func (s *server) turnStopTicket(ctx context.Context, req turnStopRequest, userID
 	if ticket == nil {
 		return nil, plugin.Refusef(plugin.CodeNotAllowed, "chat: ticket %s not found", req.TicketID)
 	}
+	turn, err := s.tickets.GetTurnByComment(ctx, req.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	if turn == nil || turn.TicketID != req.TicketID {
+		return nil, plugin.Refusef(plugin.CodeNotAllowed, "chat: message %s is not a turn on ticket %s", req.MessageID, req.TicketID)
+	}
 
 	s.mu.Lock()
 	cancel, ok := s.cancel[req.MessageID]
@@ -555,14 +564,8 @@ func (s *server) turnStopTicket(ctx context.Context, req turnStopRequest, userID
 		return json.Marshal(map[string]any{"ok": true})
 	}
 
-	turn, err := s.tickets.GetTurnByComment(ctx, req.MessageID)
-	if err != nil {
+	if err := s.tickets.StopTurn(ctx, turn.ID, req.MessageID, turn.DraftBody); err != nil {
 		return nil, err
-	}
-	if turn != nil {
-		if err := s.tickets.StopTurn(ctx, turn.ID, req.MessageID, turn.DraftBody); err != nil {
-			return nil, err
-		}
 	}
 	if ticket.Kind == ticketKindConversations {
 		if err := s.tickets.MoveTicketState(ctx, req.TicketID, ticket.Kind, ticketStateIdle); err != nil {

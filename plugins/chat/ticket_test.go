@@ -355,7 +355,7 @@ func (f *fakeTickets) GetTurnByComment(ctx context.Context, commentID string) (*
 	defer f.mu.Unlock()
 	for _, tr := range f.turns {
 		if tr.CommentID == commentID {
-			return &TurnRow{ID: tr.ID, DraftBody: tr.DraftBody, Status: tr.Status}, nil
+			return &TurnRow{ID: tr.ID, TicketID: tr.TicketID, DraftBody: tr.DraftBody, Status: tr.Status}, nil
 		}
 	}
 	return nil, nil
@@ -833,6 +833,71 @@ func TestTicketTurnStop(t *testing.T) {
 			if c.Key != "plugin-key" {
 				t.Errorf("%s ran under %q, want the plugin key", c.Method, c.Key)
 			}
+		}
+	}
+}
+
+func TestTicketTurnStopRefusesOtherTicket(t *testing.T) {
+	ft := newFakeTickets(t)
+	ft.seedTicket("tk-a", "conversations", "idle")
+	ft.seedTicket("tk-b", "conversations", "idle")
+	rel := make(chan struct{})
+	prov := &fakeProvider{
+		script:  [][2]string{{"half text", ""}},
+		release: rel,
+		result:  provider.Result{Content: "full text", FinishReason: "stop"},
+	}
+	srv := newTestServer(newFakeStore(), prov, testConfig())
+	srv.tickets = ft
+	pub := &fakePublisher{}
+	srv.publish = pub.publish
+
+	ctx := plugin.WithCallerToken(humanCtx("u-1", "bg-1", nil, nil), "caller-tok")
+	out, err := srv.turnStart(ctx, []byte(`{"ticket_id":"tk-b","content":"hi"}`))
+	if err != nil {
+		t.Fatalf("turnStart: %v", err)
+	}
+	var resp struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatal(err)
+	}
+	replyID := resp.MessageID
+	// The first draft chunk has landed; the worker now blocks on release.
+	waitPublished(t, pub, 1)
+
+	// chat.turn.stop names ticket A and B's message id: NOT_ALLOWED,
+	// and nothing is written or moved.
+	_, err = srv.turnStop(ctx, []byte(`{"message_id":"`+replyID+`","ticket_id":"tk-a"}`))
+	if codedCode(err) != plugin.CodeNotAllowed {
+		t.Fatalf("err = %v, want not_allowed", err)
+	}
+	if got := ft.bodyWritesFor(replyID); len(got) != 0 {
+		t.Errorf("body writes = %q, want none", got)
+	}
+	if got, want := ft.movesSnapshot(), []string{"tk-b:idle->running"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want only turnStart's move", got)
+	}
+
+	// B's turn keeps running: the cancel entry was left alone, so the
+	// worker still owns the terminal write.
+	close(rel)
+	waitCond(t, "worker terminal write", func() bool { return len(ft.bodyWritesFor(replyID)) == 1 })
+	if got := ft.bodyWritesFor(replyID); got[0] != "full text" {
+		t.Errorf("worker body = %q, want the provider's final content", got[0])
+	}
+	turn := ft.turnByComment(replyID)
+	if turn == nil || turn.Status != "done" || turn.DraftBody != "" {
+		t.Fatalf("turn = %+v, want done with the draft cleared", turn)
+	}
+	if got, want := ft.movesSnapshot(), []string{"tk-b:idle->running", "tk-b:running->idle"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("moves = %q, want %q", got, want)
+	}
+	// No stop write ran for the other ticket's turn.
+	for _, c := range ft.callLog() {
+		if c.Method == "StopTurn" {
+			t.Errorf("StopTurn ran under %q; the other ticket's turn must not be stopped", c.Key)
 		}
 	}
 }

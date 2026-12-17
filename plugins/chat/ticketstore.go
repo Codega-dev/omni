@@ -116,7 +116,11 @@ type TurnFinish struct {
 
 // TurnRow is one turn row as the stop path reads it.
 type TurnRow struct {
-	ID        string
+	ID string
+	// TicketID is the ticket the turn belongs to: the stop path
+	// refuses a request whose message_id names a turn on a different
+	// ticket than the one it names.
+	TicketID  string
 	DraftBody string
 	Status    string
 }
@@ -535,19 +539,20 @@ func (s *graphQLTicketStore) GetTurnByComment(ctx context.Context, commentID str
 	var out struct {
 		Rows []struct {
 			ID        string `json:"id"`
+			TicketID  string `json:"ticketId"`
 			DraftBody string `json:"draftBody"`
 			Status    string `json:"status"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.mutate(ctx,
-		`query($c: UUID!) { ticketCommentTurns(filter: {commentId: {_eq: $c}}) { id draftBody status } }`,
+		`query($c: UUID!) { ticketCommentTurns(filter: {commentId: {_eq: $c}}) { id ticketId draftBody status } }`,
 		map[string]any{"c": commentID}, &out); err != nil {
 		return nil, fmt.Errorf("chat: turn by comment: %w", err)
 	}
 	if len(out.Rows) == 0 {
 		return nil, nil
 	}
-	return &TurnRow{ID: out.Rows[0].ID, DraftBody: out.Rows[0].DraftBody, Status: out.Rows[0].Status}, nil
+	return &TurnRow{ID: out.Rows[0].ID, TicketID: out.Rows[0].TicketID, DraftBody: out.Rows[0].DraftBody, Status: out.Rows[0].Status}, nil
 }
 
 func (s *graphQLTicketStore) StreamingTurns(ctx context.Context) ([]StreamingTurn, error) {
