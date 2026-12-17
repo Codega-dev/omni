@@ -4,6 +4,7 @@
 [wiki_reader]
 invoke wiki.tree
 invoke wiki.page
+invoke wiki.meta_schema
 invoke wiki.history
 invoke wiki.draft.pages
 invoke wiki.draft.comments

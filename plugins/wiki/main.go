@@ -9,8 +9,9 @@
 //
 // Handlers:
 //
-//	wiki.tree           { draft? }                    -> { nodes: [PageNode] }
-//	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head }
+//	wiki.tree           { draft?, include_hidden? }   -> { nodes: [PageNode] }; hidden pages are left out unless include_hidden or draft
+//	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
+//	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
 //	wiki.save           { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? } -> { draft, version, commit }
 //	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?}], deletes: [{path | slug, base_version?}] }
@@ -173,6 +174,7 @@ func main() {
 	p.Handle("wiki.tree", srv.tree)
 	p.Handle("wiki.page", srv.page)
 	p.Handle("wiki.refresh", srv.refresh)
+	p.Handle("wiki.meta_schema", srv.metaSchema)
 	p.Handle("wiki.save", srv.save)
 	p.Handle("wiki.save_many", srv.saveMany)
 	p.Handle("wiki.page_path", srv.pagePath)

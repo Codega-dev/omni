@@ -15,13 +15,40 @@ plugin for storage, with the server authenticating the hop.
 
 ## Handlers
 
-- `wiki.tree {}` — the sidebar node list.
+- `wiki.tree { draft?, include_hidden? }` — the sidebar node list. A page
+  whose front matter says `hidden: true` (or `bookHidden: true`) is left out,
+  and a hidden folder page leaves out its folder; the pages stay readable
+  through `wiki.page` and by link. A folder with no page of its own and nothing
+  visible in it is left out. With `draft` set, or `include_hidden: true`, the
+  editor view is served: hidden pages stay in, marked `hidden: true`, so an
+  editor sees them dimmed. Folder nodes carry `collapsed: true` unless their
+  page says `bookCollapseSection: false`. Only a YAML boolean counts for these
+  keys: `"true"` in quotes does not, and neither does `Hidden: true` (keys are
+  matched exactly). `weight` wins over its alias `order`. The front matter is
+  read with a real YAML parse; when the block is not valid YAML a line reader
+  takes the same keys from plain `key: value` lines. Reading never changes the
+  file: front matter is written back byte for byte.
+- `wiki.meta_schema {}` — the front-matter keys the wiki acts on, as
+  `{ fields, groups_in_use }`. `fields` is glimmer's `MetaSchema` JSON (`key`,
+  `aliases`, `label`, `help`, `context_help`, `placeholder`, `type`, `required`,
+  `read_only`, `yaml_only`, `applies_to`, `group`, `default_on`, `invert`,
+  `wide`, `summary`, `standard`, `export`). Core keys: `title` (required),
+  `description`, `weight` (alias `order`), `hidden` (alias `bookHidden`),
+  `bookCollapseSection` (folder pages only), `owner`. Feature groups, which a
+  host shows only where the feature is in use: `document-control`
+  (`signatures` alias `approvers`, `signed` read only and `export: internal`,
+  `hide_signatures`, `version`) and `manifests` (`partial`,
+  `always_searchable`). Every other key is undefined and passes through
+  untouched. `groups_in_use` lists the groups for which at least one page of
+  the default branch uses one of the group's keys or aliases, spelled exactly;
+  the answer does not vary by draft.
 - `wiki.page { slug | path, draft?, version? }` — `title`, `path`, and three
   views of the file: `body` (the page without front matter), `source` (the
   whole file exactly as stored: BOM, front matter, line endings) and
   `front_matter` (the raw block, `---` delimiters included, or `""`). It also
   answers `version` (the git blob id of `source`'s bytes: send it back as
-  `base_version` on a save) and `head` (the commit it was read at). A page is
+  `base_version` on a save) and `head` (the commit it was read at), plus `owner`, `doc_version` (the page's
+  own `version` key, as written) and `hidden`. A page is
   named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
   `draft` set the file is read from that draft, so a page that exists only in
   the draft is found. With `version` it serves that exact blob (the base of a

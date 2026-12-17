@@ -238,7 +238,8 @@ func (s *server) retryInitialLoad(ctx context.Context) {
 
 func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Draft string `json:"draft"`
+		Draft         string `json:"draft"`
+		IncludeHidden bool   `json:"include_hidden"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -250,8 +251,11 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, s.waitingErr()
 		}
 		s.mu.RLock()
-		root := s.root
+		root, pages := s.root, s.pages
 		s.mu.RUnlock()
+		if req.IncludeHidden {
+			root = wikitree.BuildTreeFor(pages, true)
+		}
 		return json.Marshal(struct {
 			Nodes []*wikitree.PageNode `json:"nodes"`
 		}{root})
@@ -262,7 +266,7 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	return json.Marshal(struct {
 		Nodes []*wikitree.PageNode `json:"nodes"`
-	}{wikitree.BuildTree(pages)})
+	}{wikitree.BuildTreeFor(pages, true)})
 }
 
 // pageResponse is wiki.page's answer. Body is the page without front matter;
@@ -279,6 +283,12 @@ type pageResponse struct {
 	FrontMatter string `json:"front_matter"`
 	Version     string `json:"version"`
 	Head        string `json:"head"`
+	// Owner, DocVersion and Hidden read the front matter: owner, version (the
+	// document's own, as written; Version above is the file's blob id) and
+	// hidden/bookHidden.
+	Owner      string `json:"owner"`
+	DocVersion string `json:"doc_version"`
+	Hidden     bool   `json:"hidden"`
 }
 
 func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
@@ -287,6 +297,7 @@ func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
 		Title: p.Meta.Title, Body: string(p.Body), Path: p.Path,
 		Source: string(raw), FrontMatter: parts.Block,
 		Version: backend.BlobVersion(raw),
+		Owner:   p.Meta.Owner, DocVersion: p.Meta.Version, Hidden: p.Meta.Hidden,
 	}
 }
 
