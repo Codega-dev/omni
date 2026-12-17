@@ -10,9 +10,9 @@
 // Handlers:
 //
 //	wiki.tree           { draft? }                    -> { nodes: [PageNode] }
-//	wiki.page           { slug, draft? }              -> { title, body, path }
+//	wiki.page           { slug, draft? }              -> { title, body, path, source, front_matter }
 //	wiki.refresh        {}                            -> { ok: true }
-//	wiki.save           { slug, body, draft?, message? } -> { draft }
+//	wiki.save           { slug, body | source, remove_front_matter?, draft?, message? } -> { draft }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
 //	wiki.draft.publish  { draft }                     -> { ok: true }

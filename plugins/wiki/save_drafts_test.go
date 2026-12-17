@@ -36,12 +36,13 @@ func callHandlerErr(t *testing.T, fn func(context.Context, []byte) ([]byte, erro
 func TestSave_SecondSaveRidesDraft(t *testing.T) {
 	fs := newFakeSource(map[string]string{"a.md": "1"})
 	s := &server{src: fs}
+	s.gitAt = func(string) (draftStore, error) { return fs, nil }
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}
 
 	out := callHandler(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# one\n",
+		"slug": "a", "body": "# one\n",
 	})
 	var first struct {
 		Draft string `json:"draft"`
@@ -50,7 +51,7 @@ func TestSave_SecondSaveRidesDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = callHandler(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# two\n", "draft": first.Draft,
+		"slug": "a", "body": "# two\n", "draft": first.Draft,
 	})
 	var second struct {
 		Draft string `json:"draft"`
@@ -154,10 +155,10 @@ func TestSave_NastyInputSweep(t *testing.T) {
 		if err := s.reload(); err != nil {
 			t.Fatalf("%s: reload: %v", name, err)
 		}
-		if err := callHandlerErr(t, s.save, map[string]any{"slug": "nope", "body": body}); err == nil {
+		if err := callHandlerErr(t, s.save, map[string]any{"slug": "nope", "source": body}); err == nil {
 			t.Errorf("%s: save to unknown slug succeeded", name)
 		}
-		out := callHandler(t, s.save, map[string]any{"slug": "a", "body": body})
+		out := callHandler(t, s.save, map[string]any{"slug": "a", "source": body, "remove_front_matter": true})
 		var resp struct {
 			Draft string `json:"draft"`
 		}
@@ -213,7 +214,7 @@ func TestSave_WritesAndReturnsDraft(t *testing.T) {
 	}
 
 	out := callHandler(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# new\n",
+		"slug": "a", "source": "---\ntitle: A\n---\n# new\n",
 	})
 	var resp struct {
 		Draft string `json:"draft"`
@@ -267,7 +268,7 @@ func TestSave_ServerBackendUnsupported(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := callHandlerErr(t, s.save, map[string]any{
-		"slug": "a", "body": "---\ntitle: A\n---\n# x\n",
+		"slug": "a", "source": "---\ntitle: A\n---\n# x\n",
 	})
 	if err == nil || !strings.Contains(err.Error(), "git backend") {
 		t.Errorf("err = %v, want the git-backend message", err)
