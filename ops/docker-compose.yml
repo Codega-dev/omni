@@ -89,6 +89,24 @@ services:
       - run-omni:/run/omni
       - accounting-state:/var/lib/omni-accounting
 
+  warehouse:
+    build:
+      context: ..
+      dockerfile: ops/Dockerfile
+    image: omni:compose
+    user: "10011"
+    command: omni-warehouse-plugin
+    depends_on:
+      - omni
+    restart: unless-stopped
+    env_file:
+      - ./omni.env
+    environment:
+      OMNI_ENDPOINT: http://omni:8080/query
+    volumes:
+      - run-omni:/run/omni
+      - warehouse-state:/var/lib/omni-warehouse
+
   auth:
     build:
       context: ..
@@ -274,6 +292,7 @@ volumes:
   run-omni:
   omni-state:
   accounting-state:
+  warehouse-state:
   auth-state:
   comms-state:
   chat-state:

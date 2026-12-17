@@ -12,7 +12,7 @@
 # `shutdown` frame; the process exits non-zero and Compose restarts it.
 #
 # UID table — the single place user names and uids meet. 10000 is the
-# server; plugin uids follow in plugins.d file-name order. The final stage
+# server; plugin uids are assigned in the order plugins were added and never reused. The final stage
 # bakes these into /etc/passwd + /etc/group so the server's peer-checked
 # bootstrap socket (cmd/omni/bootstrapsock_linux.go: peerOSUser resolves the
 # kernel-reported uid by name through /etc/passwd, checked by
@@ -29,6 +29,8 @@
 #   omni-search      10007
 #   omni-wiki        10008
 #   omni-chat        10009
+#   (10010 reserved: sheets)
+#   omni-warehouse   10011
 #
 # The chat plugin's speech model files and the search model are NOT baked:
 # they mount as volumes (see ops/README.md). Only the ONNX Runtime shared
@@ -81,6 +83,8 @@ RUN cd /src/plugins/search && CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" 
       -o /out/omni-search-plugin .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
       -o /out/omni-wiki-plugin ./plugins/wiki
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+      -o /out/omni-warehouse-plugin ./plugins/warehouse
 
 # --- runtime ----------------------------------------------------------------
 FROM rockylinux:9-minimal
@@ -101,6 +105,7 @@ COPY --from=build /out/omni-git-plugin /usr/bin/omni-git-plugin
 COPY --from=build /out/omni-relay-plugin /usr/bin/omni-relay-plugin
 COPY --from=build /out/omni-search-plugin /usr/bin/omni-search-plugin
 COPY --from=build /out/omni-wiki-plugin /usr/bin/omni-wiki-plugin
+COPY --from=build /out/omni-warehouse-plugin /usr/bin/omni-warehouse-plugin
 
 # ONNX Runtime library at the RPM path so ORT_LIB_PATH-style lookups keep
 # working (see configs/search-plugin.ini).
@@ -124,6 +129,8 @@ COPY configs/git-plugin.ini /etc/omni/git-plugin.ini
 COPY configs/relay-plugin.ini /etc/omni/relay-plugin.ini
 COPY configs/search-plugin.ini /etc/omni/search-plugin.ini
 COPY configs/wiki-plugin.ini /etc/omni/wiki-plugin.ini
+COPY configs/warehouse-plugin.ini /etc/omni/warehouse-plugin.ini
+COPY configs/warehouse-datasets.json /etc/omni/warehouse-datasets.json
 
 # Compose networking: containers are their own network namespace, so the
 # shipped peer-socket DSNs (postgres:///…?host=/var/run/postgresql) and
@@ -148,6 +155,7 @@ RUN groupadd -g 10000 omni-app \
  && groupadd -g 10007 omni-search \
  && groupadd -g 10008 omni-wiki \
  && groupadd -g 10009 omni-chat \
+ && groupadd -g 10011 omni-warehouse \
  && useradd -u 10000 -g 10000 -d /var/lib/omni -s /sbin/nologin omni-app \
  && useradd -u 10001 -g 10001 -d /var/lib/omni-accounting -s /sbin/nologin omni-accounting \
  && useradd -u 10002 -g 10002 -d /var/lib/omni-auth -s /sbin/nologin omni-auth \
@@ -157,6 +165,7 @@ RUN groupadd -g 10000 omni-app \
  && useradd -u 10007 -g 10007 -d /var/lib/omni-search -s /sbin/nologin omni-search \
  && useradd -u 10008 -g 10008 -d /var/lib/omni-wiki -s /sbin/nologin omni-wiki \
  && useradd -u 10009 -g 10009 -d /var/lib/omni-chat -s /sbin/nologin omni-chat \
+ && useradd -u 10011 -g 10011 -d /var/lib/omni-warehouse -s /sbin/nologin omni-warehouse \
  && mkdir -p /run/omni /var/lib/omni
 
 EXPOSE 8080
