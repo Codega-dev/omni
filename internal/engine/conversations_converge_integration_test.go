@@ -2,9 +2,11 @@
 
 // TestConvergeConversationsWorkflow converges the Conversations workflow
 // through a real PgxSource on a fresh database: exactly the three states
-// exist, idle carries is_initial and the others do not, the three named
-// edges carry the definition's roles, a second converge inserts nothing,
-// and a Conversations ticket created without a state starts in idle.
+// exist, idle carries is_initial and the others do not, the five named
+// edges carry the definition's roles, a database holding only the three
+// older edges gains Reset and Reopen at its next start, a further
+// converge inserts nothing, and a Conversations ticket created without
+// a state starts in idle.
 //
 //	go test -tags integration ./internal/engine/ -run TestConvergeConversationsWorkflow -v
 package engine
@@ -104,39 +106,65 @@ func TestConvergeConversationsWorkflow(t *testing.T) {
 		}
 	}
 
-	// The three edges carry the definition's roles.
-	edgeRows, err := ds.List(ctx, tr, []string{"from_state_id", "to_state_id", "name", "roles"}, ListOptions{})
-	if err != nil {
-		t.Fatalf("list transitions: %v", err)
-	}
-	have := map[string]map[string]any{}
-	for _, e := range edgeRows {
-		key := fmt.Sprint(e["from_state_id"]) + "->" + fmt.Sprint(e["to_state_id"]) + "|" + fmt.Sprint(e["name"])
-		have[key] = e
-	}
 	def := conversationsDefinition()
-	for _, e := range def.transitions {
-		from, to := stateID[e.from], stateID[e.to]
-		if from == "" || to == "" {
-			t.Fatalf("missing state for edge %q (%s->%s)", e.name, e.from, e.to)
-		}
-		row, ok := have[from+"->"+to+"|"+e.name]
-		if !ok {
-			t.Errorf("named edge %q (%s->%s) missing from workflow_transitions", e.name, e.from, e.to)
-			continue
-		}
-		got, err := roleList(row["roles"])
+	// checkEdges asserts every edge of the definition exists with the
+	// definition's roles, and returns the transition row count.
+	checkEdges := func() int {
+		edgeRows, err := ds.List(ctx, tr, []string{"from_state_id", "to_state_id", "name", "roles"}, ListOptions{})
 		if err != nil {
-			t.Errorf("edge %q roles unreadable: %v", e.name, err)
-			continue
+			t.Fatalf("list transitions: %v", err)
 		}
-		if !slices.Equal(got, e.roles) {
-			t.Errorf("edge %q roles = %v, want %v", e.name, got, e.roles)
+		have := map[string]map[string]any{}
+		for _, e := range edgeRows {
+			key := fmt.Sprint(e["from_state_id"]) + "->" + fmt.Sprint(e["to_state_id"]) + "|" + fmt.Sprint(e["name"])
+			have[key] = e
 		}
+		for _, e := range def.transitions {
+			from, to := stateID[e.from], stateID[e.to]
+			if from == "" || to == "" {
+				t.Fatalf("missing state for edge %q (%s->%s)", e.name, e.from, e.to)
+			}
+			row, ok := have[from+"->"+to+"|"+e.name]
+			if !ok {
+				t.Errorf("named edge %q (%s->%s) missing from workflow_transitions", e.name, e.from, e.to)
+				continue
+			}
+			got, err := roleList(row["roles"])
+			if err != nil {
+				t.Errorf("edge %q roles unreadable: %v", e.name, err)
+				continue
+			}
+			if !slices.Equal(got, e.roles) {
+				t.Errorf("edge %q roles = %v, want %v", e.name, got, e.roles)
+			}
+		}
+		return len(edgeRows)
+	}
+	nEdges := checkEdges()
+
+	// Upgrade path: a server that already ran with the three older edges
+	// (Start turn, End turn, Archive) gains Reset and Reopen at its next
+	// start. Drop the two new edges to simulate the older database, then
+	// converge again: the two come back with the definition's roles.
+	if _, err := h.pool.Exec(ctx, `DELETE FROM workflowtransitions WHERE name IN ('Reset', 'Reopen')`); err != nil {
+		t.Fatalf("drop the new edges: %v", err)
+	}
+	stale, err := ds.List(ctx, tr, []string{"id"}, ListOptions{})
+	if err != nil {
+		t.Fatalf("list stale transitions: %v", err)
+	}
+	if len(stale) != len(def.transitions)-2 {
+		t.Fatalf("stale database holds %d edges, want %d", len(stale), len(def.transitions)-2)
+	}
+	if err := ConvergeConversationsWorkflow(ctx, s, ds); err != nil {
+		t.Fatalf("converge the upgraded database: %v", err)
+	}
+	if got := checkEdges(); got != nEdges {
+		t.Errorf("upgrade converge left %d edges, want %d", got, nEdges)
 	}
 
-	// Idempotent: a second converge inserts nothing.
-	nStates, nEdges := len(stateRows), len(edgeRows)
+	// Idempotent: a further converge inserts nothing.
+	nStates := len(stateRows)
 	if err := ConvergeConversationsWorkflow(ctx, s, ds); err != nil {
 		t.Fatalf("re-converge conversations: %v", err)
 	}
