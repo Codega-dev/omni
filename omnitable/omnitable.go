@@ -177,5 +177,3 @@ func Materialize(doc string, render func(Block) (string, error)) string {
 	b.WriteString(doc[pos:])
 	return b.String()
 }
-EOF
-echo done
