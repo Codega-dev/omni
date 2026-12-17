@@ -160,6 +160,47 @@ Rules:
   `through` and no error.
 - `ctx.Err()` is checked every 1000 records.
 
+## Sync
+
+Each dataset sync re-reads a trailing window every run, because late data
+changes recent days. The window is the UTC calendar date of the run's start
+time minus `WAREHOUSE_WINDOW_DAYS` days (14 by default). For period `week`
+the start moves back to that date's Monday and for `month` to the first of
+its month. The source is read from that date at 00:00 UTC, and stored points
+are listed from that day on.
+
+A full load treats the whole dataset as the window, reading the source from
+a zero time and listing every stored point. It happens when the dataset has
+no `ok` run yet, or when its configuration hash (the first 16 hex characters
+of the SHA-256 of its JSON encoding) differs from that of its last `ok` run.
+A changed group, period, metric, path or column mapping therefore restates
+the whole dataset; updates also move stored points to the dataset's current
+group and period, so no reader keeps access through an old group.
+
+Inside the window the source is the truth: a stored key the source lacks is
+deleted. Days before the window are never touched, except in a full load. A
+source that returns no points while omni holds points in the window is
+treated as a broken export: the run ends as `error` and nothing changes. A
+source with no points and no stored points records an `ok` run with no
+writes.
+
+Writes are ordered: one bulk `Insert` of all new keys in the source's order,
+then one `Update` per changed stored point, then one `Delete` per stored key
+the source lacks in stored order. A key is updated when its value differs
+after rounding both values to 6 decimal places, or when its stored group or
+period differs from the dataset's; rounding hides floating-point noise. A
+write error stops the run as `error` with the counts so far, and the next
+run compares again and converges. If two processes overlap, the table's
+unique key refuses a duplicate insert, that run records an error, and the
+next run converges.
+
+Every run is recorded in `WarehouseRuns` with the dataset name, group,
+period, config hash, start and finish times, outcome (`ok` or `error`),
+rows read, rows written (inserted plus updated), rows deleted, `data_through`
+(the latest day in the source, or null when it had no rows) and a detail
+message (cut to 500 bytes) explaining a failure. The run is recorded even if
+the context is cancelled, with a 10 second timeout of its own.
+
 ## Requirements
 
 ```omni-table
