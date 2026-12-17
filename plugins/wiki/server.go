@@ -267,13 +267,18 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 
 // pageResponse is wiki.page's answer. Body is the page without front matter;
 // Source is the whole file exactly as stored; FrontMatter is the raw block
-// (delimiters included) or "".
+// (delimiters included) or "". Version is the file's version (the git blob id
+// of Source's bytes): send it back as base_version so a save is refused if the
+// file changed meanwhile. Head is the commit the file was read at ("" when
+// the version was read directly, or the backend reports none).
 type pageResponse struct {
 	Title       string `json:"title"`
 	Body        string `json:"body"`
 	Path        string `json:"path"`
 	Source      string `json:"source"`
 	FrontMatter string `json:"front_matter"`
+	Version     string `json:"version"`
+	Head        string `json:"head"`
 }
 
 func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
@@ -281,54 +286,85 @@ func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
 	return pageResponse{
 		Title: p.Meta.Title, Body: string(p.Body), Path: p.Path,
 		Source: string(raw), FrontMatter: parts.Block,
+		Version: backend.BlobVersion(raw),
 	}
 }
 
+// page serves one file. The file is named by path (`guides/setup.md`) or by
+// slug (`guides/setup`); with draft set it is read from that draft's worktree,
+// so a page that exists only in the draft is found. With version it serves
+// that exact blob instead (the base of a three-way merge); path or slug then
+// only label the answer.
 func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Slug  string `json:"slug"`
-		Draft string `json:"draft"`
+		Slug    string `json:"slug"`
+		Path    string `json:"path"`
+		Draft   string `json:"draft"`
+		Version string `json:"version"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
 	draft := strings.TrimSpace(req.Draft)
-	if draft == "" && !s.isLoaded() {
-		return nil, s.waitingErr()
-	}
-	if req.Slug == "" {
-		return nil, fmt.Errorf("wiki: slug is required")
-	}
-	if draft == "" {
-		s.mu.RLock()
-		p := s.pages[req.Slug]
-		s.mu.RUnlock()
-		if p == nil {
-			return nil, fmt.Errorf("wiki: page not found: %s", req.Slug)
+	named := strings.TrimSpace(req.Slug) != "" || strings.TrimSpace(req.Path) != ""
+	var path string
+	if named {
+		var err error
+		if path, err = resolvePagePath(req.Slug, req.Path); err != nil {
+			return nil, err
 		}
-		raw, err := s.src.Read(ctx, p.Path)
+	}
+	if v := strings.TrimSpace(req.Version); v != "" {
+		raw, err := s.src.ReadVersion(ctx, v)
+		if errors.Is(err, backend.ErrNotSupported) {
+			return nil, errors.New("wiki: versions require the git backend")
+		}
 		if err != nil {
-			return nil, fmt.Errorf("wiki: read %s: %w", req.Slug, err)
+			return nil, fmt.Errorf("wiki: read version %s: %w", v, err)
+		}
+		p, err := wikitree.ParsePage(path, raw)
+		if err != nil {
+			return nil, err
 		}
 		return json.Marshal(newPageResponse(p, raw))
 	}
-	pages, err := s.buildWorktreePages(ctx, draft)
+	if draft == "" && !s.isLoaded() {
+		return nil, s.waitingErr()
+	}
+	if !named {
+		return nil, fmt.Errorf("wiki: slug or path is required")
+	}
+	slug := strings.TrimSuffix(path, ".md")
+	var store draftStore = s.src
+	if draft == "" {
+		s.mu.RLock()
+		p := s.pages[slug]
+		s.mu.RUnlock()
+		if p == nil || p.Path != path {
+			return nil, fmt.Errorf("wiki: page not found: %s", slug)
+		}
+	} else {
+		var err error
+		if store, err = s.draftSource(draft); err != nil {
+			return nil, err
+		}
+	}
+	raw, err := store.Read(ctx, path)
+	if err != nil {
+		if draft == "" {
+			return nil, fmt.Errorf("wiki: read %s: %w", slug, err)
+		}
+		return nil, fmt.Errorf("wiki: page not found in draft %s: %s (%v)", draft, slug, err)
+	}
+	p, err := wikitree.ParsePage(path, raw)
 	if err != nil {
 		return nil, err
 	}
-	p := pages[req.Slug]
-	if p == nil {
-		return nil, fmt.Errorf("wiki: page not found in draft %s: %s", req.Draft, req.Slug)
+	resp := newPageResponse(p, raw)
+	if head, err := store.Head(ctx); err == nil {
+		resp.Head = head
 	}
-	store, err := s.draftSource(draft)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := store.Read(ctx, p.Path)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: read %s in draft %s: %w", req.Slug, req.Draft, err)
-	}
-	return json.Marshal(newPageResponse(p, raw))
+	return json.Marshal(resp)
 }
 
 func (s *server) refresh(_ context.Context, _ []byte) ([]byte, error) {
@@ -340,121 +376,77 @@ func (s *server) refresh(_ context.Context, _ []byte) ([]byte, error) {
 
 // --- writes ------------------------------------------------------------------
 
-// save stores a page: slug resolves to its repo path and the write lands in
-// draft ("" forks a new draft off default). It answers the resulting draft id
-// so the caller rides it for subsequent saves to the same draft.
+// save is the single-file form of save_many, kept for callers that predate
+// it (garnish's Wiki, MCP, agents). The page is named by slug or path; the
+// write lands in draft ("" starts a new draft) and the answer is the draft id,
+// so the caller rides it for subsequent saves, plus the file's new version
+// and the commit.
 //
 // Exactly one of body or source must be sent. body is the page without front
-// matter (as wiki.page returns it); the current file's front matter, from the
-// draft's worktree when draft is set, else the default branch, is re-attached
-// byte for byte. source is the whole file; if the current file has front
-// matter and source has none the save is refused unless remove_front_matter
-// is true.
+// matter (as wiki.page returns it); the front matter of the file at
+// base_version when given, else the current file (the draft's when draft is
+// set, else the default branch), is re-attached byte for byte. source is the
+// whole file; if that file has front matter and source has none the save is
+// refused unless remove_front_matter is true.
+//
+// A save of a page that does not exist is refused unless base_version is
+// sent as "" (the create form). When base_version is sent and the file has
+// changed, the save is refused with a NOT_ALLOWED error (never an answer a
+// client that predates statuses could take for success); callers that send no
+// base_version are never refused for staleness.
 func (s *server) save(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug              string  `json:"slug"`
+		Path              string  `json:"path"`
 		Body              *string `json:"body"`
 		Source            *string `json:"source"`
 		RemoveFrontMatter bool    `json:"remove_front_matter"`
+		BaseVersion       *string `json:"base_version"`
 		Draft             string  `json:"draft"`
 		Message           string  `json:"message"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.Slug) == "" {
+	if strings.TrimSpace(req.Slug) == "" && strings.TrimSpace(req.Path) == "" {
 		return nil, fmt.Errorf("wiki: slug is required")
 	}
-	if req.Body != nil && req.Source != nil {
-		return nil, fmt.Errorf("wiki: save %s: send body or source, not both", req.Slug)
-	}
-	if req.Body == nil && req.Source == nil {
-		return nil, fmt.Errorf("wiki: save %s: send body (page without front matter) or source (whole file)", req.Slug)
-	}
-	written := req.Source
-	if req.Body != nil {
-		written = req.Body
-	}
-	// The check covers the body itself, not the re-attached file, so a body
-	// save cannot blank a page just because its front matter is non-empty.
-	if strings.TrimSpace(*written) == "" {
-		return nil, fmt.Errorf("wiki: save %s: body is empty", req.Slug)
-	}
-	s.mu.RLock()
-	p := s.pages[req.Slug]
-	s.mu.RUnlock()
-	if p == nil {
-		return nil, fmt.Errorf("wiki: page not found: %s", req.Slug)
-	}
-	draftID := strings.TrimSpace(req.Draft)
-	var current []byte
-	var err error
-	if draftID == "" {
-		current, err = s.src.Read(ctx, p.Path)
-	} else {
-		var store draftStore
-		if store, err = s.draftSource(draftID); err == nil {
-			current, err = store.Read(ctx, p.Path)
-		}
-	}
+	path, err := resolvePagePath(req.Slug, req.Path)
 	if err != nil {
-		return nil, fmt.Errorf("wiki: save %s: read current file: %w", req.Slug, err)
+		return nil, err
 	}
-	cur, hasFM := frontmatter.Split(current)
-	var content string
-	if req.Body != nil {
-		content = *req.Body
-		if _, bodyHasFM := frontmatter.Split([]byte(content)); hasFM && bodyHasFM {
-			return nil, fmt.Errorf("wiki: save %s: body starts with front matter; "+
-				"send it as source, or send the page without front matter", req.Slug)
-		}
-		if hasFM {
-			content = cur.BOM + cur.Block + cur.Gap + content
-			// A block with no newline after its closing --- would fuse with
-			// the body; add one in the file's own line-ending style.
-			if !strings.HasSuffix(cur.Block, "\n") {
-				nl := "\n"
-				if strings.Contains(cur.Block, "\r\n") {
-					nl = "\r\n"
-				}
-				content = cur.BOM + cur.Block + nl + cur.Gap + *req.Body
-			}
-		}
-		// Known ambiguity: with no front matter in the file, a body that
-		// itself opens with a --- thematic break is written as is, and
-		// reading it back may parse it as front matter.
-	} else {
-		content = *req.Source
-		if _, srcHasFM := frontmatter.Split([]byte(content)); hasFM && !srcHasFM && !req.RemoveFrontMatter {
-			return nil, fmt.Errorf("wiki: save %s: source has no front matter but the page does; "+
-				"include it, or set remove_front_matter to drop it", req.Slug)
-		}
-	}
-	// No front-matter validation beyond non-empty: Extract is intentionally
-	// lenient and reload re-parses with the same parser, so anything saved
-	// here loads back identically. Stricter checks (title, description)
-	// belong to the validation milestone, enforced the same way on both
-	// paths at once.
 	msg := strings.TrimSpace(req.Message)
 	if msg == "" {
-		msg = "Update " + req.Slug
+		msg = "Update " + strings.TrimSuffix(path, ".md")
 	}
-	draft, err := s.src.Write(ctx, draftID, p.Path, []byte(content), msg)
-	if errors.Is(err, backend.ErrNotSupported) {
-		return nil, errors.New("wiki: saves require the git backend")
-	}
+	out, err := s.saveFiles(ctx, saveJob{
+		draft:   strings.TrimSpace(req.Draft),
+		message: msg,
+		files: []fileSave{{
+			path: path, body: req.Body, source: req.Source,
+			removeFM: req.RemoveFrontMatter, base: req.BaseVersion,
+		}},
+	})
 	if err != nil {
-		return nil, fmt.Errorf("wiki: save %s: %w", req.Slug, err)
+		return nil, err
 	}
-	// Refresh the served tree so the edit is visible without waiting for
-	// the backend's change event. A reload failure must not fail the save
-	// that already landed — it only delays visibility.
-	if err := s.reload(); err != nil {
-		log.Printf("wiki: reload after save %s: %v", req.Slug, err)
+	switch out.Status {
+	case statusStale:
+		cur := ""
+		if len(out.Stale) > 0 {
+			cur = out.Stale[0].CurrentVersion
+		}
+		return nil, plugin.Refusef(plugin.CodeNotAllowed,
+			"wiki: save %s: the page changed since it was opened (now %q); reload it and save again", path, cur)
+	case statusMoved:
+		return nil, plugin.Refusef(plugin.CodeNotAllowed,
+			"wiki: save %s: the draft changed while saving; reload it and save again", path)
 	}
 	return json.Marshal(struct {
-		Draft string `json:"draft"`
-	}{draft})
+		Draft   string `json:"draft"`
+		Version string `json:"version"`
+		Commit  string `json:"commit"`
+	}{out.Draft, out.Versions[path], out.Commit})
 }
 
 // --- drafts ------------------------------------------------------------------
@@ -686,6 +678,7 @@ type draftStore interface {
 	Read(ctx context.Context, path string) ([]byte, error)
 	Write(ctx context.Context, worktree, path string, content []byte, message string) (string, error)
 	History(ctx context.Context, worktree, path string, limit int) ([]backend.HistoryEntry, error)
+	Head(ctx context.Context) (string, error)
 }
 
 // draftSource opens a draft-capable source bound to a draft worktree.
@@ -713,20 +706,26 @@ func commentAuthor(ctx context.Context) string {
 }
 
 // history answers a page's commit log with per-commit diffs, newest
-// first. Draft scopes the read to a draft worktree.
+// first. The page is named by slug or path. Draft scopes the read to a draft
+// worktree.
 func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug  string `json:"slug"`
+		Path  string `json:"path"`
 		Draft string `json:"draft"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.Slug) == "" {
+	if strings.TrimSpace(req.Slug) == "" && strings.TrimSpace(req.Path) == "" {
 		return nil, fmt.Errorf("wiki: slug is required")
 	}
+	path, err := resolvePagePath(req.Slug, req.Path)
+	if err != nil {
+		return nil, err
+	}
 	draft := strings.TrimSpace(req.Draft)
-	path, store, err := s.historySource(ctx, req.Slug, draft)
+	store, err := s.historySource(ctx, path, draft)
 	if err != nil {
 		return nil, err
 	}
@@ -735,7 +734,7 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, errors.New("wiki: history requires the git backend")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("wiki: history %s: %w", req.Slug, err)
+		return nil, fmt.Errorf("wiki: history %s: %w", path, err)
 	}
 	type row struct {
 		Sha     string `json:"sha"`
@@ -752,31 +751,34 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	}{rows})
 }
 
-// historySource resolves a slug to its repo path and the store that reads
-// it: the served tree on default, a draft worktree otherwise.
-func (s *server) historySource(ctx context.Context, slug, draft string) (string, draftStore, error) {
+// historySource finds the store that reads path's log: the served tree on
+// default, a draft worktree otherwise (where the page may exist only in the
+// draft).
+func (s *server) historySource(ctx context.Context, path, draft string) (draftStore, error) {
+	slug := strings.TrimSuffix(path, ".md")
 	if draft == "" {
 		s.mu.RLock()
 		p := s.pages[slug]
 		s.mu.RUnlock()
-		if p == nil {
-			return "", nil, fmt.Errorf("wiki: page not found: %s", slug)
+		if p == nil || p.Path != path {
+			return nil, fmt.Errorf("wiki: page not found: %s", slug)
 		}
-		return p.Path, s.src, nil
-	}
-	pages, err := s.buildWorktreePages(ctx, draft)
-	if err != nil {
-		return "", nil, err
-	}
-	p := pages[slug]
-	if p == nil {
-		return "", nil, fmt.Errorf("wiki: page not found in draft %s: %s", draft, slug)
+		return s.src, nil
 	}
 	src, err := s.draftSource(draft)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	return p.Path, src, nil
+	files, err := src.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: list draft %s: %w", draft, err)
+	}
+	for _, f := range files {
+		if f.Path == path {
+			return src, nil
+		}
+	}
+	return nil, fmt.Errorf("wiki: page not found in draft %s: %s", draft, slug)
 }
 
 // --- search indexing ---------------------------------------------------------

@@ -28,6 +28,12 @@ type fakeSource struct {
 	// denyWrite makes Write report ErrNotSupported, simulating the
 	// read-only server backend.
 	denyWrite bool
+	// head is the commit Head reports ("head0" when empty); commits counts
+	// Commit calls that landed.
+	head    string
+	commits int
+	// blobs remembers every content ever stored, by blob id, for ReadVersion.
+	blobs map[string]string
 }
 
 type fakeFile struct {
@@ -79,6 +85,96 @@ func (f *fakeSource) Write(_ context.Context, worktree, path string, content []b
 		return "wt-fork", nil
 	}
 	return worktree, nil
+}
+
+func (f *fakeSource) Head(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.head == "" {
+		return "head0", nil
+	}
+	return f.head, nil
+}
+
+func (f *fakeSource) ReadVersion(_ context.Context, version string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.blobs[version]; ok {
+		return []byte(c), nil
+	}
+	for _, file := range f.files {
+		if backend.BlobVersion([]byte(file.content)) == version {
+			return []byte(file.content), nil
+		}
+	}
+	return nil, fmt.Errorf("fake: no blob %q", version)
+}
+
+// remember stores content's blob for later ReadVersion calls. Callers hold mu.
+func (f *fakeSource) remember(content string) {
+	if f.blobs == nil {
+		f.blobs = map[string]string{}
+	}
+	f.blobs[backend.BlobVersion([]byte(content))] = content
+}
+
+// Commit applies the ops to the one shared file set (this fake has no
+// worktrees): stale bases and a moved head answer as statuses, nothing is
+// written then, and each write is recorded like Write does.
+func (f *fakeSource) Commit(_ context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.denyWrite {
+		return backend.CommitResult{}, backend.ErrNotSupported
+	}
+	id := req.Worktree
+	if id == "" {
+		id = "wt-fork"
+	}
+	head := f.head
+	if head == "" {
+		head = "head0"
+	}
+	if req.ExpectHead != "" && req.ExpectHead != head {
+		return backend.CommitResult{Status: backend.StatusMoved, Worktree: id, Head: head}, nil
+	}
+	current := func(path string) string {
+		if file, ok := f.files[path]; ok {
+			return backend.BlobVersion([]byte(file.content))
+		}
+		return ""
+	}
+	var stale []backend.StaleFile
+	for _, op := range req.Ops {
+		if op.Base != nil && *op.Base != current(op.Path) {
+			stale = append(stale, backend.StaleFile{Path: op.Path, Base: *op.Base, Current: current(op.Path)})
+		}
+	}
+	if len(stale) > 0 {
+		return backend.CommitResult{Status: backend.StatusStale, Worktree: id, Head: head, Stale: stale}, nil
+	}
+	if f.files == nil {
+		f.files = map[string]fakeFile{}
+	}
+	versions := map[string]string{}
+	for _, op := range req.Ops {
+		switch op.Op {
+		case backend.OpWrite:
+			f.remember(string(op.Content))
+			sum := sha256.Sum256(op.Content)
+			f.files[op.Path] = fakeFile{content: string(op.Content), version: fmt.Sprintf("%x", sum)}
+			f.writes = append(f.writes, fakeWrite{worktree: req.Worktree, path: op.Path, message: req.Message})
+			versions[op.Path] = backend.BlobVersion(op.Content)
+		case backend.OpRemove:
+			delete(f.files, op.Path)
+			versions[op.Path] = ""
+		}
+	}
+	f.commits++
+	return backend.CommitResult{
+		Status: backend.StatusCommitted, Worktree: id, Commit: fmt.Sprintf("c%d", f.commits),
+		Created: req.Worktree == "", Pushed: true, Versions: versions,
+	}, nil
 }
 
 func (f *fakeSource) Delete(_ context.Context, path string) error {

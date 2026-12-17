@@ -16,21 +16,59 @@ plugin for storage, with the server authenticating the hop.
 ## Handlers
 
 - `wiki.tree {}` — the sidebar node list.
-- `wiki.page { slug, draft? }` — `title`, `path`, and three views of the file:
-  `body` (the page without front matter), `source` (the whole file exactly as
-  stored: BOM, front matter, line endings) and `front_matter` (the raw block,
-  `---` delimiters included, or `""`).
-- `wiki.save { slug, body | source, remove_front_matter?, draft?, message? }` —
-  send exactly one of `body` or `source`; both or neither is an error.
+- `wiki.page { slug | path, draft?, version? }` — `title`, `path`, and three
+  views of the file: `body` (the page without front matter), `source` (the
+  whole file exactly as stored: BOM, front matter, line endings) and
+  `front_matter` (the raw block, `---` delimiters included, or `""`). It also
+  answers `version` (the git blob id of `source`'s bytes: send it back as
+  `base_version` on a save) and `head` (the commit it was read at). A page is
+  named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
+  `draft` set the file is read from that draft, so a page that exists only in
+  the draft is found. With `version` it serves that exact blob (the base of a
+  three-way merge); `path` or `slug` then only label the answer.
+- `wiki.save_many { draft?, draft_name?, message, expect_head?, files, deletes? }`
+  — one atomic save of several pages through `git.commit`: one lock, one
+  commit, one push, or nothing. Each `files` entry is `{ path | slug, body |
+  source, remove_front_matter?, base_version? }` and each `deletes` entry is
+  `{ path | slug, base_version? }`. `base_version` is the `version` the editor
+  read: `""` means the page must not exist (a create), and a missing one is not
+  checked (a page that does not exist is then refused). `message` is required.
+  With no `draft` the commit starts a new draft named after `draft_name`, else
+  the message; with `draft` it lands in that draft, optionally only if the draft
+  is still at `expect_head`. The answer is always a success with a `status`:
+  `saved` (`draft`, `commit`, `created`, `pushed`, `versions` mapping each
+  touched path to its new version, `""` for a delete), `stale` (`stale:
+  [{path, base_version, current_version}]`, nothing written) or `moved`
+  (`head`, nothing written). A plugin error cannot carry data, so refusals the
+  caller can act on are statuses. Malformed requests, the same path twice, and
+  the front-matter guards below are errors. There is no validation yet.
+- `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
+  — the single-file form, answering `{ draft, version, commit }`. Send exactly
+  one of `body` or `source`; both or neither is an error.
   `body` is the page without front matter, as `wiki.page` returns it: the
-  server re-attaches the current file's front matter byte for byte (from the
-  draft's worktree when `draft` is set, else the default branch). `source` is
-  the whole file; if the current file has front matter and `source` has none
+  server re-attaches the front matter of the file at `base_version` when sent,
+  else of the current file (from the draft's worktree when `draft` is set,
+  else the default branch), byte for byte. `source` is
+  the whole file; if that file has front matter and `source` has none
   the save is refused unless `remove_front_matter` is `true`. The content must
-  A `body` that itself starts with a front-matter block is refused when the
-  file already has front matter (send it as `source`); the content must
-  be non-empty. A body that opens with `---` in a file with no front matter is
-  written as is and may read back as front matter (known ambiguity).
+  be non-empty. A `body` that itself starts with a front-matter block is
+  refused when the file already has front matter (send it as `source`). A body
+  that opens with `---` in a file with no front matter is written as is and may
+  read back as front matter (known ambiguity). A page that does not exist is
+  refused unless `base_version` is `""`. A save that sends `base_version` for a
+  file that changed is an error (`NOT_ALLOWED`), never an answer a client that
+  predates statuses could take for success; callers that send none are never
+  refused for staleness.
+- `wiki.page_path { folder?, title, folder_page?, draft? }` — `{ path, slug }`,
+  the file a new page gets: the title's slug plus `.md` in `folder`, or with
+  `folder_page` the folder `<folder>/<slug>/_index.md`. The slug lower-cases the
+  title, turns white space and `_` into one `-`, drops every other character
+  Hugo disallows (`&` is dropped, not spelled `and`), keeps Unicode letters,
+  digits and marks, and is `untitled` when nothing is left. A name already used
+  in the draft or on the default branch (case-insensitively, as a page or a
+  folder) gets `-2`, `-3`, and so on. Nothing is written.
+- `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
+  draft when `draft` is set.
 - `wiki.draft.publish { draft }` — merge the draft into the default branch and
   push it. A conflict is an error that names the conflicted files; a push that
   did not land is an error too. Either way the draft is kept and the published

@@ -10,9 +10,12 @@
 // Handlers:
 //
 //	wiki.tree           { draft? }                    -> { nodes: [PageNode] }
-//	wiki.page           { slug, draft? }              -> { title, body, path, source, front_matter }
+//	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head }
 //	wiki.refresh        {}                            -> { ok: true }
-//	wiki.save           { slug, body | source, remove_front_matter?, draft?, message? } -> { draft }
+//	wiki.save           { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? } -> { draft, version, commit }
+//	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?}], deletes: [{path | slug, base_version?}] }
+//	                                                  -> { status: saved | stale | moved, draft, ... }
+//	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
 //	wiki.draft.publish  { draft }                     -> { ok: true }; an error when the
@@ -21,7 +24,7 @@
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
 //	wiki.draft.comments { draft }                     -> { comments: [...] }
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }
-//	wiki.history        { slug, draft? }              -> { history: [{sha, date, message, diff}] }
+//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
 // beside the plugin (pages/) — real glimmer files garnish designs and
@@ -171,6 +174,8 @@ func main() {
 	p.Handle("wiki.page", srv.page)
 	p.Handle("wiki.refresh", srv.refresh)
 	p.Handle("wiki.save", srv.save)
+	p.Handle("wiki.save_many", srv.saveMany)
+	p.Handle("wiki.page_path", srv.pagePath)
 	p.Handle("wiki.drafts.list", srv.draftsList)
 	p.Handle("wiki.draft.create", srv.draftCreate)
 	p.Handle("wiki.draft.publish", srv.draftPublish)

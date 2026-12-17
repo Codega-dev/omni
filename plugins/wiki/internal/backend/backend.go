@@ -6,7 +6,10 @@ package backend
 
 import (
 	"context"
+	"crypto/sha1" //nolint:gosec // a git blob id is a SHA-1 by definition, not a security hash
+	"encoding/hex"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -73,6 +76,20 @@ type ContentSource interface {
 	// DiscardDraft deletes the draft branch without merging.
 	DiscardDraft(ctx context.Context, draftID string) error
 
+	// Head returns the commit this source's worktree is at now.
+	Head(ctx context.Context) (string, error)
+
+	// ReadVersion returns the bytes of the file version v (a blob id, see
+	// BlobVersion), whatever worktree or path it was read from. It is how a
+	// client gets the base of a three-way merge.
+	ReadVersion(ctx context.Context, version string) ([]byte, error)
+
+	// Commit applies several writes and removes as one atomic commit and one
+	// push. Stale bases, a moved head and refused drafts are answers in the
+	// result's Status, not errors. Backends without drafts return
+	// ErrNotSupported.
+	Commit(ctx context.Context, req CommitRequest) (CommitResult, error)
+
 	// History returns a path's commits with per-commit diffs, newest
 	// first. worktree scopes the read to a draft; limit caps the entries.
 	History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error)
@@ -84,4 +101,72 @@ type HistoryEntry struct {
 	Date    string
 	Message string
 	Diff    string
+}
+
+// Commit op kinds.
+const (
+	OpWrite  = "write"
+	OpRemove = "remove"
+)
+
+// Commit statuses (the git plugin's git.commit statuses the wiki handles).
+const (
+	StatusCommitted = "committed"
+	StatusStale     = "stale"
+	StatusMoved     = "moved"
+)
+
+// CommitOp is one change in a Commit.
+type CommitOp struct {
+	Op      string // OpWrite or OpRemove
+	Path    string // repo-relative, forward slashes
+	Content []byte // a write's bytes
+	// Base is the version the caller read ("" = the file must not exist);
+	// nil means "don't check".
+	Base *string
+}
+
+// CommitRequest is the input to ContentSource.Commit.
+type CommitRequest struct {
+	// Worktree is the draft to commit to; "" starts a new draft.
+	Worktree string
+	// From (new draft only) branches off exactly this trunk commit.
+	From string
+	// ExpectHead (existing draft only) refuses with StatusMoved unless the
+	// draft's HEAD is this commit.
+	ExpectHead string
+	// DraftName (new draft only) names the draft instead of the message.
+	DraftName string
+	Message   string
+	Ops       []CommitOp
+}
+
+// StaleFile is one op whose Base no longer matches.
+type StaleFile struct {
+	Path    string `json:"path"`
+	Base    string `json:"base"`
+	Current string `json:"current"`
+}
+
+// CommitResult is Commit's answer; Status says which fields are set.
+type CommitResult struct {
+	Status   string            `json:"status"`
+	Worktree string            `json:"worktree"`
+	Branch   string            `json:"branch"`
+	Commit   string            `json:"commit"`
+	Created  bool              `json:"created"`
+	Pushed   bool              `json:"pushed"`
+	Versions map[string]string `json:"versions"`
+	Head     string            `json:"head"`
+	Stale    []StaleFile       `json:"stale"`
+}
+
+// BlobVersion is the version of a file's exact bytes: the git blob id,
+// sha1("blob <len>\0" + bytes) in hex, which is what `git hash-object`
+// prints. Two files with equal bytes have equal versions.
+func BlobVersion(b []byte) string {
+	h := sha1.New() //nolint:gosec // see import
+	h.Write([]byte("blob " + strconv.Itoa(len(b)) + "\x00"))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }

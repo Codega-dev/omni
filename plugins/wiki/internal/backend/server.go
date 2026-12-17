@@ -203,6 +203,18 @@ func (s *ServerContentSource) DiscardDraft(_ context.Context, _ string) error {
 	return ErrNotSupported
 }
 
+func (s *ServerContentSource) Head(_ context.Context) (string, error) {
+	return "", ErrNotSupported
+}
+
+func (s *ServerContentSource) ReadVersion(_ context.Context, _ string) ([]byte, error) {
+	return nil, ErrNotSupported
+}
+
+func (s *ServerContentSource) Commit(_ context.Context, _ CommitRequest) (CommitResult, error) {
+	return CommitResult{}, ErrNotSupported
+}
+
 func (s *ServerContentSource) History(_ context.Context, _, _ string, _ int) ([]HistoryEntry, error) {
 	return nil, ErrNotSupported
 }

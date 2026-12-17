@@ -21,9 +21,9 @@ import (
 // handlers, so this backend works regardless of whether the wiki plugin
 // and git plugin share a host.
 //
-// Reads call git.readdir (recursively) and git.read; writes call git.write
-// (which forks a draft worktree off the default branch); drafts map to
-// git.worktrees.*.
+// Reads call git.ls (one call for the whole tree) and git.read; saves call
+// git.commit (atomic multi-file, with stale checks) or git.write (which forks
+// a draft worktree off the default branch); drafts map to git.worktrees.*.
 //
 // **invariant:** baseURL is a valid scheme+host with no trailing slash.
 type GitContentSource struct {
@@ -52,59 +52,138 @@ func NewGitContentSource(omniEndpoint, apiKey, worktree string) (*GitContentSour
 	}, nil
 }
 
-// List enumerates all .md files by recursively calling git.readdir.
-func (g *GitContentSource) List(ctx context.Context) ([]FileMeta, error) {
-	return g.listDir(ctx, "")
+// Listing is every tracked file at a worktree's HEAD, split into pages
+// (.md) and everything else, with the commit it was read at.
+type Listing struct {
+	Head   string
+	Pages  []FileMeta
+	Assets []FileMeta
 }
 
-func (g *GitContentSource) listDir(ctx context.Context, dir string) ([]FileMeta, error) {
-	var resp struct {
-		Entries []struct {
-			Name     string    `json:"name"`
-			IsDir    bool      `json:"isDir"`
-			Modified time.Time `json:"modified"`
-		} `json:"entries"`
-	}
-	if err := g.call(ctx, "git.readdir", map[string]any{
-		"worktree": g.worktree,
-		"path":     dir,
-	}, &resp); err != nil {
+// List enumerates all .md files with one git.ls call. Each Version is the
+// file's blob id, so reload skips every file whose bytes are unchanged.
+func (g *GitContentSource) List(ctx context.Context) ([]FileMeta, error) {
+	l, err := g.Listing(ctx)
+	if err != nil {
 		return nil, err
 	}
-	var out []FileMeta
-	for _, e := range resp.Entries {
-		var fullPath string
-		if dir == "" {
-			fullPath = e.Name
+	return l.Pages, nil
+}
+
+// Assets enumerates every tracked file that is not a .md page (images and
+// other data files), with its blob id.
+func (g *GitContentSource) Assets(ctx context.Context) ([]FileMeta, error) {
+	l, err := g.Listing(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return l.Assets, nil
+}
+
+// Listing lists the whole tree with one git.ls call.
+//
+// **Ensures:** every FileMeta.Version is a blob id; paths are repo-relative
+// with forward slashes.
+func (g *GitContentSource) Listing(ctx context.Context) (Listing, error) {
+	return g.ls(ctx, "")
+}
+
+func (g *GitContentSource) ls(ctx context.Context, prefix string) (Listing, error) {
+	var resp struct {
+		Head  string `json:"head"`
+		Files []struct {
+			Path    string `json:"path"`
+			Version string `json:"version"`
+		} `json:"files"`
+	}
+	req := map[string]any{"worktree": g.worktree}
+	if prefix != "" {
+		req["prefix"] = prefix
+	}
+	if err := g.call(ctx, "git.ls", req, &resp); err != nil {
+		return Listing{}, err
+	}
+	out := Listing{Head: resp.Head}
+	for _, f := range resp.Files {
+		m := FileMeta{Path: f.Path, Version: f.Version}
+		if strings.HasSuffix(f.Path, ".md") {
+			out.Pages = append(out.Pages, m)
 		} else {
-			fullPath = dir + "/" + e.Name
-		}
-		if e.IsDir {
-			sub, err := g.listDir(ctx, fullPath)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, sub...)
-		} else if strings.HasSuffix(e.Name, ".md") {
-			// git.readdir reports the worktree mtime, which the git plugin bumps
-			// only when a pull changes the file. Use it as the version token so
-			// reload skips unchanged files instead of re-reading the whole tree
-			// on every git.changed event. A zero mtime yields an empty token,
-			// which reload treats as "always re-read" — the safe fallback.
-			out = append(out, FileMeta{Path: fullPath, ModTime: e.Modified, Version: gitVersion(e.Modified)})
+			out.Assets = append(out.Assets, m)
 		}
 	}
 	return out, nil
 }
 
-// gitVersion turns a worktree mtime into an opaque content-version token. A
-// zero time (the git plugin reported none) yields "" so reload always re-reads
-// rather than trusting a bogus token.
-func gitVersion(mod time.Time) string {
-	if mod.IsZero() {
-		return ""
+// Head returns the commit the worktree is at. It asks git.ls for a prefix
+// no path has, so only the head comes back.
+func (g *GitContentSource) Head(ctx context.Context) (string, error) {
+	l, err := g.ls(ctx, "\x00head")
+	if err != nil {
+		return "", err
 	}
-	return mod.UTC().Format(time.RFC3339Nano)
+	return l.Head, nil
+}
+
+// ReadVersion reads the blob with the given version (git.read {version}).
+func (g *GitContentSource) ReadVersion(ctx context.Context, version string) ([]byte, error) {
+	var resp struct {
+		ContentB64 string `json:"content_b64"`
+	}
+	if err := g.call(ctx, "git.read", map[string]any{"version": version}, &resp); err != nil {
+		return nil, err
+	}
+	data, err := base64.StdEncoding.DecodeString(resp.ContentB64)
+	if err != nil {
+		return nil, fmt.Errorf("wikigit: decode version %s: %w", version, err)
+	}
+	return data, nil
+}
+
+// Commit sends one git.commit: all ops, one commit, one push, with the
+// caller's authorship forwarded. A stale, moved or committed answer is
+// returned as data; any other failure is an error.
+//
+// **Requires:** req.Message is non-blank and req.Ops is non-empty.
+func (g *GitContentSource) Commit(ctx context.Context, req CommitRequest) (CommitResult, error) {
+	type wireOp struct {
+		Op         string  `json:"op"`
+		Path       string  `json:"path"`
+		ContentB64 *string `json:"content_b64,omitempty"`
+		Base       *string `json:"base,omitempty"`
+	}
+	ops := make([]wireOp, 0, len(req.Ops))
+	for _, o := range req.Ops {
+		w := wireOp{Op: o.Op, Path: o.Path, Base: o.Base}
+		if o.Op == OpWrite {
+			enc := base64.StdEncoding.EncodeToString(o.Content)
+			w.ContentB64 = &enc
+		}
+		ops = append(ops, w)
+	}
+	body := map[string]any{
+		"worktree": req.Worktree,
+		"message":  req.Message,
+		"ops":      ops,
+	}
+	if req.From != "" {
+		body["from"] = req.From
+	}
+	if req.ExpectHead != "" {
+		body["expect_head"] = req.ExpectHead
+	}
+	if req.DraftName != "" {
+		body["draft_name"] = req.DraftName
+	}
+	if name, email := authorOf(ctx); name != "" || email != "" {
+		body["author_name"] = name
+		body["author_email"] = email
+	}
+	var res CommitResult
+	if err := g.call(ctx, "git.commit", body, &res); err != nil {
+		return CommitResult{}, err
+	}
+	return res, nil
 }
 
 // Read fetches the content of a single file via git.read.

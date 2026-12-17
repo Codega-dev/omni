@@ -16,10 +16,14 @@ import (
 // gitStub emulates the git plugin's HTTP handlers with canned state,
 // capturing write bodies for authorship assertions.
 type gitStub struct {
-	mu     sync.Mutex
-	files  map[string]string // path → content (default worktree)
-	writes []map[string]any
-	wts    []string
+	mu      sync.Mutex
+	files   map[string]string // path → content (default worktree)
+	writes  []map[string]any
+	wts     []string
+	lsCalls int
+	commits []map[string]any
+	// commitReply, when set, replaces the canned committed answer.
+	commitReply string
 	// mergeReply/mergeStatus, when set, replace the canned merge answer.
 	mergeReply  string
 	mergeStatus int
@@ -27,30 +31,42 @@ type gitStub struct {
 
 func (s *gitStub) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/plugin/git.readdir", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/plugin/git.ls", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var req struct {
-			Path string `json:"path"`
+			Prefix string `json:"prefix"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		type entry struct {
-			Name  string `json:"name"`
-			IsDir bool   `json:"isDir"`
+		s.lsCalls++
+		type file struct {
+			Path    string `json:"path"`
+			Version string `json:"version"`
 		}
-		var out []entry
-		if req.Path == "" {
-			out = []entry{{Name: "a.md"}}
+		files := []file{}
+		if req.Prefix == "" {
+			files = []file{{"a.md", "v-a"}, {"docs/b.md", "v-b"}, {"img/logo.png", "v-logo"}}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"entries": out})
+		_ = json.NewEncoder(w).Encode(map[string]any{"head": "head-1", "files": files})
 	})
 	mux.HandleFunc("/plugin/git.read", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var req struct {
-			Path string `json:"path"`
+			Path    string `json:"path"`
+			Version string `json:"version"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Version != "" {
+			if req.Version != "v-old" {
+				http.Error(w, "unknown version", http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content_b64": base64.StdEncoding.EncodeToString([]byte("old text")),
+			})
+			return
+		}
 		content, ok := s.files[req.Path]
 		if !ok {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -59,6 +75,21 @@ func (s *gitStub) handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"content_b64": base64.StdEncoding.EncodeToString([]byte(content)),
 		})
+	})
+	mux.HandleFunc("/plugin/git.commit", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.commits = append(s.commits, req)
+		reply := s.commitReply
+		s.mu.Unlock()
+		if reply == "" {
+			reply = `{"status":"committed","worktree":"ada-save-it","commit":"c1","created":true,"pushed":true,"versions":{"a.md":"v2","gone.md":""}}`
+		}
+		w.Write([]byte(reply))
 	})
 	mux.HandleFunc("/plugin/git.write", func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
@@ -259,5 +290,124 @@ func TestGit_PublishDraftUnmergedAnswerIsError(t *testing.T) {
 	src := testGitSource(t, stub)
 	if err := src.PublishDraft(context.Background(), "wt-x"); err == nil {
 		t.Error("empty merge answer reported success")
+	}
+}
+
+// TestGit_ListUsesOneLsCall proves List is one git.ls call: .md files come
+// back with their blob ids and everything else is an asset.
+func TestGit_ListUsesOneLsCall(t *testing.T) {
+	stub := &gitStub{}
+	src := testGitSource(t, stub)
+	ctx := context.Background()
+	files, err := src.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || files[0].Path != "a.md" || files[0].Version != "v-a" || files[1].Path != "docs/b.md" {
+		t.Errorf("files = %+v", files)
+	}
+	assets, err := src.Assets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(assets) != 1 || assets[0].Path != "img/logo.png" || assets[0].Version != "v-logo" {
+		t.Errorf("assets = %+v", assets)
+	}
+	if stub.lsCalls != 2 {
+		t.Errorf("ls calls = %d, want 1 per listing", stub.lsCalls)
+	}
+	head, err := src.Head(ctx)
+	if err != nil || head != "head-1" {
+		t.Errorf("head = %q, %v", head, err)
+	}
+}
+
+// TestGit_ReadVersion proves a version reads back its blob, and an unknown
+// one is an error.
+func TestGit_ReadVersion(t *testing.T) {
+	src := testGitSource(t, &gitStub{})
+	got, err := src.ReadVersion(context.Background(), "v-old")
+	if err != nil || string(got) != "old text" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if _, err := src.ReadVersion(context.Background(), "v-nope"); err == nil {
+		t.Error("unknown version read succeeded")
+	}
+}
+
+// TestGit_BlobVersionMatchesGit pins BlobVersion to what `git hash-object`
+// prints (the empty blob, and "hello\n").
+func TestGit_BlobVersionMatchesGit(t *testing.T) {
+	for in, want := range map[string]string{
+		"":        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+		"hello\n": "ce013625030ba8dba906f756967f9e9ca394464a",
+	} {
+		if got := BlobVersion([]byte(in)); got != want {
+			t.Errorf("BlobVersion(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// TestGit_CommitSendsOpsAndAuthor proves one git.commit carries every op with
+// base only where set, the draft options, and the caller's identity, and that
+// the answer's versions come back.
+func TestGit_CommitSendsOpsAndAuthor(t *testing.T) {
+	stub := &gitStub{}
+	src := testGitSource(t, stub)
+	ctx := plugin.WithIdentity(context.Background(), plugin.Identity{UserID: "u-1", Email: "ana@example.com"})
+	base, none := "v1", ""
+	res, err := src.Commit(ctx, CommitRequest{
+		Message: "Fix it", DraftName: "my draft",
+		Ops: []CommitOp{
+			{Op: OpWrite, Path: "a.md", Content: []byte("x"), Base: &base},
+			{Op: OpWrite, Path: "new.md", Content: []byte("y"), Base: &none},
+			{Op: OpRemove, Path: "gone.md"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusCommitted || res.Worktree != "ada-save-it" || res.Versions["a.md"] != "v2" || !res.Created {
+		t.Errorf("res = %+v", res)
+	}
+	if len(stub.commits) != 1 {
+		t.Fatalf("commits = %d, want 1", len(stub.commits))
+	}
+	c := stub.commits[0]
+	if c["message"] != "Fix it" || c["draft_name"] != "my draft" || c["author_email"] != "ana@example.com" {
+		t.Errorf("request = %v", c)
+	}
+	if _, ok := c["expect_head"]; ok {
+		t.Errorf("empty expect_head sent: %v", c)
+	}
+	ops := c["ops"].([]any)
+	if len(ops) != 3 {
+		t.Fatalf("ops = %v", ops)
+	}
+	o0, o1, o2 := ops[0].(map[string]any), ops[1].(map[string]any), ops[2].(map[string]any)
+	if o0["base"] != "v1" || o1["base"] != "" || o2["op"] != "remove" {
+		t.Errorf("ops = %v", ops)
+	}
+	if _, ok := o1["base"]; !ok {
+		t.Error(`create op lost its "" base`)
+	}
+	if _, ok := o2["base"]; ok {
+		t.Error("an op with no base sent one")
+	}
+	if _, ok := o2["content_b64"]; ok {
+		t.Error("a remove sent content")
+	}
+}
+
+// TestGit_CommitStaleIsData proves a stale answer comes back as data.
+func TestGit_CommitStaleIsData(t *testing.T) {
+	stub := &gitStub{commitReply: `{"status":"stale","worktree":"","head":"h","stale":[{"path":"a.md","base":"v1","current":"v9"}]}`}
+	src := testGitSource(t, stub)
+	res, err := src.Commit(context.Background(), CommitRequest{Message: "m", Ops: []CommitOp{{Op: OpRemove, Path: "a.md"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusStale || len(res.Stale) != 1 || res.Stale[0].Current != "v9" || res.Head != "h" {
+		t.Errorf("res = %+v", res)
 	}
 }
