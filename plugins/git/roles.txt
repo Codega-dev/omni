@@ -6,6 +6,8 @@ invoke git.read
 invoke git.readdir
 invoke git.log
 invoke git.show
+invoke git.stat
+invoke git.export
 invoke git.views.describe
 
 [git_writer]

@@ -39,10 +39,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -143,7 +145,7 @@ func main() {
 	}
 	log.Printf("git plugin: ready on branch %q", repo.DefaultBranch())
 
-	srv := &server{repo: repo}
+	srv := &server{repo: repo, files: pluginFileStore{p: p}}
 	p.Handle("git.read", srv.read)
 	p.Handle("git.readdir", srv.readdir)
 	p.Handle("git.write", srv.write)
@@ -155,6 +157,8 @@ func main() {
 	p.Handle("git.worktrees.merge", srv.merge)
 	p.Handle("git.log", srv.log)
 	p.Handle("git.show", srv.show)
+	p.Handle("git.stat", srv.stat)
+	p.Handle("git.export", srv.export)
 	p.Handle("git.views.describe", serveGitViews)
 
 	// Periodic fast-forward pull — assume many editors upstream. Publishes
@@ -168,9 +172,11 @@ func main() {
 	}
 }
 
-// server holds the shared repo the handlers operate on.
+// server holds the shared repo the handlers operate on and the Files
+// storage surface the file_id and export paths move bytes through.
 type server struct {
-	repo *gitrepo.Repo
+	repo  *gitrepo.Repo
+	files fileStore
 }
 
 func (s *server) read(ctx context.Context, body []byte) ([]byte, error) {
@@ -192,19 +198,48 @@ func (s *server) read(ctx context.Context, body []byte) ([]byte, error) {
 
 func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Worktree    string `json:"worktree"`
-		Path        string `json:"path"`
-		ContentB64  string `json:"content_b64"`
-		Message     string `json:"message"`
-		AuthorName  string `json:"author_name"`
-		AuthorEmail string `json:"author_email"`
+		Worktree    string  `json:"worktree"`
+		Path        string  `json:"path"`
+		ContentB64  *string `json:"content_b64"`
+		FileID      *string `json:"file_id"`
+		Message     string  `json:"message"`
+		AuthorName  string  `json:"author_name"`
+		AuthorEmail string  `json:"author_email"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	content, err := base64.StdEncoding.DecodeString(req.ContentB64)
-	if err != nil {
-		return nil, err
+	if (req.ContentB64 == nil) == (req.FileID == nil) {
+		return nil, fmt.Errorf("git: give exactly one of content_b64 or file_id")
+	}
+	var content []byte
+	if req.FileID != nil {
+		if s.files == nil {
+			return nil, fmt.Errorf("git: file storage is not configured")
+		}
+		meta, err := s.files.meta(ctx, *req.FileID)
+		if err != nil {
+			return nil, err
+		}
+		if !meta.confirmed {
+			return nil, fmt.Errorf("git: file %s is not confirmed", *req.FileID)
+		}
+		if meta.size > maxFileBytes {
+			return nil, fmt.Errorf("git: file %s is %d bytes, over the %d byte limit", *req.FileID, meta.size, maxFileBytes)
+		}
+		if err := callerMayAccess(ctx, meta.groupID); err != nil {
+			return nil, err
+		}
+		content, err = s.files.fetch(ctx, *req.FileID, meta.size)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		content, err = base64.StdEncoding.DecodeString(*req.ContentB64)
+		if err != nil {
+			return nil, err
+		}
 	}
 	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
 	res, err := s.repo.Write(req.Worktree, req.Path, content, name, email, req.Message)
@@ -212,6 +247,75 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	return jsonResp(res)
+}
+
+// stat reports a path's presence, size and sha256 without sending its
+// bytes: a missing file answers {exists: false}, a directory is an error.
+func (s *server) stat(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+		Path     string `json:"path"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if req.Path == "" {
+		return nil, fmt.Errorf("git: path is required")
+	}
+	data, err := s.repo.Read(req.Worktree, req.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return jsonResp(map[string]any{"exists": false})
+		}
+		return nil, err
+	}
+	return jsonResp(map[string]any{
+		"exists": true,
+		"size":   len(data),
+		"sha256": sha256Hex(data),
+	})
+}
+
+// export copies a file's bytes into Files storage, content-addressed in
+// the group's .git-export folder, and answers the Files row id.
+func (s *server) export(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+		Path     string `json:"path"`
+		GroupID  string `json:"group_id"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if req.GroupID == "" {
+		return nil, fmt.Errorf("git: group_id is required")
+	}
+	if err := callerMayAccess(ctx, req.GroupID); err != nil {
+		return nil, err
+	}
+	if s.files == nil {
+		return nil, fmt.Errorf("git: file storage is not configured")
+	}
+	data, err := s.repo.Read(req.Worktree, req.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return jsonResp(map[string]any{"missing": true})
+		}
+		return nil, err
+	}
+	if len(data) > maxFileBytes {
+		return nil, fmt.Errorf("git: %s is %d bytes, over the %d byte limit", req.Path, len(data), maxFileBytes)
+	}
+	ext := strings.ToLower(filepath.Ext(req.Path))
+	id, err := s.files.export(ctx, req.GroupID, exportName(req.Path, data), mimeForExt(ext), data)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(map[string]any{
+		"file_id": id,
+		"sha256":  sha256Hex(data),
+		"size":    len(data),
+	})
 }
 
 func (s *server) readdir(ctx context.Context, body []byte) ([]byte, error) {
@@ -296,7 +400,8 @@ func (s *server) del(ctx context.Context, body []byte) ([]byte, error) {
 	return jsonResp(map[string]any{"ok": true})
 }
 
-func (s *server) merge(ctx context.Context, body []byte) ([]byte, error) {	var req struct {
+func (s *server) merge(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
 		Worktree    string `json:"worktree"`
 		DeleteAfter bool   `json:"delete_after"`
 		AuthorName  string `json:"author_name"`
