@@ -7,7 +7,9 @@
 // **invariant:** the main worktree (mainDir) is only ever
 // fast-forwarded from origin (or reset to origin's branch); the plugin never
 // commits to it directly. Merge commits it makes are pushed at once, or undone.
-// Edits go to draft worktrees, each on a branch under DraftPrefix.
+// Edits go to draft worktrees, each on a branch under DraftPrefix, and only
+// through Commit (Write, Remove and Rename are single-op Commits), which
+// pushes each commit or rolls it back.
 package gitrepo
 
 import (
@@ -61,10 +63,12 @@ type Worktree struct {
 }
 
 // WriteResult is returned from Write: the worktree the content landed
-// in (possibly newly created) and the resulting commit SHA.
+// in (possibly newly created), the resulting commit SHA, and the file's new
+// version.
 type WriteResult struct {
 	Worktree string `json:"worktree"`
 	Commit   string `json:"commit"`
+	Version  string `json:"version"`
 }
 
 // MergeResult is returned from Merge. On success Merged is true and

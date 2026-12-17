@@ -15,7 +15,11 @@
 //	git.read              { worktree?, path?, version? }      -> { content_b64, version }
 //	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
-//	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit }
+//	git.commit            { worktree?, from?, expect_head?, draft_name?, message, ops, author_name?, author_email? }
+//	                      -> { status: "committed"|"stale"|"moved", ... } (see gitrepo.CommitResult)
+//	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit, version }
+//	git.remove            { worktree, path }                  -> { ok }
+//	git.rename            { worktree, oldPath, newPath }      -> { ok }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
 //	git.worktrees.delete  { worktree }                        -> { ok }
@@ -23,8 +27,13 @@
 //	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message}] }
 //	git.show              { worktree?, sha, path }      -> { diff }
 //
-// Writing with no worktree branches off the default branch and returns
-// the new worktree id (username-<slug of message>). A merge conflict
+// git.commit applies several writes and removes as one commit and one push
+// under the repo lock, refusing the whole commit with status "stale" if any
+// op's base version changed, or "moved" if expect_head no longer holds.
+// git.write, git.remove and git.rename are single-op commits on the same
+// path, so they push too. Committing with no worktree branches off the
+// default branch and returns the new draft id (<user>-<slug of the message
+// subject>, then -2, -3 when taken, or draft_name's slug). A merge conflict
 // returns the conflicted files; resolution is out of band for v1. A landed
 // merge also publishes git.changed.
 //
@@ -42,6 +51,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -153,6 +163,7 @@ func main() {
 	p.Handle("git.readdir", srv.readdir)
 	p.Handle("git.ls", srv.ls)
 	p.Handle("git.changes", srv.changes)
+	p.Handle("git.commit", srv.commit)
 	p.Handle("git.write", srv.write)
 	p.Handle("git.remove", srv.remove)
 	p.Handle("git.rename", srv.rename)
@@ -232,6 +243,71 @@ func (s *server) changes(_ context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	res, err := s.repo.Changes(req.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
+}
+
+// commitRequest is git.commit's wire request. Base is a pointer so an absent
+// base (unchecked) differs from "" (the file must not exist).
+type commitRequest struct {
+	Worktree    string `json:"worktree"`
+	From        string `json:"from"`
+	ExpectHead  string `json:"expect_head"`
+	DraftName   string `json:"draft_name"`
+	Message     string `json:"message"`
+	AuthorName  string `json:"author_name"`
+	AuthorEmail string `json:"author_email"`
+	Ops         []struct {
+		Op         string  `json:"op"`
+		Path       string  `json:"path"`
+		ContentB64 *string `json:"content_b64"`
+		Base       *string `json:"base"`
+		From       string  `json:"from"`
+		To         string  `json:"to"`
+	} `json:"ops"`
+	Meta json.RawMessage `json:"meta"`
+}
+
+// commit serves git.commit: several ops, one commit, one push (see
+// gitrepo.Repo.Commit). Stale and moved are answers, not errors, because a
+// plugin error can't carry the stale list.
+//
+// **On a rename op or meta:** CodedError UNSUPPORTED; nothing is written.
+// **On error:** a malformed request or any failure Commit reports.
+func (s *server) commit(ctx context.Context, body []byte) ([]byte, error) {
+	var req commitRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Meta) > 0 && string(req.Meta) != "null" {
+		return nil, plugin.Refusef(plugin.CodeUnsupported, "git.commit: meta is not available yet")
+	}
+	ops := make([]gitrepo.CommitOp, 0, len(req.Ops))
+	for i, o := range req.Ops {
+		op := gitrepo.CommitOp{Op: o.Op, Path: o.Path, Base: o.Base, From: o.From, To: o.To}
+		if o.Op == gitrepo.OpWrite {
+			if o.ContentB64 == nil {
+				return nil, fmt.Errorf("git.commit: op %d (write %s) needs content_b64", i, o.Path)
+			}
+			b, err := base64.StdEncoding.DecodeString(*o.ContentB64)
+			if err != nil {
+				return nil, fmt.Errorf("git.commit: op %d (write %s): %w", i, o.Path, err)
+			}
+			op.Content = b
+		}
+		ops = append(ops, op)
+	}
+	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
+	res, err := s.repo.Commit(gitrepo.CommitRequest{
+		Worktree: req.Worktree, From: req.From, ExpectHead: req.ExpectHead,
+		DraftName: req.DraftName, Message: req.Message,
+		AuthorName: name, AuthorEmail: email, Ops: ops,
+	})
+	if errors.Is(err, gitrepo.ErrRenameUnsupported) {
+		return nil, plugin.Refusef(plugin.CodeUnsupported, "%s", gitrepo.ErrRenameUnsupported.Error())
+	}
 	if err != nil {
 		return nil, err
 	}

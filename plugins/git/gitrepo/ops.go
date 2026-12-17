@@ -58,52 +58,44 @@ func (r *Repo) ReadDir(worktree, path string) ([]DirEntry, error) {
 	return out, nil
 }
 
-// Remove deletes path (file or directory tree) from a draft worktree and
-// commits. Removing from the default branch is not allowed — create a draft
+// Remove deletes path (a file, or a folder and everything under it) from a
+// draft and commits and pushes, through Commit's shared path (one remove op,
+// no base). Removing from the default branch is not allowed: create a draft
 // first.
+//
+// **On error:** the default branch, an unknown draft, a missing path, or a
+// failure Commit rolled back (nothing saved).
 func (r *Repo) Remove(worktree, path, authorName, authorEmail string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if worktree == "" || worktree == r.defaultBranch {
 		return fmt.Errorf("gitrepo: cannot remove from default branch; create a draft first")
 	}
-	dir := filepath.Join(r.worktreeRoot, worktree)
-	if _, err := os.Stat(dir); err != nil {
-		return fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-	}
-	if _, err := safeJoin(dir, path); err != nil {
-		return err
-	}
-	if _, err := run(dir, "rm", "-r", "-f", "--", path); err != nil {
-		return err
-	}
-	_, err := runAuthored(dir, authorName, authorEmail, "commit", "-m", "Remove "+path)
+	_, err := r.commitLocked(CommitRequest{
+		Worktree: worktree, Message: "Remove " + path,
+		AuthorName: authorName, AuthorEmail: authorEmail,
+		Ops: []CommitOp{{Op: OpRemove, Path: path}},
+	}, false)
 	return err
 }
 
-// Rename moves oldPath to newPath within a draft worktree using git mv and
-// commits. Renaming in the default branch is not allowed.
+// Rename moves oldPath to newPath within a draft and commits and pushes,
+// through Commit's shared path (the only caller allowed a rename op).
+// Renaming in the default branch is not allowed.
+//
+// **On error:** the default branch, an unknown draft, a missing source or an
+// existing destination, or a failure Commit rolled back (nothing saved).
 func (r *Repo) Rename(worktree, oldPath, newPath, authorName, authorEmail string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if worktree == "" || worktree == r.defaultBranch {
 		return fmt.Errorf("gitrepo: cannot rename in default branch; create a draft first")
 	}
-	dir := filepath.Join(r.worktreeRoot, worktree)
-	if _, err := os.Stat(dir); err != nil {
-		return fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-	}
-	if _, err := safeJoin(dir, oldPath); err != nil {
-		return err
-	}
-	if _, err := safeJoin(dir, newPath); err != nil {
-		return err
-	}
-	if _, err := run(dir, "mv", oldPath, newPath); err != nil {
-		return err
-	}
-	_, err := runAuthored(dir, authorName, authorEmail, "commit", "-m",
-		"Rename "+oldPath+" to "+newPath)
+	_, err := r.commitLocked(CommitRequest{
+		Worktree: worktree, Message: "Rename " + oldPath + " to " + newPath,
+		AuthorName: authorName, AuthorEmail: authorEmail,
+		Ops: []CommitOp{{Op: OpRename, From: oldPath, To: newPath}},
+	}, true)
 	return err
 }
 
@@ -126,57 +118,33 @@ func (r *Repo) Read(worktree, path string) ([]byte, error) {
 	return os.ReadFile(full)
 }
 
-// Write applies content to path and commits it. Empty worktree means
-// "main" — which is never committed to directly, so Write first
-// creates a new draft worktree (branch off main), returning its id.
-// Writing to an existing worktree commits there. Either way the draft
-// branch is pushed to origin so the work survives a plugin restart.
+// Write puts content at path and commits and pushes it, through Commit's
+// shared path (one write op, no base). An empty worktree (or the default
+// branch's name) starts a new draft named by Commit's rules
+// (<user>-<message slug>, then -2, -3 when taken) and returns its id; a
+// worktree id commits to that draft.
 //
 // The commit is authored as the requesting user. An empty message is
-// rejected — the worktree id derives from it.
+// rejected: a new draft's id derives from it.
+//
+// **Ensures:** Version is the written file's new version.
+// **On error:** Commit's errors; nothing was saved.
 func (r *Repo) Write(worktree, path string, content []byte, authorName, authorEmail, message string) (WriteResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if strings.TrimSpace(message) == "" {
-		return WriteResult{}, fmt.Errorf("gitrepo: commit message is required")
-	}
-
-	if worktree == "" || worktree == r.defaultBranch {
-		id := worktreeID(authorName, authorEmail, message)
-		wt, err := r.createWorktreeLocked(r.defaultBranch, id)
-		if err != nil {
-			return WriteResult{}, err
-		}
-		worktree = wt.ID
-	}
-
-	dir := filepath.Join(r.worktreeRoot, worktree)
-	if _, err := os.Stat(dir); err != nil {
-		return WriteResult{}, fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-	}
-	full, err := safeJoin(dir, path)
+	res, err := r.commitLocked(CommitRequest{
+		Worktree: worktree, Message: message,
+		AuthorName: authorName, AuthorEmail: authorEmail,
+		Ops: []CommitOp{{Op: OpWrite, Path: path, Content: content}},
+	}, false)
 	if err != nil {
 		return WriteResult{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return WriteResult{}, fmt.Errorf("gitrepo: mkdir: %w", err)
+	out := WriteResult{Worktree: res.Worktree, Commit: res.Commit}
+	for _, v := range res.Versions { // exactly one path
+		out.Version = v
 	}
-	if err := os.WriteFile(full, content, 0o644); err != nil {
-		return WriteResult{}, fmt.Errorf("gitrepo: write file: %w", err)
-	}
-	if _, err := run(dir, "add", "--", path); err != nil {
-		return WriteResult{}, err
-	}
-	if _, err := runAuthored(dir, authorName, authorEmail, "commit", "-m", message); err != nil {
-		return WriteResult{}, err
-	}
-	sha, _ := run(dir, "rev-parse", "HEAD")
-	branch := r.draftPrefix + "/" + worktree
-	res := WriteResult{Worktree: worktree, Commit: strings.TrimSpace(sha)}
-	if _, err := run(dir, "push", "-u", "origin", branch); err != nil {
-		return res, fmt.Errorf("gitrepo: push draft branch: %w", err)
-	}
-	return res, nil
+	return out, nil
 }
 
 // CreateWorktree adds a new draft worktree branched off `from` (default
@@ -190,8 +158,9 @@ func (r *Repo) CreateWorktree(from, id string) (Worktree, error) {
 	return r.createWorktreeLocked(from, id)
 }
 
-// createWorktreeLocked is the lock-held worktree creator. Reuses an
-// existing directory if one is already checked out for this id.
+// createWorktreeLocked is the lock-held worktree creator behind
+// git.worktrees.create. It reuses an existing directory if one is already
+// checked out for this id; drafts Commit creates never reuse an id.
 func (r *Repo) createWorktreeLocked(from, id string) (Worktree, error) {
 	if from == "" {
 		from = r.defaultBranch
@@ -353,50 +322,6 @@ func safeJoin(dir, rel string) (string, error) {
 		return "", fmt.Errorf("gitrepo: path %q escapes the worktree", rel)
 	}
 	return full, nil
-}
-
-// worktreeID builds the deterministic worktree id:
-// <username>-<first 15 slug chars of the commit message>. Username is
-// the email local-part, falling back to the author name, then "anon".
-func worktreeID(name, email, message string) string {
-	user := ""
-	if at := strings.IndexByte(email, '@'); at > 0 {
-		user = email[:at]
-	}
-	if user == "" {
-		user = name
-	}
-	if user == "" {
-		user = "anon"
-	}
-	return slug(user) + "-" + truncate(slug(message), 15)
-}
-
-// slug lowercases and reduces a string to [a-z0-9-], collapsing runs
-// and trimming dashes.
-func slug(s string) string {
-	var b strings.Builder
-	lastDash := false
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			b.WriteRune(r)
-			lastDash = false
-		default:
-			if !lastDash {
-				b.WriteByte('-')
-				lastDash = true
-			}
-		}
-	}
-	return strings.Trim(b.String(), "-")
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return strings.Trim(s[:n], "-")
 }
 
 func splitLines(s string) []string {

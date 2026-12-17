@@ -31,7 +31,10 @@ it never trusts identity from the request body.
 | `git.read` | `{ worktree?, path?, version? }` | `{ content_b64, version }` |
 | `git.ls` | `{ worktree?, prefix? }` | `{ head, files: [{path, version, size}] }` |
 | `git.changes` | `{ worktree }` | `{ head, trunk, base, files: [{path, status, version, old_version}] }` |
-| `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit }` |
+| `git.commit` | `{ worktree?, from?, expect_head?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }` or `{ status: "moved", worktree, head }` |
+| `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit, version }` |
+| `git.remove` | `{ worktree, path }` | `{ ok: true }` |
+| `git.rename` | `{ worktree, oldPath, newPath }` | `{ ok: true }` |
 | `git.worktrees.list` | `{}` | `{ worktrees: [{id, branch, path}] }` |
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
 | `git.worktrees.delete` | `{ worktree }` | `{ ok: true }` |
@@ -50,9 +53,29 @@ it never trusts identity from the request body.
   history, blobs on demand; a remote that refuses the filter gets a full
   clone). A shallow clone left by an older version is converted in place on
   startup with a one-time history fetch.
-- **Empty `worktree`** = the default branch. Reads serve it; a **write**
-  with no worktree branches off it and returns the new worktree id
-  (`<username>-<first 15 slug chars of the commit message>`).
+- **`git.commit`** applies several ops (`{op: "write", path, content_b64,
+  base?}`, `{op: "remove", path, base?}`) as **one commit and one push**,
+  under the repo lock. A `base` is the version the caller read (`""` = the
+  file must not exist); if any base differs, nothing is written and the
+  answer is `status: "stale"` with `stale: [{path, base, current}]`. An
+  absent base is not checked. `expect_head` (existing draft) answers
+  `status: "moved"` when the draft's HEAD differs; `from` (new draft)
+  branches off exactly that trunk commit. A path appears in one op only;
+  a remove of a folder removes everything under it. `rename` ops and `meta`
+  are refused as `UNSUPPORTED` for now. Stale and moved are answers, not
+  errors, because a plugin error carries no data.
+- **All-or-nothing.** If an op, the commit or the push fails, a new draft is
+  deleted and an existing one is reset to its old HEAD, and the call returns
+  an error: the clone never keeps a commit origin lacks. `git.write`,
+  `git.remove` and `git.rename` are single-op commits on the same path, so
+  all of them push.
+- **Empty `worktree`** = the default branch. Reads serve it; a commit or
+  write with no worktree branches off it and returns the new draft id:
+  `<user>-<slug of the message's first line>` (cut at a dash to 60
+  characters), or the slug of `draft_name`. A taken id (a local draft or a
+  draft branch on origin) is never reused: `-2`, `-3` and so on are
+  appended. Empty names and `main`, `master`, `HEAD` or the default branch
+  are refused.
 - **Authorship** comes from the verified identity envelope; `author_name` /
   `author_email` let a trusted calling plugin (the wiki) forward its end
   user instead. Never accepted from end-user bodies.
@@ -133,10 +156,17 @@ curl -s -X POST http://localhost:8080/plugin/git.write \
   -H "Authorization: Bearer <user-key>" \
   -d '{"path":"handbook/finance/refunds.md","content_b64":"<base64>","message":"Clarify refund window"}'
 
+# several files in one commit, refused as stale if refunds.md changed since it was read
+curl -s -X POST http://localhost:8080/plugin/git.commit \
+  -H "Authorization: Bearer <user-key>" \
+  -d '{"worktree":"ada-clarify-refund-window","message":"Link the refund pages","ops":[
+        {"op":"write","path":"handbook/finance/refunds.md","content_b64":"<base64>","base":"<version read>"},
+        {"op":"remove","path":"handbook/finance/old-refunds.md"}]}'
+
 # merge the draft back
 curl -s -X POST http://localhost:8080/plugin/git.worktrees.merge \
   -H "Authorization: Bearer <user-key>" \
-  -d '{"worktree":"ada-clarify-refund","delete_after":true}'
+  -d '{"worktree":"ada-clarify-refund-window","delete_after":true}'
 ```
 
 The garnish client wraps these in a typed `gitops` package so the editor

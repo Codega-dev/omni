@@ -23,8 +23,23 @@ rejected. Commit authorship comes from the server-vouched identity
 - `git.changes { worktree }` — `{ head, trunk, base, files: [{path, status,
   version, old_version}] }`: a draft's own changes since its merge base with
   trunk (`A`, `M`, `D`).
-- `git.write { worktree?, path, content_b64, message }` — a write with no
-  worktree branches off the default branch and returns the new worktree id.
+- `git.commit { worktree?, from?, expect_head?, draft_name?, message, ops }` —
+  several writes and removes as one commit and one push, under the repo lock.
+  Each op may carry the `base` version its caller read (`""` = must not
+  exist). If any base differs, nothing is written and the answer is
+  `{status: "stale", head, stale: [{path, base, current}]}`; if the draft's
+  HEAD is not `expect_head`, it is `{status: "moved", head}`. Otherwise it is
+  `{status: "committed", worktree, branch, commit, created, pushed, versions}`.
+  Refusals are answers with a status because a plugin error carries no data.
+  A failure part-way (an op, the commit, the push) rolls back: a new draft is
+  deleted, an existing one reset to its old HEAD, so the clone never keeps a
+  commit origin lacks. `rename` ops are refused as `UNSUPPORTED` for now.
+- `git.write { worktree?, path, content_b64, message }`, `git.remove
+  { worktree, path }`, `git.rename { worktree, oldPath, newPath }` — single-op
+  commits on the same path, so all three push. With no worktree, a commit or
+  write starts a new draft named `<user>-<slug of the message's first line>`
+  (or the slug of `draft_name`), with `-2`, `-3` appended when the name is
+  taken locally or on origin.
 - `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
   `git.worktrees.delete { worktree }`, `git.worktrees.merge { worktree,
   delete_after? }` — draft lifecycle. A merge first fetches origin and
