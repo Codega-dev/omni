@@ -42,6 +42,7 @@ it never trusts identity from the request body.
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
 | `git.worktrees.delete` | `{ worktree }` | `{ ok: true }` |
 | `git.worktrees.merge` | `{ worktree, delete_after?, author_name?, author_email? }` | `{ merged, commit }` or `{ conflict: true, files }` |
+| `git.publish` | `{ worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }` | `{ status: "published", commit, trunk_before, trunk_after }`, `{ status: "moved", head }`, `{ status: "trunk_moved", trunk }` or `{ status: "conflict", trunk, files: [{path, base_version, draft_version, trunk_version}] }` |
 | `git.log` | `{ worktree?, path, limit? }` | `{ history: [{sha, date, message}] }` (newest first) |
 | `git.show` | `{ worktree?, sha, path }` | `{ diff }` (unified, truncated past 32 KB) |
 
@@ -124,6 +125,23 @@ it never trusts identity from the request body.
   (even with `delete_after`), and the call returns an error saying the publish
   did not land. A merge that lands also publishes `git.changed`, because the
   timed pull would see nothing new.
+- **Guarded publish.** `git.publish` is the same merge with two checks and
+  richer answers, all under the repo lock. `expect_head` (required) is checked
+  first: a draft that is no longer at the validated commit answers `moved`
+  and nothing is touched. `expect_trunk` (optional) is checked after the
+  fetch: a different origin trunk answers `trunk_moved`. A conflict lists, per
+  file, the merge-base, draft and trunk versions (empty when a side lacks the
+  file), each readable through `git.read {version}`. A landed publish fires
+  `git.changed` once and, unless `delete_after` is false, deletes the draft and
+  its details (locally and on origin). A push failure is an error, main is
+  reset and the draft and details are kept. `git.worktrees.merge` runs the
+  same code with neither check.
+- **Roles.** `git_reader` browses; `git_writer` and `git_publisher` are both
+  `invoke git.*` today, so existing writers keep `git.worktrees.merge` and
+  `git.worktrees.delete` and gain `git.publish`. Follow-up: narrowing
+  `git_writer` (removing publish, merge and delete) is a later, deliberate
+  change, made once operators have assigned `git_publisher`. The wiki plugin
+  reaches git with its own plugin grants, not these roles.
 - **Drafts are public** — no per-user scoping yet (identity is still
   recorded as the commit author).
 - **No garbage collection** of stale worktrees yet.

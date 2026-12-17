@@ -27,6 +27,8 @@
 //	git.worktrees.create  { from?, name }                     -> { worktree }
 //	git.worktrees.delete  { worktree }                        -> { ok }
 //	git.worktrees.merge   { worktree, delete_after?, author_name?, author_email? } -> MergeResult
+//	git.publish           { worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }
+//	                      -> { status: "published"|"moved"|"trunk_moved"|"conflict", ... } (see gitrepo.PublishResult)
 //	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message}] }
 //	git.show              { worktree?, sha, path }      -> { diff }
 //
@@ -37,8 +39,11 @@
 // path, so they push too. Committing with no worktree branches off the
 // default branch and returns the new draft id (<user>-<slug of the message
 // subject>, then -2, -3 when taken, or draft_name's slug). A merge conflict
-// returns the conflicted files; resolution is out of band for v1. A landed
-// merge also publishes git.changed.
+// returns the conflicted files. git.publish is the guarded form: it merges
+// only if the draft is still at expect_head (else "moved") and trunk is still
+// at expect_trunk when given (else "trunk_moved"), answers a conflict with
+// base, trunk and draft versions per file, and on landing deletes the draft
+// and its details. A landed publish or merge also publishes git.changed, once.
 //
 // Configuration comes from /etc/omni/git-plugin.ini (production) or
 // configs/git-plugin.ini (dev fallback), read directly — never from the
@@ -177,6 +182,7 @@ func main() {
 	p.Handle("git.worktrees.create", srv.create)
 	p.Handle("git.worktrees.delete", srv.del)
 	p.Handle("git.worktrees.merge", srv.merge)
+	p.Handle("git.publish", srv.publish)
 	p.Handle("git.log", srv.log)
 	p.Handle("git.show", srv.show)
 	p.Handle("git.views.describe", serveGitViews)
@@ -529,6 +535,44 @@ func (s *server) merge(ctx context.Context, body []byte) ([]byte, error) {
 	// timed pull sees nothing new: announce it here, once, with the same
 	// payload the pull path sends.
 	if res.Merged && s.changed != nil {
+		s.changed(ctx)
+	}
+	return jsonResp(res)
+}
+
+// publish serves git.publish: Repo.Publish, then git.changed once if it landed.
+// moved, trunk_moved and conflict are answers, not errors.
+//
+// **Requires:** worktree and expect_head.
+// **Ensures:** git.changed fires only for status "published".
+// **On error:** a malformed request, a missing expect_head, an unknown draft,
+// or a push failure (main reset, draft kept).
+func (s *server) publish(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree    string `json:"worktree"`
+		ExpectHead  string `json:"expect_head"`
+		ExpectTrunk string `json:"expect_trunk"`
+		Message     string `json:"message"`
+		DeleteAfter *bool  `json:"delete_after"`
+		AuthorName  string `json:"author_name"`
+		AuthorEmail string `json:"author_email"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if req.Worktree == "" || req.ExpectHead == "" {
+		return nil, errors.New("git.publish: worktree and expect_head are required")
+	}
+	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
+	res, err := s.repo.Publish(gitrepo.PublishRequest{
+		Worktree: req.Worktree, ExpectHead: req.ExpectHead, ExpectTrunk: req.ExpectTrunk,
+		Message: req.Message, DeleteAfter: req.DeleteAfter == nil || *req.DeleteAfter,
+		AuthorName: name, AuthorEmail: email,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Status == gitrepo.PublishPublished && s.changed != nil {
 		s.changed(ctx)
 	}
 	return jsonResp(res)
