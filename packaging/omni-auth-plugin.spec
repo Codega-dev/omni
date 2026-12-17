@@ -4,7 +4,7 @@ Name:           omni-auth-plugin
 Version:        %{version}
 Release:        %{release}
 Summary:        Identity issuance plugin for the omni GraphQL server
-License:        Proprietary
+License:        BSD-3-Clause
 BuildArch:      x86_64
 
 # Source0: git archive of the omni module root (created by build-rpm.sh).

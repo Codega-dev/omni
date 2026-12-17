@@ -8,8 +8,8 @@ hand-written resolvers.
 
 This is the official documentation for omni. It is written for the two audiences
 that work with the server: **garnish** (the primary consumer, which talks to omni
-over HTTP) and **plugin authors** (who extend it). omni is closed source, so these
-pages reference internal packages directly.
+over HTTP) and **plugin authors** (who extend it). These pages reference
+omni's internal packages directly. omni is BSD-3 licensed.
 
 Read the orientation pages first; the rest is reference you can dip into.
 

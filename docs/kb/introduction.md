@@ -48,7 +48,7 @@ gives you `notes` (filterable, ordered, paginated), `createNotes` /
 
 ## Who talks to omni
 
-omni is closed source and serves two audiences:
+omni is BSD-3 licensed and serves two audiences:
 
 - **garnish** — the WYSIWYG designer, and omni's primary consumer. It talks to omni
   entirely over HTTP: it plans and applies schema changes, describes the schema,
