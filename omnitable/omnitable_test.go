@@ -63,11 +63,8 @@ func TestMaterialize(t *testing.T) {
 	out := Materialize(doc, func(b Block) (string, error) {
 		return "RENDERED", nil
 	})
-	if !strings.Contains(out, "RENDERED") || !strings.Contains(out, "a") || !strings.Contains(out, "b") {
+	if out != "a\nRENDERED\nb" {
 		t.Fatalf("got %q", out)
-	}
-	if strings.Contains(out, "omni-table") {
-		t.Fatalf("block not replaced: %q", out)
 	}
 }
 
