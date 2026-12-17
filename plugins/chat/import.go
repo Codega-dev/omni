@@ -281,6 +281,7 @@ func (s *server) importSession(ctx, callCtx context.Context, sess ImportSession,
 	})
 
 	ticketID, ticketGroup, copied := "", groupID, 0
+	skip := false
 	if ref != nil {
 		ticketID, ticketGroup = ref.ID, ref.GroupID
 		var hasLive bool
@@ -289,14 +290,16 @@ func (s *server) importSession(ctx, callCtx context.Context, sess ImportSession,
 		if err != nil {
 			return importFailed, 0, err
 		}
-		if copied == len(msgs) {
-			return importSkipped, copied, nil
-		}
-		if hasLive {
+		if hasLive && copied < len(msgs) {
 			// The person has continued the chat and the positions are
 			// taken: nothing more is copied.
 			return importFailed, copied, nil
 		}
+		// A complete copy is skipped — but only after the thread scan
+		// below has finished the already-copied messages'
+		// attachments: an earlier run may have broken off after the
+		// last message's turn row and before its attachments.
+		skip = copied == len(msgs)
 	} else {
 		title := strings.TrimSpace(sess.Title)
 		if title == "" {
@@ -318,28 +321,33 @@ func (s *server) importSession(ctx, callCtx context.Context, sess ImportSession,
 	}
 
 	// The thread as the earlier runs left it: the copied messages'
-	// comments in order — their attachments finished when an earlier
-	// run broke off before writing them — and at most one comment
-	// without a turn row, the one an earlier run wrote and left
-	// without its turn row.
+	// comments — their attachments finished when an earlier run broke
+	// off before writing them — and at most one comment without a turn
+	// row, the one an earlier run wrote and left without its turn row.
 	thread, err := s.tickets.ListThread(ctx, ticketID)
 	if err != nil {
 		return importFailed, copied, err
 	}
 	var orphan *ThreadItem
-	next := 0
 	for i := range thread {
 		item := &thread[i]
 		if item.TurnID == "" {
 			orphan = item
 			continue
 		}
-		if next < len(msgs) {
-			if err := s.importAttachments(callCtx, ticketID, ticketGroup, item.CommentID, item.Attachments, msgs[next]); err != nil {
+		// The thread's order is the comments' created_at, which need
+		// not be the copy order; a copied turn is one of 1..copied in
+		// copy order, so its message is msgs[item.Turn-1]. A live
+		// turn — a continued chat's — sits past the copied rows and
+		// is left alone.
+		if item.Turn >= 1 && item.Turn <= copied && item.Turn <= len(msgs) {
+			if err := s.importAttachments(callCtx, ticketID, ticketGroup, item.CommentID, item.Attachments, msgs[item.Turn-1]); err != nil {
 				return importFailed, copied, err
 			}
 		}
-		next++
+	}
+	if skip {
+		return importSkipped, copied, nil
 	}
 
 	// The first message not yet copied sits at the ticket's

@@ -667,6 +667,56 @@ func TestImportAfterContinuedChat(t *testing.T) {
 	}
 }
 
+// TestImportFinishesAttachmentsAfterCompleteCopy: an earlier run copied
+// every message but broke off after the last message's turn row and
+// before its attachments. The next run finds the copy complete,
+// finishes the attachment that is missing, and skips — it does not
+// lose it.
+func TestImportFinishesAttachmentsAfterCompleteCopy(t *testing.T) {
+	fi := newFakeImports(t)
+	fi.seedSession(ImportSession{ID: "s-1", UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-1", SessionID: "s-1", Seq: 1, Role: "user", Status: "done", Content: "one", CreatedAt: "2024-01-01T00:00:00Z"},
+		ImportMessage{ID: "m-2", SessionID: "s-1", Seq: 2, Role: "user", Status: "done", Content: "two", CreatedAt: "2024-01-01T00:00:01Z",
+			Attachments: []Attachment{{FileID: "f-1", Name: "a.png", MIME: "image/png"}}},
+	)
+	// An earlier run wrote both comments and both turn rows — the
+	// second copied, so the copy counts complete — and broke off
+	// before the second message's attachment.
+	fi.plantTicket("s-1", "tk-x", "pg-1",
+		fakeTurn{ID: "tr-1", CommentID: "c-1", TicketID: "tk-x", Turn: 1, Role: "user", Status: "done", SourceCreatedAt: "2024-01-01T00:00:00Z"},
+		fakeTurn{ID: "tr-2", CommentID: "c-2", TicketID: "tk-x", Turn: 2, Role: "user", Status: "done", SourceCreatedAt: "2024-01-01T00:00:01Z"},
+	)
+	fi.mu.Lock()
+	fi.comments = append(fi.comments,
+		fakeComment{ID: "c-1", TicketID: "tk-x", AuthorID: "u-1", Body: "one", InsertBody: "one"},
+		fakeComment{ID: "c-2", TicketID: "tk-x", AuthorID: "u-1", Body: "two", InsertBody: "two"},
+	)
+	fi.mu.Unlock()
+
+	srv, _ := newImportServer(t, fi)
+	reply := runImport(t, srv)
+	if reply.Copied != 0 || reply.Skipped != 1 || len(reply.Failed) != 0 {
+		t.Fatalf("reply = %+v, want skipped", reply)
+	}
+	// The attachment the earlier run left unfinished is written here,
+	// on the second message's comment.
+	atts := fi.attsSnapshot()
+	if len(atts) != 1 || atts[0].FileID != "f-1" || atts[0].Kind != "screenshot" ||
+		atts[0].CommentID != "c-2" {
+		t.Errorf("attachments = %+v, want f-1 (screenshot) on c-2", atts)
+	}
+	// Nothing else is written: no new ticket, comment or turn row.
+	if n := countCalls(fi.callLog(), "CreateImportTicket"); n != 0 {
+		t.Errorf("CreateImportTicket calls = %d, want 0", n)
+	}
+	if n := len(fi.commentsSnapshot()); n != 2 {
+		t.Errorf("comments = %d, want 2", n)
+	}
+	if n := len(fi.importTurns); n != 0 {
+		t.Errorf("import turns = %d, want 0", n)
+	}
+}
+
 // TestImportIncompleteAndContinued: an earlier run copied part of a
 // session, then the person continued the chat on the ticket and the
 // ticket path wrote a live turn row at the next position. The copy can
