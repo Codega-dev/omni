@@ -31,7 +31,7 @@ it never trusts identity from the request body.
 | `git.read` | `{ worktree?, path?, version? }` | `{ content_b64, version }` |
 | `git.ls` | `{ worktree?, prefix? }` | `{ head, files: [{path, version, size}] }` |
 | `git.changes` | `{ worktree }` | `{ head, trunk, base, files: [{path, status, version, old_version}] }` |
-| `git.commit` | `{ worktree?, from?, expect_head?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }` or `{ status: "moved", worktree, head }` |
+| `git.commit` | `{ worktree?, from?, expect_head?, merge_trunk?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }`, `{ status: "moved", worktree, head }`, `{ status: "conflict", worktree, head, trunk, files }` or `{ status: "trunk_moved", worktree, head, trunk }` |
 | `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit, version }` |
 | `git.remove` | `{ worktree, path }` | `{ ok: true }` |
 | `git.rename` | `{ worktree, oldPath, newPath }` | `{ ok: true }` |
@@ -67,7 +67,17 @@ it never trusts identity from the request body.
   branches off exactly that trunk commit. A path appears in one op only;
   a remove of a folder removes everything under it. `rename` ops are refused
   as `UNSUPPORTED` for now. Stale and moved are answers, not errors, because a
-  plugin error carries no data. `meta` (new drafts only) adds details ops to
+  plugin error carries no data. `merge_trunk` (existing drafts only) is a full
+  trunk commit id, normally the `trunk` a `git.publish` conflict named: the
+  commit becomes a merge of the draft head and that commit (second parent),
+  `ops` may be empty, and files git merges cleanly arrive unchanged. Every
+  conflicted file must be covered by a `write` or `remove` op (bases are
+  checked against the draft head), else the answer is `{status: "conflict",
+  worktree, head, trunk, files: [{path, base_version, draft_version,
+  trunk_version}]}` listing the unresolved files, with nothing written. A
+  commit that is not on trunk answers `{status: "trunk_moved", trunk}`. The
+  details branch is untouched; the answer's `merged` is true when the merge
+  commit was made. `meta` (new drafts only) adds details ops to
   the draft's first details record.
 - **Draft details.** Each draft has a details branch,
   `<prefix>-meta/<id>` (`garnish-draft-meta/<id>`): an orphan branch that

@@ -34,6 +34,13 @@ rejected. Commit authorship comes from the server-vouched identity
   A failure part-way (an op, the commit, the push) rolls back: a new draft is
   deleted, an existing one reset to its old HEAD, so the clone never keeps a
   commit origin lacks. `rename` ops are refused as `UNSUPPORTED` for now.
+  `merge_trunk` (existing draft only) folds a trunk commit into the draft as a
+  merge commit (second parent), so a publish conflict is resolved inside the
+  draft: `ops` may be empty, clean files arrive unchanged, every conflicted
+  file must be covered by a write or remove op else `{status: "conflict",
+  head, trunk, files}` lists the unresolved ones (nothing written), and a
+  commit not on trunk answers `{status: "trunk_moved", trunk}`. The details
+  branch is untouched.
 - `git.write { worktree?, path, content_b64, message }`, `git.remove
   { worktree, path }`, `git.rename { worktree, oldPath, newPath }` — single-op
   commits on the same path, so all three push. With no worktree, a commit or

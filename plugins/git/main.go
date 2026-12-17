@@ -15,7 +15,7 @@
 //	git.read              { worktree?, path?, version? }      -> { content_b64, version }
 //	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
-//	git.commit            { worktree?, from?, expect_head?, draft_name?, message, ops, author_name?, author_email? }
+//	git.commit            { worktree?, from?, expect_head?, merge_trunk?, draft_name?, message, ops, author_name?, author_email? }
 //	                      -> { status: "committed"|"stale"|"moved", ... } (see gitrepo.CommitResult)
 //	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit, version }
 //	git.remove            { worktree, path }                  -> { ok }
@@ -267,6 +267,7 @@ type commitRequest struct {
 	Worktree    string `json:"worktree"`
 	From        string `json:"from"`
 	ExpectHead  string `json:"expect_head"`
+	MergeTrunk  string `json:"merge_trunk"`
 	DraftName   string `json:"draft_name"`
 	Message     string `json:"message"`
 	AuthorName  string `json:"author_name"`
@@ -398,7 +399,7 @@ func (s *server) commit(ctx context.Context, body []byte) ([]byte, error) {
 	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
 	res, err := s.repo.Commit(gitrepo.CommitRequest{
 		Worktree: req.Worktree, From: req.From, ExpectHead: req.ExpectHead,
-		DraftName: req.DraftName, Message: req.Message,
+		MergeTrunk: req.MergeTrunk, DraftName: req.DraftName, Message: req.Message,
 		AuthorName: name, AuthorEmail: email, Ops: ops, Meta: meta,
 	})
 	if errors.Is(err, gitrepo.ErrRenameUnsupported) {

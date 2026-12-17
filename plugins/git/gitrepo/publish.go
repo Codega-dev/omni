@@ -162,7 +162,15 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 // main checkout: for each path, stage 1 is the merge base, stage 2 trunk and
 // stage 3 the draft. Sorted by path; empty when nothing is unmerged.
 func (r *Repo) conflictFilesLocked() []ConflictFile {
-	out, err := run(r.mainDir, "ls-files", "-u", "-z")
+	return unmergedFiles(r.mainDir, false)
+}
+
+// unmergedFiles reads the unmerged index of the merge in progress in dir.
+// Stage 1 is the merge base; stage 2 is "ours" and stage 3 "theirs", which
+// are the draft and trunk when draftIsOurs (a trunk folded into a draft) and
+// trunk and the draft otherwise (a draft merged into trunk). Sorted by path.
+func unmergedFiles(dir string, draftIsOurs bool) []ConflictFile {
+	out, err := run(dir, "ls-files", "-u", "-z")
 	if err != nil {
 		return nil
 	}
@@ -186,9 +194,17 @@ func (r *Repo) conflictFilesLocked() []ConflictFile {
 		case "1":
 			c.BaseVersion = f[1]
 		case "2":
-			c.TrunkVersion = f[1]
+			if draftIsOurs {
+				c.DraftVersion = f[1]
+			} else {
+				c.TrunkVersion = f[1]
+			}
 		case "3":
-			c.DraftVersion = f[1]
+			if draftIsOurs {
+				c.TrunkVersion = f[1]
+			} else {
+				c.DraftVersion = f[1]
+			}
 		}
 	}
 	files := make([]ConflictFile, 0, len(byPath))

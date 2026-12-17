@@ -27,6 +27,12 @@ const (
 	StatusCommitted = "committed"
 	StatusStale     = "stale"
 	StatusMoved     = "moved"
+	// StatusConflict: a MergeTrunk commit has conflicted files its ops do not
+	// resolve. Nothing was written.
+	StatusConflict = "conflict"
+	// StatusTrunkMoved: MergeTrunk names a commit that is not on trunk (even
+	// after fetching origin). Nothing was written; Trunk is origin's trunk now.
+	StatusTrunkMoved = "trunk_moved"
 )
 
 // CommitOp is one change in a Commit.
@@ -67,6 +73,13 @@ type CommitRequest struct {
 	AuthorName, AuthorEmail string
 	// Ops apply in order. A path appears in at most one op.
 	Ops []CommitOp
+	// MergeTrunk, for an existing draft only, makes the commit a merge: the
+	// draft's head is the first parent and this trunk commit (a full id that
+	// is on trunk, normally the Trunk a Publish conflict named) the second.
+	// Files git merges cleanly take its result; every conflicted file must be
+	// resolved by a write or remove op, else the answer is StatusConflict.
+	// Ops may be empty. The details branch is never touched.
+	MergeTrunk string
 	// Meta, for a new draft only, are extra details ops written with the
 	// draft's first details commit. A new draft always gets a draft.json
 	// (creator, created time, name, no assignee); a Meta put of draft.json
@@ -89,6 +102,15 @@ type StaleFile struct {
 //     the bases were checked against) and Stale. Nothing was written.
 //   - StatusMoved: Worktree and Head (the draft's actual HEAD). Nothing was
 //     written.
+//   - StatusConflict (MergeTrunk): Worktree, Head, Trunk (the commit asked
+//     for) and Files, the conflicted paths no op resolves, each with its base,
+//     draft and trunk versions. Nothing was written.
+//   - StatusTrunkMoved (MergeTrunk): Worktree, Head and Trunk (origin's trunk
+//     now). Nothing was written.
+//
+// On StatusCommitted, Merged is true when the commit has MergeTrunk as its
+// second parent (false when the draft already contained that commit, which
+// makes it an ordinary commit).
 type CommitResult struct {
 	Status   string            `json:"status"`
 	Worktree string            `json:"worktree"`
@@ -99,6 +121,9 @@ type CommitResult struct {
 	Versions map[string]string `json:"versions,omitempty"`
 	Head     string            `json:"head,omitempty"`
 	Stale    []StaleFile       `json:"stale,omitempty"`
+	Merged   bool              `json:"merged,omitempty"`
+	Trunk    string            `json:"trunk,omitempty"`
+	Files    []ConflictFile    `json:"files,omitempty"`
 }
 
 // Commit applies several ops to a draft as one commit and one push, under
@@ -124,6 +149,12 @@ type CommitResult struct {
 // **On any failure after the worktree changed** (an op, the commit, the
 // details write or the push): a new draft's worktree, branch and details
 // branch are deleted; an existing draft is reset to its old HEAD and cleaned. The error says nothing was saved.
+// **With MergeTrunk:** after the checks above, `merge --no-commit --no-ff`
+// of that trunk commit runs in the draft's worktree, still under the lock.
+// A trunk commit that is not on trunk answers StatusTrunkMoved; conflicted
+// files no op resolves answer StatusConflict (merge aborted, draft as it was).
+// Bases are checked against the draft's head. A failure after the merge
+// started rolls back like any other.
 // **On error:** a malformed request, an unknown worktree, an escaping path, a
 // refused draft name, or a git failure.
 func (r *Repo) Commit(req CommitRequest) (CommitResult, error) {
@@ -158,16 +189,26 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	if strings.TrimSpace(req.Message) == "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: commit message is required")
 	}
-	ops, err := normalizeOps(req.Ops)
-	if err != nil {
-		return CommitResult{}, err
+	if req.MergeTrunk != "" && !isVersion(req.MergeTrunk) {
+		return CommitResult{}, fmt.Errorf("gitrepo: merge_trunk %q is not a commit id", req.MergeTrunk)
 	}
+	var ops []CommitOp
+	if len(req.Ops) > 0 || req.MergeTrunk == "" {
+		var err error
+		if ops, err = normalizeOps(req.Ops); err != nil {
+			return CommitResult{}, err
+		}
+	}
+	var err error
 	newDraft := req.Worktree == "" || req.Worktree == r.defaultBranch
 	if newDraft && req.ExpectHead != "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: expect_head applies to an existing draft only")
 	}
 	if !newDraft && len(req.Meta) > 0 {
 		return CommitResult{}, fmt.Errorf("gitrepo: meta applies to a new draft only")
+	}
+	if newDraft && req.MergeTrunk != "" {
+		return CommitResult{}, fmt.Errorf("gitrepo: merge_trunk applies to an existing draft only")
 	}
 	if !newDraft && req.From != "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: from applies to a new draft only")
@@ -196,6 +237,13 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 		// 2. expect_head.
 		if req.ExpectHead != "" && req.ExpectHead != start {
 			return CommitResult{Status: StatusMoved, Worktree: id, Head: start}, nil
+		}
+	}
+
+	// 2b. The trunk commit to merge must be on trunk.
+	if req.MergeTrunk != "" {
+		if res, ok := r.checkMergeTrunkLocked(req.MergeTrunk, id, start); !ok {
+			return res, nil
 		}
 	}
 
@@ -259,7 +307,34 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 		return CommitResult{}, fmt.Errorf("%w (nothing was saved)", err)
 	}
 
-	// 4. Apply the ops.
+	// 4a. Fold trunk in, without committing, and see what conflicts.
+	merging := false
+	if req.MergeTrunk != "" {
+		_, merr := runAuthored(dir, req.AuthorName, req.AuthorEmail,
+			"merge", "--no-commit", "--no-ff", req.MergeTrunk)
+		_, headErr := run(dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+		merging = headErr == nil
+		if merr != nil {
+			conflicts := unmergedFiles(dir, true)
+			if !merging || len(conflicts) == 0 {
+				return fail(merr)
+			}
+			var open []ConflictFile
+			for _, c := range conflicts {
+				if !resolvedByOps(c.Path, ops) {
+					open = append(open, c)
+				}
+			}
+			if len(open) > 0 {
+				_, _ = run(dir, "merge", "--abort")
+				_, _ = run(dir, "reset", "-q", "--hard", start)
+				_, _ = run(dir, "clean", "-q", "-f", "-d")
+				return CommitResult{Status: StatusConflict, Worktree: id, Head: start, Trunk: req.MergeTrunk, Files: open}, nil
+			}
+		}
+	}
+
+	// 4b. Apply the ops.
 	for _, op := range ops {
 		if err := applyOp(dir, op); err != nil {
 			return fail(err)
@@ -271,7 +346,7 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	if err != nil {
 		return fail(err)
 	}
-	if strings.TrimSpace(status) == "" {
+	if strings.TrimSpace(status) == "" && !merging {
 		if created {
 			return fail(fmt.Errorf("gitrepo: nothing to commit: the changes match trunk"))
 		}
@@ -317,8 +392,52 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	}
 	return CommitResult{
 		Status: StatusCommitted, Worktree: id, Branch: branch, Commit: head,
-		Created: created, Pushed: true, Versions: versions,
+		Created: created, Pushed: true, Versions: versions, Merged: merging,
 	}, nil
+}
+
+// checkMergeTrunkLocked reports whether sha is on trunk (local, or origin's
+// after a fetch when it is unknown here). When it is not, it returns the
+// StatusTrunkMoved answer to send and false. The caller holds r.mu.
+func (r *Repo) checkMergeTrunkLocked(sha, id, head string) (CommitResult, bool) {
+	onTrunk := func() bool {
+		if _, err := run(r.mainDir, "cat-file", "-e", sha+"^{commit}"); err != nil {
+			return false
+		}
+		for _, ref := range []string{"refs/heads/" + r.defaultBranch, "refs/remotes/origin/" + r.defaultBranch} {
+			if _, err := run(r.mainDir, "merge-base", "--is-ancestor", sha, ref); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	if onTrunk() {
+		return CommitResult{}, true
+	}
+	_, _ = run(r.mainDir, "fetch", "origin") // best effort: trunk may be ahead of this clone
+	if onTrunk() {
+		return CommitResult{}, true
+	}
+	tip, _ := run(r.mainDir, "rev-parse", "refs/remotes/origin/"+r.defaultBranch)
+	return CommitResult{Status: StatusTrunkMoved, Worktree: id, Head: head, Trunk: strings.TrimSpace(tip)}, false
+}
+
+// resolvedByOps reports whether a write or remove op covers p: the path
+// itself, or, for a remove, a folder holding it.
+func resolvedByOps(p string, ops []CommitOp) bool {
+	for _, op := range ops {
+		switch op.Op {
+		case OpWrite:
+			if op.Path == p {
+				return true
+			}
+		case OpRemove:
+			if op.Path == p || strings.HasPrefix(p, op.Path+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // normalizeOps validates ops and cleans their paths.
@@ -585,7 +704,8 @@ func restoreCleanLocked(dir string) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(st) == "" {
+	_, merging := run(dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+	if strings.TrimSpace(st) == "" && merging != nil {
 		return nil
 	}
 	if _, err := run(dir, "reset", "-q", "--hard", "HEAD"); err != nil {
