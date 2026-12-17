@@ -17,6 +17,8 @@
 //	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?}], deletes: [{path | slug, base_version?}] }
 //	                                                  -> { status: saved | stale | moved, draft, ... }
 //	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
+//	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
+//	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
 //	wiki.draft.publish  { draft }                     -> { ok: true }; an error when the
@@ -79,6 +81,7 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
 
@@ -162,6 +165,7 @@ func main() {
 		srv.gitAt = func(worktree string) (draftStore, error) {
 			return backend.NewGitContentSource(endpoint, apiKey, worktree)
 		}
+		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey})
 	}
 
 	log.Printf("wiki plugin: loading pages ...")
@@ -178,6 +182,8 @@ func main() {
 	p.Handle("wiki.save", srv.save)
 	p.Handle("wiki.save_many", srv.saveMany)
 	p.Handle("wiki.page_path", srv.pagePath)
+	p.Handle("wiki.validate", srv.validate)
+	p.Handle("wiki.inbound", srv.inbound)
 	p.Handle("wiki.drafts.list", srv.draftsList)
 	p.Handle("wiki.draft.create", srv.draftCreate)
 	p.Handle("wiki.draft.publish", srv.draftPublish)

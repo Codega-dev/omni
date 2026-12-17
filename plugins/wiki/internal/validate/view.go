@@ -1,0 +1,379 @@
+package validate
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+)
+
+// File is one tracked file of a tree with its blob id.
+type File struct {
+	Path, Version string
+}
+
+// Listing is every tracked file of one tree at one commit.
+type Listing struct {
+	Head  string
+	Files []File
+}
+
+// Source is where trees come from.
+type Source interface {
+	// Head is the commit the worktree ("" = trunk) is at. It must be much
+	// cheaper than Listing.
+	Head(ctx context.Context, worktree string) (string, error)
+	// Listing lists every tracked file of the worktree.
+	Listing(ctx context.Context, worktree string) (Listing, error)
+	// Blob reads a file version by blob id.
+	Blob(ctx context.Context, version string) ([]byte, error)
+}
+
+// Ref names one link: page From's Idx-th link.
+type Ref struct {
+	From string
+	Idx  int
+}
+
+// Snapshot is the link index of one tree at one commit.
+//
+// **invariant:** inbound holds exactly the links that resolve (exactly, not by
+// a case fix) to a file of the tree; unresolved holds every other link that
+// names a file, so a view that adds files can re-resolve just those.
+type Snapshot struct {
+	Worktree, Head string
+
+	files   map[string]string // path -> blob id
+	fold    map[string][]string
+	parsed  map[string]*Parsed // page path -> parse
+	inbound map[string][]Ref
+	unres   []Ref
+}
+
+func (s *Snapshot) has(p string) bool { _, ok := s.files[p]; return ok }
+func (s *Snapshot) foldMatches(p string) []string {
+	return s.fold[strings.ToLower(p)]
+}
+
+// Files lists the tree's paths with their blob ids.
+func (s *Snapshot) Files() map[string]string { return s.files }
+
+// Engine builds snapshots and answers questions about them.
+//
+// Parsing is by blob id: a page is parsed once, whatever tree or draft it
+// appears in, so a draft costs only the blobs it changed. A snapshot is
+// cached by (worktree, head) and its link index is built once.
+type Engine struct {
+	src Source
+
+	mu     sync.Mutex
+	parsed map[string]*Parsed
+	snaps  map[snapKey]*Snapshot
+	order  []snapKey
+}
+
+type snapKey struct{ worktree, head string }
+
+const (
+	maxParsed    = 50000
+	maxSnapshots = 16
+)
+
+// NewEngine returns an engine reading trees from src.
+func NewEngine(src Source) *Engine {
+	return &Engine{src: src, parsed: map[string]*Parsed{}, snaps: map[snapKey]*Snapshot{}}
+}
+
+// Prime records the parse of a page the caller has already read, so a snapshot
+// that holds that blob never fetches it.
+func (e *Engine) Prime(version string, raw []byte) {
+	if version == "" {
+		return
+	}
+	e.mu.Lock()
+	_, ok := e.parsed[version]
+	e.mu.Unlock()
+	if ok {
+		return
+	}
+	e.put(version, Parse(raw))
+}
+
+func (e *Engine) put(version string, p *Parsed) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.parsed) >= maxParsed {
+		n := 0
+		for k := range e.parsed {
+			delete(e.parsed, k)
+			if n++; n >= maxParsed/2 {
+				break
+			}
+		}
+	}
+	e.parsed[version] = p
+}
+
+func (e *Engine) parsedFor(ctx context.Context, version string) (*Parsed, error) {
+	e.mu.Lock()
+	p, ok := e.parsed[version]
+	e.mu.Unlock()
+	if ok {
+		return p, nil
+	}
+	raw, err := e.src.Blob(ctx, version)
+	if err != nil {
+		return nil, err
+	}
+	p = Parse(raw)
+	e.put(version, p)
+	return p, nil
+}
+
+// Snapshot returns the link index of a worktree ("" = trunk) at its current
+// commit, building it only when that commit has not been indexed.
+//
+// **Ensures:** the cost of a call is one Head, and on a new commit one
+// Listing plus a read of each page blob not seen before.
+func (e *Engine) Snapshot(ctx context.Context, worktree string) (*Snapshot, error) {
+	head, err := e.src.Head(ctx, worktree)
+	if err != nil {
+		return nil, err
+	}
+	key := snapKey{worktree, head}
+	e.mu.Lock()
+	s := e.snaps[key]
+	e.mu.Unlock()
+	if s != nil {
+		return s, nil
+	}
+	l, err := e.src.Listing(ctx, worktree)
+	if err != nil {
+		return nil, err
+	}
+	if l.Head != head {
+		key = snapKey{worktree, l.Head}
+		e.mu.Lock()
+		s = e.snaps[key]
+		e.mu.Unlock()
+		if s != nil {
+			return s, nil
+		}
+	}
+	s, err = e.build(ctx, worktree, l)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	e.snaps[key] = s
+	e.order = append(e.order, key)
+	for len(e.order) > maxSnapshots {
+		delete(e.snaps, e.order[0])
+		e.order = e.order[1:]
+	}
+	e.mu.Unlock()
+	return s, nil
+}
+
+func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapshot, error) {
+	s := &Snapshot{
+		Worktree: worktree, Head: l.Head,
+		files:   make(map[string]string, len(l.Files)),
+		fold:    map[string][]string{},
+		parsed:  map[string]*Parsed{},
+		inbound: map[string][]Ref{},
+	}
+	for _, f := range l.Files {
+		s.files[f.Path] = f.Version
+		lc := strings.ToLower(f.Path)
+		s.fold[lc] = append(s.fold[lc], f.Path)
+	}
+	for _, f := range l.Files {
+		if !strings.HasSuffix(f.Path, ".md") {
+			continue
+		}
+		p, err := e.parsedFor(ctx, f.Version)
+		if err != nil {
+			return nil, fmt.Errorf("validate: read %s: %w", f.Path, err)
+		}
+		s.parsed[f.Path] = p
+	}
+	for from, p := range s.parsed {
+		for i, lk := range p.Links {
+			path, ok := linkedFile(s, from, lk.Target)
+			switch {
+			case path != "":
+				s.inbound[path] = append(s.inbound[path], Ref{from, i})
+			case ok:
+				s.unres = append(s.unres, Ref{from, i})
+			}
+		}
+	}
+	for _, refs := range s.inbound {
+		sortRefs(refs)
+	}
+	sortRefs(s.unres)
+	return s, nil
+}
+
+func sortRefs(r []Ref) {
+	sort.Slice(r, func(i, j int) bool {
+		if r[i].From != r[j].From {
+			return r[i].From < r[j].From
+		}
+		return r[i].Idx < r[j].Idx
+	})
+}
+
+// linkedFile resolves a link that names a file. named is false for links
+// that name none (external, empty, same-page anchors); file is "" when the
+// link names a file that does not exist.
+func linkedFile(fs fileSet, from, target string) (file string, named bool) {
+	if target == "" || external(target) {
+		return "", false
+	}
+	written, _, _ := splitTarget(target)
+	if written == "" {
+		return "", false
+	}
+	return resolve(fs, from, target).File, true
+}
+
+// View is a snapshot with unsaved page texts laid over it and files removed.
+//
+// **invariant:** a View never changes after NewView; Overlay paths exist in
+// it, removed paths do not, and an overlay path wins over a removal.
+type View struct {
+	snap    *Snapshot
+	overlay map[string]*Parsed
+	removed map[string]bool
+
+	once  sync.Once
+	extra map[string][]Ref // links that resolve in this view but not in the snapshot's index
+}
+
+// NewView lays overlay (path to source) and removed over a snapshot.
+func NewView(s *Snapshot, overlay map[string]string, removed []string) *View {
+	v := &View{snap: s, overlay: map[string]*Parsed{}, removed: map[string]bool{}}
+	for _, r := range removed {
+		v.removed[r] = true
+	}
+	for p, src := range overlay {
+		delete(v.removed, p)
+		if strings.HasSuffix(p, ".md") {
+			v.overlay[p] = Parse([]byte(src))
+		} else {
+			v.overlay[p] = nil
+		}
+	}
+	return v
+}
+
+// Snapshot is the tree this view lies over.
+func (v *View) Snapshot() *Snapshot { return v.snap }
+
+func (v *View) has(p string) bool {
+	if _, ok := v.overlay[p]; ok {
+		return true
+	}
+	return !v.removed[p] && v.snap.has(p)
+}
+
+func (v *View) foldMatches(p string) []string {
+	lp := strings.ToLower(p)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range v.snap.foldMatches(p) {
+		if !v.removed[m] || v.overlay[m] != nil {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	for o := range v.overlay {
+		if !seen[o] && strings.ToLower(o) == lp {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// page is the parse of a page of this view, nil when there is none.
+func (v *View) page(p string) *Parsed {
+	if pp, ok := v.overlay[p]; ok {
+		return pp
+	}
+	if v.removed[p] {
+		return nil
+	}
+	return v.snap.parsed[p]
+}
+
+// Exists reports whether path is a file of this view.
+func (v *View) Exists(p string) bool { return v.has(p) }
+
+// Pages lists the page paths of the view, sorted.
+func (v *View) Pages() []string {
+	var out []string
+	for p := range v.snap.parsed {
+		if !v.removed[p] || v.overlay[p] != nil {
+			out = append(out, p)
+		}
+	}
+	for p, pp := range v.overlay {
+		if pp != nil && v.snap.parsed[p] == nil {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Inbound lists the links of this view that resolve to file p, sorted.
+//
+// **Ensures:** the cost is the overlay's links plus the snapshot's
+// unresolved links, once per view, plus the entry for p; no page outside the
+// overlay is re-read.
+func (v *View) Inbound(p string) []Ref {
+	v.once.Do(v.buildExtra)
+	var out []Ref
+	for _, r := range v.snap.inbound[p] {
+		if _, over := v.overlay[r.From]; over || v.removed[r.From] {
+			continue
+		}
+		out = append(out, r)
+	}
+	out = append(out, v.extra[p]...)
+	sortRefs(out)
+	return out
+}
+
+func (v *View) buildExtra() {
+	v.extra = map[string][]Ref{}
+	add := func(from string, links []Link) {
+		for i, lk := range links {
+			if f, _ := linkedFile(v, from, lk.Target); f != "" {
+				v.extra[f] = append(v.extra[f], Ref{from, i})
+			}
+		}
+	}
+	for from, pp := range v.overlay {
+		if pp != nil {
+			add(from, pp.Links)
+		}
+	}
+	for _, r := range v.snap.unres {
+		if _, over := v.overlay[r.From]; over || v.removed[r.From] {
+			continue
+		}
+		lk := v.snap.parsed[r.From].Links[r.Idx]
+		if f, _ := linkedFile(v, r.From, lk.Target); f != "" {
+			v.extra[f] = append(v.extra[f], r)
+		}
+	}
+}
+
+// Link returns the link a Ref names.
+func (v *View) Link(r Ref) Link { return v.page(r.From).Links[r.Idx] }
+

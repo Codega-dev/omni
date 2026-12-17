@@ -94,6 +94,32 @@ plugin for storage, with the server authenticating the hop.
   digits and marks, and is `untitled` when nothing is left. A name already used
   in the draft or on the default branch (case-insensitively, as a page or a
   folder) gets `-2`, `-3`, and so on. Nothing is written.
+- `wiki.validate { draft?, files?: [{path, source}], removed?: [path], scope? }`
+  — the link findings of the pages a change touches: `{ head, trunk, files:
+  [{path, findings}], counts: {errors, warnings, new_errors} }`. `draft` ""
+  is trunk; `files` overlay unsaved page texts (whole source, front matter
+  included) and `removed` lists pending deletes. A finding has the editor host
+  validator's shape, `{severity, message, anchor: {kind, key, target,
+  occurrence}, fixes: [{label, replace}]}`, with `occurrence` 0-based among a
+  page's links with the same target (document order, table cells in row order;
+  zero is omitted), plus `code`, `line`, `column` and `new`. Rules:
+  `broken_link` (error: the target names no page or file; relative,
+  root-relative, slug, `_index`/`index` folder and percent-encoded forms
+  resolve; external schemes, images and code are skipped), `broken_anchor`
+  (error: no heading id on the target page, ids as goldmark's auto ids and
+  `{#id}` attributes give) and `empty_link` (warning). Fixes are offered only
+  when unambiguous: a case-only correction, a leading `/` on a multi-segment
+  relative path, a heading id one edit away. `new` is true on the errors the
+  change causes: the same (path, code, key, target) counted before and after,
+  the extra ones, latest first, are new; so errors already in a page are not
+  new, and the inbound links a delete breaks are, in the pages that hold them.
+  Scope `change` (default) reports the overlay files and the pages linking
+  into any changed path, against the draft's head; scope `draft` validates the
+  draft's tree against trunk over the paths it changed. Needs the git backend.
+  Nothing is enforced yet.
+- `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
+  occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
+  written, leaving out links from pages in `paths`.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
 - `wiki.draft.publish { draft }` — merge the draft into the default branch and

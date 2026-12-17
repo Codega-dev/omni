@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+
+	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/validate"
+)
+
+// treeSource serves invented trees by worktree name.
+type treeSource struct {
+	trees map[string]map[string]string
+}
+
+func (t treeSource) listing(wt string) validate.Listing {
+	var paths []string
+	for p := range t.trees[wt] {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	l := validate.Listing{}
+	sum := wt
+	for _, p := range paths {
+		v := backend.BlobVersion([]byte(t.trees[wt][p]))
+		l.Files = append(l.Files, validate.File{Path: p, Version: v})
+		sum += p + v
+	}
+	l.Head = backend.BlobVersion([]byte(sum))
+	return l
+}
+func (t treeSource) Head(_ context.Context, wt string) (string, error) { return t.listing(wt).Head, nil }
+func (t treeSource) Listing(_ context.Context, wt string) (validate.Listing, error) {
+	return t.listing(wt), nil
+}
+func (t treeSource) Blob(_ context.Context, v string) ([]byte, error) {
+	for _, tree := range t.trees {
+		for _, c := range tree {
+			if backend.BlobVersion([]byte(c)) == v {
+				return []byte(c), nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no blob %s", v)
+}
+
+func pg(body string) string { return "---\ntitle: T\n---\n" + body }
+
+func validateServer() *server {
+	trunk := map[string]string{
+		"guides/install.md": pg("# Steps\n"),
+		"guides/start.md":   pg("[i](install.md#steps) [bad](missing.md)\n"),
+		"home.md":           pg("[s](guides/start.md)\n"),
+	}
+	draft := map[string]string{}
+	for k, v := range trunk {
+		draft[k] = v
+	}
+	delete(draft, "guides/install.md")
+	return &server{val: validate.NewEngine(treeSource{map[string]map[string]string{"": trunk, "d1": draft}})}
+}
+
+type vOut struct {
+	Head  string `json:"head"`
+	Trunk string `json:"trunk"`
+	Files []struct {
+		Path     string           `json:"path"`
+		Findings []map[string]any `json:"findings"`
+	} `json:"files"`
+	Counts struct {
+		Errors    int `json:"errors"`
+		Warnings  int `json:"warnings"`
+		NewErrors int `json:"new_errors"`
+	} `json:"counts"`
+}
+
+func TestValidateOverlayAndNew(t *testing.T) {
+	s := validateServer()
+	var out vOut
+	raw := callHandler(t, s.validate, map[string]any{
+		"files": []map[string]string{{"path": "home.md", "source": pg("[s](guides/start.md) [x](nowhere.md) [e]()\n")}},
+	})
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Head == "" || out.Head != out.Trunk {
+		t.Errorf("head %q trunk %q", out.Head, out.Trunk)
+	}
+	if len(out.Files) != 1 || out.Files[0].Path != "home.md" || len(out.Files[0].Findings) != 2 {
+		t.Fatalf("%s", raw)
+	}
+	if out.Counts.Errors != 1 || out.Counts.Warnings != 1 || out.Counts.NewErrors != 1 {
+		t.Errorf("%+v", out.Counts)
+	}
+	f := out.Files[0].Findings[0]
+	a := f["anchor"].(map[string]any)
+	if f["severity"] != "error" || f["new"] != true || a["kind"] != "link" || a["target"] != "nowhere.md" {
+		t.Errorf("%v", f)
+	}
+}
+
+func TestValidatePreExistingIsNotNew(t *testing.T) {
+	s := validateServer()
+	var out vOut
+	raw := callHandler(t, s.validate, map[string]any{
+		"files": []map[string]string{{"path": "guides/start.md", "source": pg("[i](install.md#steps) [bad](missing.md) more\n")}},
+	})
+	_ = json.Unmarshal(raw, &out)
+	if out.Counts.Errors != 1 || out.Counts.NewErrors != 0 {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestValidateRemovedBreaksInbound(t *testing.T) {
+	s := validateServer()
+	var out vOut
+	raw := callHandler(t, s.validate, map[string]any{"removed": []string{"guides/install.md"}})
+	_ = json.Unmarshal(raw, &out)
+	if len(out.Files) != 1 || out.Files[0].Path != "guides/start.md" || out.Counts.NewErrors != 1 {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestValidateScopeDraft(t *testing.T) {
+	s := validateServer()
+	var out vOut
+	raw := callHandler(t, s.validate, map[string]any{"draft": "d1", "scope": "draft"})
+	_ = json.Unmarshal(raw, &out)
+	if out.Head == out.Trunk || len(out.Files) != 1 || out.Files[0].Path != "guides/start.md" || out.Counts.NewErrors != 1 {
+		t.Fatalf("%s", raw)
+	}
+	// The same draft in change scope with nothing changed reports nothing.
+	raw = callHandler(t, s.validate, map[string]any{"draft": "d1"})
+	_ = json.Unmarshal(raw, &out)
+	if len(out.Files) != 0 {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestValidateRefusals(t *testing.T) {
+	s := validateServer()
+	for name, req := range map[string]map[string]any{
+		"bad scope": {"scope": "all"},
+		"bad path":  {"files": []map[string]string{{"path": "../x.md", "source": "x"}}},
+		"both":      {"files": []map[string]string{{"path": "a.md", "source": "x"}}, "removed": []string{"a.md"}},
+	} {
+		if err := callHandlerErr(t, s.validate, req); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if err := callHandlerErr(t, (&server{}).validate, map[string]any{}); err == nil || !strings.Contains(err.Error(), "git backend") {
+		t.Errorf("server backend: %v", err)
+	}
+	if err := callHandlerErr(t, (&server{}).inbound, map[string]any{"paths": []string{"a.md"}}); err == nil {
+		t.Error("inbound on the server backend")
+	}
+}
+
+func TestInboundHandler(t *testing.T) {
+	s := validateServer()
+	var out struct {
+		Links []map[string]any `json:"links"`
+	}
+	raw := callHandler(t, s.inbound, map[string]any{"paths": []string{"guides/install.md"}})
+	_ = json.Unmarshal(raw, &out)
+	if len(out.Links) != 1 || out.Links[0]["from"] != "guides/start.md" || out.Links[0]["target"] != "install.md#steps" ||
+		out.Links[0]["text"] != "i" || out.Links[0]["to"] != "guides/install.md" {
+		t.Fatalf("%s", raw)
+	}
+	raw = callHandler(t, s.inbound, map[string]any{"paths": []string{"home.md"}})
+	if strings.Contains(string(raw), "null") {
+		t.Errorf("empty list must be []: %s", raw)
+	}
+	raw = callHandler(t, s.inbound, map[string]any{"paths": []string{"guides/install.md"}, "draft": "d1"})
+	if !strings.Contains(string(raw), `"links":[]`) {
+		t.Errorf("%s", raw)
+	}
+	if err := callHandlerErr(t, s.inbound, map[string]any{}); err == nil {
+		t.Error("empty paths")
+	}
+}

@@ -17,6 +17,7 @@ import (
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
+	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
@@ -37,6 +38,10 @@ type server struct {
 	// gitAt opens a draft-capable source bound to worktree for draft-aware
 	// reads and comments. Nil on the server backend.
 	gitAt func(worktree string) (draftStore, error)
+
+	// val answers wiki.validate and wiki.inbound; it indexes links per tree
+	// commit. Nil on the server backend.
+	val *validate.Engine
 
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
@@ -103,6 +108,9 @@ func (s *server) reload() error {
 			continue
 		}
 		p.Version = f.Version
+		if s.val != nil {
+			s.val.Prime(f.Version, raw)
+		}
 		newPages[p.Slug] = p
 	}
 
