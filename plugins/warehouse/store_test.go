@@ -364,7 +364,7 @@ func TestLastOKParsesRun(t *testing.T) {
 
 func TestRecordRunSendsNullDataThrough(t *testing.T) {
 	store, fake := newFakeStore(t, func(call gqlCall) map[string]any {
-		return map[string]any{"data": map[string]any{"createWarehouseRuns": []any{map[string]any{"id": "r1"}}}}
+		return map[string]any{"data": map[string]any{"createWarehouseRuns": map[string]any{"id": "r1"}}}
 	})
 	r := runRecord{
 		GroupID: "g1", Dataset: "orders", Period: "day", ConfigHash: "h1",
@@ -403,7 +403,7 @@ func TestRecordRunSendsNullDataThrough(t *testing.T) {
 	}
 
 	store2, fake2 := newFakeStore(t, func(call gqlCall) map[string]any {
-		return map[string]any{"data": map[string]any{"createWarehouseRuns": []any{map[string]any{"id": "r2"}}}}
+		return map[string]any{"data": map[string]any{"createWarehouseRuns": map[string]any{"id": "r2"}}}
 	})
 	r.DataThrough = "2026-12-15"
 	if err := store2.RecordRun(context.Background(), r); err != nil {
@@ -416,5 +416,36 @@ func TestRecordRunSendsNullDataThrough(t *testing.T) {
 	input2 := calls2[0].Vars["input"].(map[string]any)
 	if got := input2["dataThrough"]; got != "2026-12-15" {
 		t.Errorf("dataThrough = %v, want 2026-12-15", got)
+	}
+}
+
+// TestRecordRunRejectsListReply proves the reply struct is shaped to
+// the schema: createWarehouseRuns is one object, so a list reply must
+// fail the decode instead of silently succeeding.
+func TestRecordRunRejectsListReply(t *testing.T) {
+	store, _ := newFakeStore(t, func(call gqlCall) map[string]any {
+		return map[string]any{"data": map[string]any{"createWarehouseRuns": []any{map[string]any{"id": "r1"}}}}
+	})
+	err := store.RecordRun(context.Background(), runRecord{
+		GroupID: "g1", Dataset: "orders", Period: "day", ConfigHash: "h1",
+		StartedAt: time.Now(), FinishedAt: time.Now(), Outcome: "ok",
+	})
+	if err == nil {
+		t.Fatal("RecordRun against a list reply: got nil error, want the object-shaped decode to reject it")
+	}
+}
+
+// TestRecordRunNullReplyIsError covers a null createWarehouseRuns:
+// the row was never written, so RecordRun must say so.
+func TestRecordRunNullReplyIsError(t *testing.T) {
+	store, _ := newFakeStore(t, func(call gqlCall) map[string]any {
+		return map[string]any{"data": map[string]any{"createWarehouseRuns": nil}}
+	})
+	err := store.RecordRun(context.Background(), runRecord{
+		GroupID: "g1", Dataset: "orders", Period: "day", ConfigHash: "h1",
+		StartedAt: time.Now(), FinishedAt: time.Now(), Outcome: "ok",
+	})
+	if err == nil {
+		t.Fatal("RecordRun against a null reply: got nil error, want an error")
 	}
 }
