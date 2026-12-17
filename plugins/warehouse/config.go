@@ -91,9 +91,6 @@ func loadWarehouseConfigFrom(values map[string]string) (Config, string) {
 	if raw := get("OMNI_ENDPOINT"); raw != "" {
 		cfg.Endpoint = raw
 	}
-	if raw := get("WAREHOUSE_DATASETS_FILE"); raw != "" {
-		cfg.DatasetsFile = raw
-	}
 	if raw := get("WAREHOUSE_SYNC_HOUR"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 || n > 23 {

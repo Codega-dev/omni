@@ -99,3 +99,16 @@ func TestConfigReasons(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigRelativeDatasetsFileKeepsDefault pins that a relative
+// WAREHOUSE_DATASETS_FILE returns the reason and leaves the default
+// path in place: the malformed value must never replace it.
+func TestConfigRelativeDatasetsFileKeepsDefault(t *testing.T) {
+	cfg, reason := loadWarehouseConfigFrom(map[string]string{"WAREHOUSE_DATASETS_FILE": "rel/datasets.json"})
+	if reason != `WAREHOUSE_DATASETS_FILE "rel/datasets.json" must be an absolute path` {
+		t.Errorf("reason = %q, want the absolute-path complaint", reason)
+	}
+	if cfg.DatasetsFile != "/etc/omni/warehouse-datasets.json" {
+		t.Errorf("DatasetsFile = %q, want the default", cfg.DatasetsFile)
+	}
+}
