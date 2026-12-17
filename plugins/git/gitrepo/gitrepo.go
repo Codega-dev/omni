@@ -5,7 +5,8 @@
 // os.ReadFile and which the pure-Go libraries don't support well.
 //
 // **invariant:** the main worktree (mainDir) is only ever
-// fast-forwarded from origin; the plugin never commits to it directly.
+// fast-forwarded from origin (or reset to origin's branch); the plugin never
+// commits to it directly. Merge commits it makes are pushed at once, or undone.
 // Edits go to draft worktrees, each on a branch under DraftPrefix.
 package gitrepo
 
@@ -69,6 +70,7 @@ type WriteResult struct {
 // MergeResult is returned from Merge. On success Merged is true and
 // Commit holds the merge commit; on conflict Conflict is true and Files
 // lists the conflicted paths (the merge is aborted, leaving main clean).
+// A push failure is an error, never a MergeResult (main is reset to origin).
 type MergeResult struct {
 	Merged   bool     `json:"merged"`
 	Commit   string   `json:"commit,omitempty"`
@@ -101,12 +103,11 @@ func Open(cfg Config) (*Repo, error) {
 		if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
 			return nil, fmt.Errorf("gitrepo: mkdir %s: %w", cfg.Dir, err)
 		}
-		// core.autocrlf=false so checked-out bytes match the repo
-		// exactly — a content-serving plugin must not rewrite line
-		// endings. Set it during clone so the initial checkout obeys it.
-		if _, err := run("", "clone", "--depth", "1", "-c", "core.autocrlf=false", cfg.URL, mainDir); err != nil {
-			return nil, fmt.Errorf("gitrepo: clone: %w", err)
+		if err := cloneMain(cfg.URL, mainDir); err != nil {
+			return nil, err
 		}
+	} else if err := convertShallow(mainDir); err != nil {
+		return nil, err
 	}
 	// Belt-and-suspenders for a pre-existing clone; worktrees inherit
 	// this from the shared repo config.
@@ -120,6 +121,50 @@ func Open(cfg Config) (*Repo, error) {
 		return nil, fmt.Errorf("gitrepo: mkdir worktrees: %w", err)
 	}
 	return r, nil
+}
+
+// cloneMain clones url into mainDir as a partial clone (--filter=blob:none):
+// full commit and tree history, blobs fetched on demand. A remote that
+// refuses the filter gets a plain full clone instead.
+//
+// core.autocrlf=false so checked-out bytes match the repo exactly — a
+// content-serving plugin must not rewrite line endings. Set it during clone
+// so the initial checkout obeys it.
+//
+// **Ensures:** on success mainDir is a complete (non-shallow) clone.
+// **On error:** both clone attempts failed; mainDir is removed.
+func cloneMain(url, mainDir string) error {
+	if _, err := run("", "clone", "--filter=blob:none", "-c", "core.autocrlf=false", url, mainDir); err == nil {
+		return nil
+	}
+	_ = os.RemoveAll(mainDir)
+	if _, err := run("", "clone", "-c", "core.autocrlf=false", url, mainDir); err != nil {
+		_ = os.RemoveAll(mainDir)
+		return fmt.Errorf("gitrepo: clone: %w", err)
+	}
+	return nil
+}
+
+// convertShallow turns an existing --depth clone into a partial clone in
+// place: it fetches the rest of the history without blobs (falling back to a
+// plain unshallow when the remote refuses the filter). Worktrees share the
+// object store and keep working. A clone that is not shallow is left alone,
+// so this runs once.
+//
+// **On error:** the unshallow fetch failed; the clone is still the shallow
+// one it was, and Open fails rather than serve without history.
+func convertShallow(mainDir string) error {
+	out, err := run(mainDir, "rev-parse", "--is-shallow-repository")
+	if err != nil || strings.TrimSpace(out) != "true" {
+		return nil
+	}
+	if _, err := run(mainDir, "fetch", "--unshallow", "--filter=blob:none", "origin"); err == nil {
+		return nil
+	}
+	if _, err := run(mainDir, "fetch", "--unshallow", "origin"); err != nil {
+		return fmt.Errorf("gitrepo: convert shallow clone: %w", err)
+	}
+	return nil
 }
 
 // DefaultBranch is the branch the main worktree tracks.

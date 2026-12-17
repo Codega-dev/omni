@@ -258,25 +258,57 @@ func (r *Repo) DeleteWorktree(id string) error {
 }
 
 // Merge merges a draft worktree's branch into the default branch and
-// pushes. A conflict aborts the merge (leaving main clean) and reports
-// the conflicted files — resolution is out of band for v1.
+// pushes. It first fetches origin and brings the main checkout level with
+// origin's default branch, so the merge is against current origin.
+//
+// **invariant:** the main checkout never holds work origin lacks. Nothing
+// else commits to it (Write, Remove and Rename refuse the default branch;
+// Pull only fast-forwards), so resetting it to origin loses nothing.
+//
+// Outcomes:
+//   - Conflict: the merge is aborted (main stays clean) and the result has
+//     Conflict true and the conflicted Files; the error is nil.
+//   - Push failure after a clean local merge: main is reset to origin's
+//     default branch, so it never stays diverged, and an error says the
+//     publish did not land. The draft branch and worktree are kept.
+//   - Any other git failure (e.g. unknown draft): an error; the draft is kept.
+//
+// deleteAfter removes the draft only after the push succeeded.
 func (r *Repo) Merge(id string, deleteAfter bool, authorName, authorEmail string) (MergeResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	branch := r.draftPrefix + "/" + id
+	if _, err := run(r.mainDir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		return MergeResult{}, fmt.Errorf("gitrepo: unknown draft %q", id)
+	}
 	if _, err := run(r.mainDir, "checkout", r.defaultBranch); err != nil {
+		return MergeResult{}, err
+	}
+	if err := r.syncMainLocked(); err != nil {
 		return MergeResult{}, err
 	}
 	if _, err := runAuthored(r.mainDir, authorName, authorEmail,
 		"merge", "--no-ff", "-m", "Merge "+branch, branch); err != nil {
 		files, _ := run(r.mainDir, "diff", "--name-only", "--diff-filter=U")
 		_, _ = run(r.mainDir, "merge", "--abort")
-		return MergeResult{Conflict: true, Files: splitLines(files)}, nil
+		if conflicted := splitLines(files); len(conflicted) > 0 {
+			return MergeResult{Conflict: true, Files: conflicted}, nil
+		}
+		// Not a content conflict (e.g. unrelated histories): report git's own
+		// message rather than a conflict with no files.
+		_, _ = run(r.mainDir, "reset", "--hard", "origin/"+r.defaultBranch)
+		return MergeResult{}, fmt.Errorf("gitrepo: merge %s: %w", branch, err)
 	}
 	sha, _ := run(r.mainDir, "rev-parse", "HEAD")
 	res := MergeResult{Merged: true, Commit: strings.TrimSpace(sha)}
 	if _, err := run(r.mainDir, "push", "origin", r.defaultBranch); err != nil {
-		return res, fmt.Errorf("gitrepo: push %s: %w", r.defaultBranch, err)
+		// Undo the local merge so main matches origin again. Refresh the
+		// remote-tracking ref first (best effort): the push may have lost a race.
+		_, _ = run(r.mainDir, "fetch", "origin")
+		if _, rerr := run(r.mainDir, "reset", "--hard", "origin/"+r.defaultBranch); rerr != nil {
+			return MergeResult{}, fmt.Errorf("gitrepo: publish did not land: push %s: %v; reset main failed: %w", r.defaultBranch, err, rerr)
+		}
+		return MergeResult{}, fmt.Errorf("gitrepo: publish did not land (draft %q kept, main reset to origin): push %s: %w", id, r.defaultBranch, err)
 	}
 	if deleteAfter {
 		_, _ = run(r.mainDir, "worktree", "remove", "--force", filepath.Join(r.worktreeRoot, id))
@@ -284,6 +316,21 @@ func (r *Repo) Merge(id string, deleteAfter bool, authorName, authorEmail string
 		_, _ = run(r.mainDir, "push", "origin", "--delete", branch)
 	}
 	return res, nil
+}
+
+// syncMainLocked fetches origin and fast-forwards the main checkout to
+// origin's default branch; if it cannot fast-forward it resets the checkout
+// to origin's branch (see Merge's invariant). The caller holds r.mu.
+func (r *Repo) syncMainLocked() error {
+	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+		return fmt.Errorf("gitrepo: fetch: %w", err)
+	}
+	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
+		if _, rerr := run(r.mainDir, "reset", "--hard", "origin/"+r.defaultBranch); rerr != nil {
+			return fmt.Errorf("gitrepo: reset main to origin: %w", rerr)
+		}
+	}
+	return nil
 }
 
 // --- helpers ---

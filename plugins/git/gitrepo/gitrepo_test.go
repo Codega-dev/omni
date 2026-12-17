@@ -42,6 +42,7 @@ func setupOrigin(t *testing.T) string {
 	if out, err := exec.Command("git", "init", "--bare", origin).CombinedOutput(); err != nil {
 		t.Fatalf("init bare: %v %s", err, out)
 	}
+	seedGit(t, origin, "config", "uploadpack.allowFilter", "true")
 	seedGit(t, seed, "remote", "add", "origin", origin)
 	seedGit(t, seed, "push", "origin", "main")
 	// A bare repo created with `git init --bare` keeps HEAD pointing at
@@ -344,5 +345,291 @@ func TestGitRepo_MergeConflictFails(t *testing.T) {
 	got, _ := r.Read("", "README.md")
 	if string(got) != "hello from A\n" {
 		t.Errorf("main after aborted conflict = %q, want A's content", got)
+	}
+}
+
+// originHead returns the SHA of branch in the bare origin.
+func originHead(t *testing.T, origin, branch string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", origin, "rev-parse", "refs/heads/"+branch).Output()
+	if err != nil {
+		t.Fatalf("origin rev-parse %s: %v", branch, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// mainHead returns the SHA of the main checkout's HEAD.
+func mainHead(t *testing.T, r *Repo) string {
+	t.Helper()
+	out, err := run(r.mainDir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(out)
+}
+
+// advanceOrigin commits a new file on origin's main through a separate clone,
+// the way another editor's publish would.
+func advanceOrigin(t *testing.T, origin, file, content string) {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	if out, err := exec.Command("git", "clone", origin, other).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(other, file), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedGit(t, other, "add", file)
+	seedGit(t, other, "commit", "-m", "other "+file)
+	seedGit(t, other, "push", "origin", "main")
+}
+
+// draftExists reports whether the draft's worktree dir and local branch survive.
+func draftExists(t *testing.T, r *Repo, id string) bool {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(r.worktreeRoot, id)); err != nil {
+		return false
+	}
+	_, err := run(r.mainDir, "rev-parse", "--verify", "--quiet", "refs/heads/"+r.draftPrefix+"/"+id)
+	return err == nil
+}
+
+// TestGitRepo_MergePublishesCleanly proves a clean publish merges, pushes to
+// origin, leaves main level with origin, and deletes the draft.
+func TestGitRepo_MergePublishesCleanly(t *testing.T) {
+	origin := setupOrigin(t)
+	r, err := Open(Config{URL: origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Write("", "new.md", []byte("new\n"), "ann", "ann@x", "Add new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr, err := r.Merge(w.Worktree, true, "ann", "ann@x")
+	if err != nil || !mr.Merged || mr.Conflict {
+		t.Fatalf("merge = %+v err=%v", mr, err)
+	}
+	if got := originHead(t, origin, "main"); got != mainHead(t, r) || got != mr.Commit {
+		t.Errorf("origin=%s main=%s commit=%s, want all equal", got, mainHead(t, r), mr.Commit)
+	}
+	if draftExists(t, r, w.Worktree) {
+		t.Error("delete_after left the draft behind")
+	}
+}
+
+// TestGitRepo_MergeConflictKeepsDraftAndMain proves a conflict names the
+// files, leaves main equal to origin, keeps the draft even with delete_after,
+// and does not push.
+func TestGitRepo_MergeConflictKeepsDraftAndMain(t *testing.T) {
+	origin := setupOrigin(t)
+	r, err := Open(Config{URL: origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := r.Write("", "README.md", []byte("A\n"), "ann", "ann@x", "Edit A")
+	b, _ := r.Write("", "README.md", []byte("B\n"), "bob", "bob@x", "Edit B")
+	if mr, err := r.Merge(a.Worktree, true, "ann", "ann@x"); err != nil || !mr.Merged {
+		t.Fatalf("merge A: %+v %v", mr, err)
+	}
+	before := originHead(t, origin, "main")
+	mr, err := r.Merge(b.Worktree, true, "bob", "bob@x")
+	if err != nil || !mr.Conflict || len(mr.Files) != 1 || mr.Files[0] != "README.md" {
+		t.Fatalf("merge B = %+v err=%v, want conflict on README.md", mr, err)
+	}
+	if mainHead(t, r) != before || originHead(t, origin, "main") != before {
+		t.Error("main or origin moved on a conflicted merge")
+	}
+	if out, _ := run(r.mainDir, "status", "--porcelain"); strings.TrimSpace(out) != "" {
+		t.Errorf("main not clean: %q", out)
+	}
+	if !draftExists(t, r, b.Worktree) {
+		t.Error("conflicted draft was deleted")
+	}
+}
+
+// TestGitRepo_MergeFetchesOriginFirst proves a publish merges against
+// current origin: a non-conflicting change another editor pushed meanwhile is
+// kept, and the published tree holds both.
+func TestGitRepo_MergeFetchesOriginFirst(t *testing.T) {
+	origin := setupOrigin(t)
+	r, err := Open(Config{URL: origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Write("", "mine.md", []byte("mine\n"), "ann", "ann@x", "Add mine")
+	advanceOrigin(t, origin, "theirs.md", "theirs\n") // origin moves; Pull has not run
+
+	mr, err := r.Merge(w.Worktree, true, "ann", "ann@x")
+	if err != nil || !mr.Merged {
+		t.Fatalf("merge = %+v err=%v", mr, err)
+	}
+	for _, f := range []string{"mine.md", "theirs.md"} {
+		if _, err := r.Read("", f); err != nil {
+			t.Errorf("main lacks %s: %v", f, err)
+		}
+	}
+	if originHead(t, origin, "main") != mainHead(t, r) {
+		t.Error("origin and main differ after publish")
+	}
+}
+
+// TestGitRepo_MergeRecoversDivergedMain proves a main checkout holding a
+// local-only commit (the aftermath of an old failed push) is put back on
+// origin before merging, so the stray commit never reaches origin.
+func TestGitRepo_MergeRecoversDivergedMain(t *testing.T) {
+	origin := setupOrigin(t)
+	r, err := Open(Config{URL: origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := r.Write("", "mine.md", []byte("mine\n"), "ann", "ann@x", "Add mine")
+	if err := os.WriteFile(filepath.Join(r.mainDir, "stray.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedGit(t, r.mainDir, "add", "stray.md")
+	seedGit(t, r.mainDir, "commit", "-m", "stray local commit")
+	advanceOrigin(t, origin, "theirs.md", "theirs\n") // diverge: ff-only cannot work
+
+	if mr, err := r.Merge(w.Worktree, true, "ann", "ann@x"); err != nil || !mr.Merged {
+		t.Fatalf("merge = %+v err=%v", mr, err)
+	}
+	if _, err := r.Read("", "stray.md"); err == nil {
+		t.Error("stray local-only commit survived into main")
+	}
+	if _, err := r.Read("", "theirs.md"); err != nil {
+		t.Errorf("origin's change missing: %v", err)
+	}
+	if originHead(t, origin, "main") != mainHead(t, r) {
+		t.Error("origin and main differ")
+	}
+}
+
+// rejectMainPushes installs a pre-receive hook on the bare origin that
+// refuses updates to refs/heads/main but allows draft branches.
+func rejectMainPushes(t *testing.T, origin string) {
+	t.Helper()
+	hook := "#!/bin/sh\nwhile read old new ref; do\n  if [ \"$ref\" = refs/heads/main ]; then echo 'main is protected' >&2; exit 1; fi\ndone\n"
+	if err := os.MkdirAll(filepath.Join(origin, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(origin, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGitRepo_MergePushRejectedResetsMain proves a push origin rejects leaves
+// main reset to origin (no local-only commit), keeps the draft, and returns an
+// error saying the publish did not land; the next Pull still works.
+func TestGitRepo_MergePushRejectedResetsMain(t *testing.T) {
+	origin := setupOrigin(t)
+	r, err := Open(Config{URL: origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Write("", "new.md", []byte("new\n"), "ann", "ann@x", "Add new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectMainPushes(t, origin)
+	before := originHead(t, origin, "main")
+
+	mr, err := r.Merge(w.Worktree, true, "ann", "ann@x")
+	if err == nil || !strings.Contains(err.Error(), "did not land") {
+		t.Fatalf("merge = %+v err=%v, want a did-not-land error", mr, err)
+	}
+	if mr.Merged {
+		t.Errorf("result reports Merged on a failed push: %+v", mr)
+	}
+	if mainHead(t, r) != before || originHead(t, origin, "main") != before {
+		t.Error("main did not return to origin's head")
+	}
+	if _, err := r.Read("", "new.md"); err == nil {
+		t.Error("unpublished file is visible on main")
+	}
+	if !draftExists(t, r, w.Worktree) {
+		t.Error("draft was deleted after a failed publish")
+	}
+	if _, err := r.Pull(); err != nil {
+		t.Errorf("Pull after failed publish: %v", err)
+	}
+}
+
+// TestGitRepo_MergeUnknownDraftIsError proves a missing draft is an error,
+// not a conflict with no files.
+func TestGitRepo_MergeUnknownDraftIsError(t *testing.T) {
+	origin := setupOrigin(t)
+	r, err := Open(Config{URL: origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr, err := r.Merge("nope", false, "ann", "ann@x")
+	if err == nil || mr.Conflict {
+		t.Errorf("merge = %+v err=%v, want an error", mr, err)
+	}
+}
+
+// openPartial opens a Repo on a partial clone (file:// honours --filter; Open
+// no longer makes shallow clones, so these publish tests now cover the
+// partial clone the plugin actually serves).
+func openPartial(t *testing.T, origin string) *Repo {
+	t.Helper()
+	r, err := Open(Config{URL: "file://" + origin, Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := run(r.mainDir, "config", "remote.origin.promisor"); strings.TrimSpace(out) != "true" {
+		t.Fatalf("clone is not partial: %q", out)
+	}
+	return r
+}
+
+// TestGitRepo_MergeShallowOriginAdvancedAfterDraft proves a publish works on a
+// shallow clone when origin moved after the draft was committed.
+func TestGitRepo_MergeShallowOriginAdvancedAfterDraft(t *testing.T) {
+	origin := setupOrigin(t)
+	r := openPartial(t, origin)
+	w, err := r.Write("", "mine.md", []byte("mine\n"), "ann", "ann@x", "Add mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advanceOrigin(t, origin, "theirs.md", "theirs\n")
+	mr, err := r.Merge(w.Worktree, true, "ann", "ann@x")
+	if err != nil || !mr.Merged {
+		t.Fatalf("merge = %+v err=%v", mr, err)
+	}
+	for _, f := range []string{"mine.md", "theirs.md"} {
+		if _, err := r.Read("", f); err != nil {
+			t.Errorf("main lacks %s: %v", f, err)
+		}
+	}
+	if originHead(t, origin, "main") != mainHead(t, r) {
+		t.Error("origin and main differ")
+	}
+}
+
+// TestGitRepo_MergeShallowOriginAdvancedBeforeAndAfterDraft proves it also
+// works when origin advanced before the draft was cut (the draft branches from
+// the shallow tip after a Pull) and then advanced again.
+func TestGitRepo_MergeShallowOriginAdvancedBeforeAndAfterDraft(t *testing.T) {
+	origin := setupOrigin(t)
+	r := openPartial(t, origin)
+	advanceOrigin(t, origin, "one.md", "1\n")
+	if changed, err := r.Pull(); err != nil || !changed {
+		t.Fatalf("Pull = %v, %v", changed, err)
+	}
+	w, err := r.Write("", "mine.md", []byte("mine\n"), "ann", "ann@x", "Add mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advanceOrigin(t, origin, "two.md", "2\n")
+	mr, err := r.Merge(w.Worktree, true, "ann", "ann@x")
+	if err != nil || !mr.Merged {
+		t.Fatalf("merge = %+v err=%v", mr, err)
+	}
+	for _, f := range []string{"mine.md", "one.md", "two.md"} {
+		if _, err := r.Read("", f); err != nil {
+			t.Errorf("main lacks %s: %v", f, err)
+		}
 	}
 }
