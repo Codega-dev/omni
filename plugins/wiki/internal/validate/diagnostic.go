@@ -1,8 +1,8 @@
-// Package validate checks the links of wiki pages against the tree of a
-// draft: links to pages that do not exist, #anchors to headings that do not
-// exist, and links with no destination. It also answers which findings a
-// change causes (including inbound links broken by a delete) and which pages
-// link to a page.
+// Package validate checks wiki pages against the tree of a draft: links to
+// pages that do not exist, #anchors to headings that do not exist, links with
+// no destination, images that name no file, and (given a Schema) the front
+// matter. It also answers which findings a change causes (including inbound
+// links and images broken by a delete) and which pages link to a page.
 //
 // Findings use the JSON shape of an editor's host validator exactly:
 // {severity, message, anchor:{kind,key,target,occurrence}, fixes:[{label,
@@ -26,10 +26,11 @@ const (
 	CodeBrokenLink   = "broken_link"
 	CodeBrokenAnchor = "broken_anchor"
 	CodeEmptyLink    = "empty_link"
+	CodeBrokenImage  = "broken_image"
 )
 
-// Anchor kinds. Only AnchorLink is produced by the link rules; the others
-// are listed so the shape is the whole of the editor's contract.
+// Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys) and
+// AnchorFile (a whole-file finding, no key) are all produced.
 const (
 	AnchorFile  = "file"
 	AnchorKey   = "key"
@@ -45,7 +46,9 @@ type Anchor struct {
 	Occurrence int    `json:"occurrence,omitempty"`
 }
 
-// Fix is a replacement for the target of the link a finding is about.
+// Fix is a replacement for the thing a finding is about: the target of a link
+// or image; for a key anchor, the corrected key name (a case typo) or the new
+// value text (a bare scalar, quoted).
 type Fix struct {
 	Label   string `json:"label"`
 	Replace string `json:"replace"`

@@ -60,7 +60,8 @@ func (g gitValidateSource) Blob(ctx context.Context, version string) ([]byte, er
 
 var errValidateNeedsGit = errors.New("wiki: validation requires the git backend")
 
-// validate is wiki.validate: the findings of the pages a change touches.
+// validate is wiki.validate: the findings of the pages a change touches: links,
+// anchors, images and, from the engine's schema, front matter.
 //
 // Request: { draft?, files?: [{path, source}], removed?: [path],
 // scope?: "change" | "draft" }. draft "" is trunk. files overlay unsaved page

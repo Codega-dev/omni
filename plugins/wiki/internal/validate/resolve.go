@@ -34,6 +34,9 @@ type fileSet interface {
 	has(p string) bool
 	// foldMatches lists the existing paths equal to p ignoring case.
 	foldMatches(p string) []string
+	// byName lists the existing non-page files whose base name, lowercased,
+	// is name.
+	byName(name string) []string
 }
 
 // resolution is where a link target leads.
@@ -115,18 +118,18 @@ func resolve(fs fileSet, from, target string) resolution {
 	}
 	// A path that differs only in letter case.
 	if len(res.Fixes) == 0 && !strings.Contains(written, "%") {
-		if fix, ok := caseFix(fs, p, written); ok {
+		if fix, ok := caseFixIn(fs, p, written, suffixes); ok {
 			res.Fixes = append(res.Fixes, Fix{Label: "Change to " + fix, Replace: fix + suffix})
 		}
 	}
 	return res
 }
 
-// caseFix returns written with its segments' case corrected, when exactly one
-// existing file matches p ignoring case.
-func caseFix(fs fileSet, p, written string) (string, bool) {
+// caseFixIn returns written with its segments' case corrected, when exactly
+// one existing file matches p plus one of sfxs ignoring case.
+func caseFixIn(fs fileSet, p, written string, sfxs []string) (string, bool) {
 	var match, sfx string
-	for _, s := range suffixes {
+	for _, s := range sfxs {
 		c := p + s
 		if p == "." || p == "" {
 			continue

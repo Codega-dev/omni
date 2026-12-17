@@ -1,0 +1,527 @@
+{
+ "description": "Shared agreement table for front-matter checks. Invented data only. Two repositories evaluate it: omni's wiki plugin (plugins/wiki/internal/validate) and glimmer's MetaValidator. Each repo keeps its own copy and a change to one is made to the other in the same week.",
+ "how_to_read": {
+  "schema": "Same JSON as a host's meta schema: fields with key, aliases, label, type, choices, required, applies_to.",
+  "source": "The whole document. The page context is `context` (absent for an ordinary page, \"folder\" for a folder page).",
+  "expect": "The findings, compared as a multiset of (severity, key, whole_file). key is the schema's defined key, even for a case typo on an alias. whole_file means a finding with no key. code is omni's rule name and glimmer may ignore it. fix is the replacement text omni offers (the corrected key name for a case typo, the quoted value for a bare scalar); absent means no fix is offered. Severity is error or warning.",
+  "not_covered": "TOML (+++) blocks: omni reads --- only."
+ },
+ "schema": {
+  "fields": [
+   {
+    "key": "title",
+    "label": "Menu title",
+    "type": "text",
+    "required": true
+   },
+   {
+    "key": "description",
+    "label": "Summary",
+    "type": "text"
+   },
+   {
+    "key": "weight",
+    "aliases": [
+     "order"
+    ],
+    "label": "Position in menu",
+    "type": "number"
+   },
+   {
+    "key": "hidden",
+    "aliases": [
+     "bookHidden"
+    ],
+    "label": "Hide from menu",
+    "type": "switch"
+   },
+   {
+    "key": "bookCollapseSection",
+    "label": "Show contents collapsed",
+    "type": "switch",
+    "applies_to": [
+     "folder"
+    ]
+   },
+   {
+    "key": "owner",
+    "label": "Owner",
+    "type": "person"
+   },
+   {
+    "key": "version",
+    "label": "Version",
+    "type": "text"
+   },
+   {
+    "key": "tags",
+    "label": "Tags",
+    "type": "tags"
+   },
+   {
+    "key": "status",
+    "label": "Status",
+    "type": "choice",
+    "choices": [
+     {
+      "value": "draft"
+     },
+     {
+      "value": "review"
+     },
+     {
+      "value": "final"
+     }
+    ]
+   },
+   {
+    "key": "reviewed",
+    "label": "Reviewed on",
+    "type": "date"
+   },
+   {
+    "key": "signed",
+    "label": "Signatures",
+    "type": "record"
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "valid, title only",
+   "source": "---\ntitle: Guide\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "valid, every kind of key",
+   "source": "---\ntitle: Guide\ndescription: \"A short summary\"\nweight: 3\nhidden: true\nowner: Ada Example\nversion: \"1.10\"\ntags: [alpha, beta]\nstatus: review\nreviewed: 2026-03-01\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "no front matter at all",
+   "source": "# Just a body\n",
+   "expect": [
+    {
+     "code": "frontmatter_required",
+     "severity": "error",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "empty block",
+   "source": "---\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_required",
+     "severity": "error",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "title missing",
+   "source": "---\ndescription: Only a summary\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_required",
+     "severity": "error",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "title empty string",
+   "source": "---\ntitle: \"\"\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_required",
+     "severity": "error",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "title blank",
+   "source": "---\ntitle: \"   \"\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_required",
+     "severity": "error",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "title null",
+   "source": "---\ntitle:\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_required",
+     "severity": "error",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "invalid YAML gives one whole-file error and no missing title",
+   "source": "---\ntitle: [unclosed\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_yaml",
+     "severity": "error",
+     "whole_file": true
+    }
+   ]
+  },
+  {
+   "name": "duplicate key is invalid YAML",
+   "source": "---\ntitle: A\ntitle: B\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_yaml",
+     "severity": "error",
+     "whole_file": true
+    }
+   ]
+  },
+  {
+   "name": "root is a list, not a mapping",
+   "source": "---\n- a\n- b\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_yaml",
+     "severity": "error",
+     "whole_file": true
+    }
+   ]
+  },
+  {
+   "name": "flow mapping is not a block of keys",
+   "source": "---\n{title: Guide}\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_yaml",
+     "severity": "error",
+     "whole_file": true
+    }
+   ]
+  },
+  {
+   "name": "indented key",
+   "source": "---\n title: Guide\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_yaml",
+     "severity": "error",
+     "whole_file": true
+    }
+   ]
+  },
+  {
+   "name": "unknown keys are never flagged",
+   "source": "---\ntitle: Guide\njira_notes: some text\nbookToC: true\nheadless: 5\ndate: 2020-01-01\ndraft: maybe\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "number field with text",
+   "source": "---\ntitle: Guide\nweight: heavy\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "weight"
+    }
+   ]
+  },
+  {
+   "name": "switch field with quoted text",
+   "source": "---\ntitle: Guide\nhidden: \"true\"\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "hidden"
+    }
+   ]
+  },
+  {
+   "name": "switch alias with text",
+   "source": "---\ntitle: Guide\nbookHidden: soon\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "hidden"
+    }
+   ]
+  },
+  {
+   "name": "tags as a map",
+   "source": "---\ntitle: Guide\ntags:\n  a: 1\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "tags"
+    }
+   ]
+  },
+  {
+   "name": "tags with a nested list",
+   "source": "---\ntitle: Guide\ntags:\n  - [a, b]\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "tags"
+    }
+   ]
+  },
+  {
+   "name": "tags as one string is fine",
+   "source": "---\ntitle: Guide\ntags: alpha\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "date field with quoted text",
+   "source": "---\ntitle: Guide\nreviewed: \"2026-03-01\"\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "reviewed"
+    }
+   ]
+  },
+  {
+   "name": "text field with a list",
+   "source": "---\ntitle: Guide\nowner:\n  - Ada\n  - Grace\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "owner"
+    }
+   ]
+  },
+  {
+   "name": "record field is never type-checked",
+   "source": "---\ntitle: Guide\nsigned:\n  - 1\n  - 2\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "choice outside its list",
+   "source": "---\ntitle: Guide\nstatus: published\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_choice",
+     "severity": "error",
+     "key": "status"
+    }
+   ]
+  },
+  {
+   "name": "choice given as a number",
+   "source": "---\ntitle: Guide\nstatus: 3\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_choice",
+     "severity": "error",
+     "key": "status"
+    }
+   ]
+  },
+  {
+   "name": "choice given as a list",
+   "source": "---\ntitle: Guide\nstatus: [draft]\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_choice",
+     "severity": "error",
+     "key": "status"
+    }
+   ]
+  },
+  {
+   "name": "case typo in an alias",
+   "source": "---\ntitle: Guide\nOrder: 3\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_case",
+     "severity": "warning",
+     "key": "weight",
+     "fix": "order"
+    }
+   ]
+  },
+  {
+   "name": "case typo in a key",
+   "source": "---\ntitle: Guide\nDescription: A summary\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_case",
+     "severity": "warning",
+     "key": "description",
+     "fix": "description"
+    }
+   ]
+  },
+  {
+   "name": "case typo satisfies required",
+   "source": "---\nTitle: Guide\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_case",
+     "severity": "warning",
+     "key": "title",
+     "fix": "title"
+    }
+   ]
+  },
+  {
+   "name": "case typo beside the right spelling has no fix",
+   "source": "---\nTitle: A\ntitle: B\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_case",
+     "severity": "warning",
+     "key": "title"
+    }
+   ]
+  },
+  {
+   "name": "case typo and wrong type",
+   "source": "---\ntitle: Guide\nWeight: heavy\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_case",
+     "severity": "warning",
+     "key": "weight",
+     "fix": "weight"
+    },
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "weight"
+    }
+   ]
+  },
+  {
+   "name": "bare number in a text field",
+   "source": "---\ntitle: Guide\nversion: 1.10\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_bare_scalar",
+     "severity": "warning",
+     "key": "version",
+     "fix": "\"1.10\""
+    }
+   ]
+  },
+  {
+   "name": "bare number as the title",
+   "source": "---\ntitle: 2026\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_bare_scalar",
+     "severity": "warning",
+     "key": "title",
+     "fix": "\"2026\""
+    }
+   ]
+  },
+  {
+   "name": "bare date in a text field",
+   "source": "---\ntitle: 2026-03-01\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_bare_scalar",
+     "severity": "warning",
+     "key": "title",
+     "fix": "\"2026-03-01\""
+    }
+   ]
+  },
+  {
+   "name": "bare boolean in a text field",
+   "source": "---\ntitle: Guide\nowner: true\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_bare_scalar",
+     "severity": "warning",
+     "key": "owner",
+     "fix": "\"true\""
+    }
+   ]
+  },
+  {
+   "name": "bare scalar keeps its lexeme before a comment",
+   "source": "---\ntitle: Guide\nversion: 1.10 # keep\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_bare_scalar",
+     "severity": "warning",
+     "key": "version",
+     "fix": "\"1.10\""
+    }
+   ]
+  },
+  {
+   "name": "bare scalar on its own line has no fix",
+   "source": "---\ntitle: Guide\nversion:\n  1.10\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_bare_scalar",
+     "severity": "warning",
+     "key": "version"
+    }
+   ]
+  },
+  {
+   "name": "quoted scalar is fine",
+   "source": "---\ntitle: \"2026\"\nversion: \"1.10\"\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "folder-only key on an ordinary page is ignored",
+   "source": "---\ntitle: Guide\nbookCollapseSection: maybe\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "folder-only key with a wrong type on a folder page",
+   "source": "---\ntitle: Guide\nbookCollapseSection: maybe\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_type",
+     "severity": "error",
+     "key": "bookCollapseSection"
+    }
+   ],
+   "context": "folder"
+  },
+  {
+   "name": "folder-only key spelled with a case typo on an ordinary page is ignored",
+   "source": "---\ntitle: Guide\nBookCollapseSection: true\n---\n# Body\n",
+   "expect": []
+  },
+  {
+   "name": "folder-only key with a case typo on a folder page",
+   "source": "---\ntitle: Guide\nBookCollapseSection: true\n---\n# Body\n",
+   "expect": [
+    {
+     "code": "frontmatter_case",
+     "severity": "warning",
+     "key": "bookCollapseSection",
+     "fix": "bookCollapseSection"
+    }
+   ],
+   "context": "folder"
+  },
+  {
+   "name": "body text is not front matter",
+   "source": "---\ntitle: Guide\n---\n---\nnot: front matter\n---\n",
+   "expect": []
+  }
+ ]
+}

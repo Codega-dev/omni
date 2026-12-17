@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+
+	"example.com/omni-plugin-wiki/internal/validate"
 )
 
 // metaField is one front-matter key the wiki acts on, in the JSON a glimmer
@@ -17,6 +19,7 @@ type metaField struct {
 	ContextHelp map[string]string `json:"context_help,omitempty"`
 	Placeholder string            `json:"placeholder,omitempty"`
 	Type        string            `json:"type"`
+	Choices     []metaChoice      `json:"choices,omitempty"`
 	Required    bool              `json:"required,omitempty"`
 	ReadOnly    bool              `json:"read_only,omitempty"`
 	YAMLOnly    bool              `json:"yaml_only,omitempty"`
@@ -28,6 +31,32 @@ type metaField struct {
 	Summary     bool              `json:"summary,omitempty"`
 	Standard    string            `json:"standard,omitempty"`
 	Export      string            `json:"export,omitempty"`
+}
+
+// metaChoice is one option of a choice field.
+type metaChoice struct {
+	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
+}
+
+// validateSchema is the schema as the validation engine reads it: the same
+// fields, so the rules that run on save and publish are the ones the editor's
+// panel shows.
+//
+// **Ensures:** one entry per field of wikiMetaFields, in order.
+func validateSchema() validate.Schema {
+	var out validate.Schema
+	for _, f := range wikiMetaFields {
+		sf := validate.SchemaField{
+			Key: f.Key, Aliases: f.Aliases, Label: f.Label, Type: f.Type,
+			Required: f.Required, AppliesTo: f.AppliesTo,
+		}
+		for _, c := range f.Choices {
+			sf.Choices = append(sf.Choices, c.Value)
+		}
+		out.Fields = append(out.Fields, sf)
+	}
+	return out
 }
 
 // Feature groups. A host shows a group's fields only where the feature is in

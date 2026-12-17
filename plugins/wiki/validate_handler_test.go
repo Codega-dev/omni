@@ -61,7 +61,7 @@ func validateServer() *server {
 		draft[k] = v
 	}
 	delete(draft, "guides/install.md")
-	return &server{val: validate.NewEngine(treeSource{map[string]map[string]string{"": trunk, "d1": draft}})}
+	return &server{val: validate.NewEngine(treeSource{map[string]map[string]string{"": trunk, "d1": draft}}, validate.WithSchema(validateSchema()))}
 }
 
 type vOut struct {
@@ -181,5 +181,60 @@ func TestInboundHandler(t *testing.T) {
 	}
 	if err := callHandlerErr(t, s.inbound, map[string]any{}); err == nil {
 		t.Error("empty paths")
+	}
+}
+
+func TestValidateSchemaAndImageFindings(t *testing.T) {
+	s := validateServer()
+	var out vOut
+	raw := callHandler(t, s.validate, map[string]any{
+		"files": []map[string]string{
+			{"path": "guides/new.md", "source": "---\nOrder: 2\nversion: 1.10\n---\n![x](images/gone.png)\n"},
+			{"path": "guides/bad.md", "source": "---\ntitle: [oops\n---\n"},
+			{"path": "guides/_index.md", "source": "---\ntitle: G\nbookCollapseSection: \"x\"\n---\n"},
+		},
+	})
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, f := range out.Files {
+		for _, x := range f.Findings {
+			a := x["anchor"].(map[string]any)
+			got[f.Path] = append(got[f.Path], x["code"].(string)+":"+x["severity"].(string)+":"+a["kind"].(string))
+		}
+	}
+	want := map[string][]string{
+		"guides/new.md": {
+			"frontmatter_case:warning:key", "frontmatter_bare_scalar:warning:key",
+			"frontmatter_required:error:key", "broken_image:error:image",
+		},
+		"guides/bad.md":    {"frontmatter_yaml:error:file"},
+		"guides/_index.md": {"frontmatter_type:error:key"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%s", raw)
+	}
+	for p, w := range want {
+		if strings.Join(got[p], " ") != strings.Join(w, " ") {
+			t.Errorf("%s: got %v, want %v", p, got[p], w)
+		}
+	}
+	if out.Counts.Errors != 4 || out.Counts.NewErrors != 4 || out.Counts.Warnings != 2 {
+		t.Errorf("%+v", out.Counts)
+	}
+}
+
+func TestValidateSchemaMirrorsTheMetaSchema(t *testing.T) {
+	sc := validateSchema()
+	if len(sc.Fields) != len(wikiMetaFields) {
+		t.Fatalf("%d fields, want %d", len(sc.Fields), len(wikiMetaFields))
+	}
+	for i, f := range wikiMetaFields {
+		g := sc.Fields[i]
+		if g.Key != f.Key || g.Type != f.Type || g.Required != f.Required || strings.Join(g.Aliases, ",") != strings.Join(f.Aliases, ",") ||
+			strings.Join(g.AppliesTo, ",") != strings.Join(f.AppliesTo, ",") {
+			t.Errorf("field %s differs: %+v", f.Key, g)
+		}
 	}
 }

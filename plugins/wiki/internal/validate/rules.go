@@ -3,10 +3,12 @@ package validate
 import (
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 )
 
-// Findings runs the link rules over page p of the view.
+// Findings runs the rules over page p of the view: front matter, links and
+// images.
 //
 // **Ensures:** one finding per problem link, in document order; none for a
 // path that is not a page of the view. Rules:
@@ -16,19 +18,34 @@ import (
 //   - broken_anchor (error): a #anchor naming no heading of the page it
 //     leads to, with a fix when one heading is the obvious meant one.
 //
-// External targets, images, and links inside code are not checked.
+// External targets and links inside code are not checked.
+//
+// Images are checked by imageFindings (broken_image), and front matter by the
+// engine's schema, when it has one. The result lists the schema findings
+// first, then the links and images in document order.
 func (v *View) Findings(p string) []Finding {
 	pg := v.page(p)
 	if pg == nil {
 		return nil
 	}
 	var out []Finding
+	if sc := v.snap.schema; sc != nil {
+		out = sc.findings(pg.meta, p)
+	}
+	var body []Finding
 	for _, lk := range pg.Links {
 		if f, ok := v.check(p, pg, lk); ok {
-			out = append(out, f)
+			body = append(body, f)
 		}
 	}
-	return out
+	body = append(body, v.imageFindings(p, pg)...)
+	sort.SliceStable(body, func(i, j int) bool {
+		if body[i].Line != body[j].Line {
+			return body[i].Line < body[j].Line
+		}
+		return body[i].Column < body[j].Column
+	})
+	return append(out, body...)
 }
 
 func (v *View) check(from string, pg *Parsed, lk Link) (Finding, bool) {

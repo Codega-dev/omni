@@ -18,6 +18,7 @@
 //	                                                  -> { status: saved | stale | moved, draft, ... }
 //	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
+//	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
@@ -165,7 +166,7 @@ func main() {
 		srv.gitAt = func(worktree string) (draftStore, error) {
 			return backend.NewGitContentSource(endpoint, apiKey, worktree)
 		}
-		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey})
+		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey}, validate.WithSchema(validateSchema()))
 	}
 
 	log.Printf("wiki plugin: loading pages ...")

@@ -95,28 +95,55 @@ plugin for storage, with the server authenticating the hop.
   in the draft or on the default branch (case-insensitively, as a page or a
   folder) gets `-2`, `-3`, and so on. Nothing is written.
 - `wiki.validate { draft?, files?: [{path, source}], removed?: [path], scope? }`
-  — the link findings of the pages a change touches: `{ head, trunk, files:
+  — the findings of the pages a change touches: `{ head, trunk, files:
   [{path, findings}], counts: {errors, warnings, new_errors} }`. `draft` ""
   is trunk; `files` overlay unsaved page texts (whole source, front matter
   included) and `removed` lists pending deletes. A finding has the editor host
   validator's shape, `{severity, message, anchor: {kind, key, target,
   occurrence}, fixes: [{label, replace}]}`, with `occurrence` 0-based among a
-  page's links with the same target (document order, table cells in row order;
-  zero is omitted), plus `code`, `line`, `column` and `new`. Rules:
-  `broken_link` (error: the target names no page or file; relative,
-  root-relative, slug, `_index`/`index` folder and percent-encoded forms
-  resolve; external schemes, images and code are skipped), `broken_anchor`
-  (error: no heading id on the target page, ids as goldmark's auto ids and
-  `{#id}` attributes give) and `empty_link` (warning). Fixes are offered only
-  when unambiguous: a case-only correction, a leading `/` on a multi-segment
-  relative path, a heading id one edit away. `new` is true on the errors the
+  page's links (or images, counted apart) with the same target (document
+  order, table cells in row order; zero is omitted), plus `code`, `line`,
+  `column` and `new`. A page's findings list its front matter first, then its
+  links and images in document order. Rules:
+  - `broken_link` (error: the target names no page or file; relative,
+    root-relative, slug, `_index`/`index` folder and percent-encoded forms
+    resolve; external schemes and code are skipped), `broken_anchor` (error: no
+    heading id on the target page, ids as goldmark's auto ids and `{#id}`
+    attributes give) and `empty_link` (warning).
+  - `broken_image` (error, anchor kind `image`): an image address that names no
+    file of the draft or trunk. It is a file path: relative to the page's own
+    folder (a folder page's too), or from the root when it starts with `/`;
+    `/images/x` also leads to `static/images/x`; query, fragment and percent
+    encoding are ignored. `icon:` and every other scheme, `data:`, `http(s):`,
+    `//host`, `#anchor` and empty addresses are left alone. Fixes (at most
+    three): a case-only correction, `/images/...` for a shared image the page
+    reached by the wrong path, then files of the same name, nearest first.
+    Adding or removing an image re-checks the pages that use it.
+  - Front matter, when the plugin holds a schema (it does: the same fields
+    `wiki.meta_schema` serves). Anchor kind `key` with the schema's defined
+    key, or `file` (no key) for invalid YAML. Only defined keys are checked;
+    an unknown key is never reported. `frontmatter_yaml` (error, whole file:
+    not one block-style mapping of unique plain keys, the parser's message is
+    in the text; the page gets no other front-matter finding),
+    `frontmatter_required` (error: a missing, null or blank `title`, also on a
+    page with no front matter), `frontmatter_type` and `frontmatter_choice`
+    (errors: a value of the wrong type, or outside a choice field's list),
+    `frontmatter_case` (warning: `Order`, `Description`; fix `replace` is the
+    lower-case key, offered only when that key is not already present) and
+    `frontmatter_bare_scalar` (warning: a number, boolean or date written bare
+    in a text field, `version: 1.10` reads as 1.1; fix `replace` is the value as
+    written, double-quoted). A field with `applies_to` ["folder"] is checked on
+    `_index.md` and `index.md` only. The evaluator agrees with the editor's meta
+    validator on every row of `plugins/wiki/testdata/schema_cases.json`.
+
+  Fixes are offered only when unambiguous. `new` is true on the errors the
   change causes: the same (path, code, key, target) counted before and after,
   the extra ones, latest first, are new; so errors already in a page are not
-  new, and the inbound links a delete breaks are, in the pages that hold them.
-  Scope `change` (default) reports the overlay files and the pages linking
-  into any changed path, against the draft's head; scope `draft` validates the
-  draft's tree against trunk over the paths it changed. Needs the git backend.
-  Nothing is enforced yet.
+  new, and the inbound links and images a delete breaks are, in the pages that
+  hold them. Warnings are never new. Scope `change` (default) reports the
+  overlay files and the pages linking to, or showing, any changed path, against
+  the draft's head; scope `draft` validates the draft's tree against trunk over
+  the paths it changed. Needs the git backend. Nothing is enforced yet.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.

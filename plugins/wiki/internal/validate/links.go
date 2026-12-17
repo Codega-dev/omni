@@ -14,8 +14,8 @@ import (
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 )
 
-// Link is one inline or reference link of a page. Images, autolinks, raw
-// HTML and anything inside code are not links here.
+// Link is one inline or reference link of a page, or (in Parsed.Images) one
+// image. Autolinks, raw HTML and anything inside code are neither.
 type Link struct {
 	// Target is the destination as the document holds it, trimmed: a
 	// reference link counts by its resolved destination, and angle brackets
@@ -33,6 +33,12 @@ type Link struct {
 // Parsed is what the rules need to know about one page's source.
 type Parsed struct {
 	Links []Link
+	// Images are the page's images, in document order. Target is the
+	// destination as the document holds it; Text is the alt text;
+	// Occurrence counts among images only.
+	Images []Link
+	// meta is the page's front matter, nil when it has none.
+	meta *metaDoc
 	// Headings maps each heading id the page renders with to the heading's
 	// visible text.
 	Headings map[string]string
@@ -57,10 +63,25 @@ func Parse(src []byte) *Parsed {
 	body := blankFrontMatter(src)
 	doc := pageMarkdown.Parser().Parse(text.NewReader(body))
 
-	p := &Parsed{Headings: headingIDs(doc, body)}
+	p := &Parsed{Headings: headingIDs(doc, body), meta: parseMeta(src)}
 	starts := lineStarts(src)
 	seen := map[string]int{}
+	seenImg := map[string]int{}
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if img, ok := n.(*ast.Image); ok && entering {
+			target := strings.TrimSpace(string(img.Destination))
+			off := linkOffset(img, body)
+			if off > 0 && body[off-1] == '!' {
+				off-- // the image starts at its "!"
+			}
+			line, col := position(starts, off)
+			p.Images = append(p.Images, Link{
+				Target: target, Text: plainText(img, body), Line: line, Col: col,
+				Occurrence: seenImg[target],
+			})
+			seenImg[target]++
+			return ast.WalkContinue, nil
+		}
 		l, ok := n.(*ast.Link)
 		if !ok || !entering {
 			return ast.WalkContinue, nil
@@ -144,7 +165,7 @@ func plainText(n ast.Node, src []byte) string {
 
 // linkOffset is a byte offset at (or just after) the link's opening bracket:
 // from its first text run, else from the block holding it.
-func linkOffset(l *ast.Link, src []byte) int {
+func linkOffset(l ast.Node, src []byte) int {
 	var first = -1
 	_ = ast.Walk(l, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
 		if t, ok := c.(*ast.Text); ok && entering && first < 0 {

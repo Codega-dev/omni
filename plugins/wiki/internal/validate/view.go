@@ -3,6 +3,7 @@ package validate
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -31,19 +32,33 @@ type Source interface {
 	Blob(ctx context.Context, version string) ([]byte, error)
 }
 
-// Ref names one link: page From's Idx-th link.
+// Ref names one link, or one image when Img is set: page From's Idx-th
+// entry of Links (or of Images).
 type Ref struct {
 	From string
 	Idx  int
+	Img  bool
+}
+
+// entry is the link or image a Ref names in parse p.
+func (p *Parsed) entry(r Ref) Link {
+	if r.Img {
+		return p.Images[r.Idx]
+	}
+	return p.Links[r.Idx]
 }
 
 // Snapshot is the link index of one tree at one commit.
 //
-// **invariant:** inbound holds exactly the links that resolve (exactly, not by
-// a case fix) to a file of the tree; unresolved holds every other link that
-// names a file, so a view that adds files can re-resolve just those.
+// **invariant:** inbound holds exactly the links and images that resolve
+// (exactly, not by a case fix) to a file of the tree; unresolved holds every
+// other link or image that names a file, so a view that adds files can
+// re-resolve just those.
 type Snapshot struct {
 	Worktree, Head string
+
+	schema *Schema
+	base   map[string][]string // lowercased base name -> non-page paths
 
 	files   map[string]string // path -> blob id
 	fold    map[string][]string
@@ -56,6 +71,7 @@ func (s *Snapshot) has(p string) bool { _, ok := s.files[p]; return ok }
 func (s *Snapshot) foldMatches(p string) []string {
 	return s.fold[strings.ToLower(p)]
 }
+func (s *Snapshot) byName(name string) []string { return s.base[name] }
 
 // Files lists the tree's paths with their blob ids.
 func (s *Snapshot) Files() map[string]string { return s.files }
@@ -66,7 +82,8 @@ func (s *Snapshot) Files() map[string]string { return s.files }
 // appears in, so a draft costs only the blobs it changed. A snapshot is
 // cached by (worktree, head) and its link index is built once.
 type Engine struct {
-	src Source
+	src    Source
+	schema *Schema
 
 	mu     sync.Mutex
 	parsed map[string]*Parsed
@@ -81,9 +98,22 @@ const (
 	maxSnapshots = 16
 )
 
+// Option configures an Engine.
+type Option func(*Engine)
+
+// WithSchema turns on the front-matter rules: every page the engine checks is
+// held to schema. Without it only the link and image rules run.
+func WithSchema(s Schema) Option {
+	return func(e *Engine) { e.schema = &s }
+}
+
 // NewEngine returns an engine reading trees from src.
-func NewEngine(src Source) *Engine {
-	return &Engine{src: src, parsed: map[string]*Parsed{}, snaps: map[snapKey]*Snapshot{}}
+func NewEngine(src Source, opts ...Option) *Engine {
+	e := &Engine{src: src, parsed: map[string]*Parsed{}, snaps: map[snapKey]*Snapshot{}}
+	for _, o := range opts {
+		o(e)
+	}
+	return e
 }
 
 // Prime records the parse of a page the caller has already read, so a snapshot
@@ -184,11 +214,17 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		fold:    map[string][]string{},
 		parsed:  map[string]*Parsed{},
 		inbound: map[string][]Ref{},
+		schema:  e.schema,
+		base:    map[string][]string{},
 	}
 	for _, f := range l.Files {
 		s.files[f.Path] = f.Version
 		lc := strings.ToLower(f.Path)
 		s.fold[lc] = append(s.fold[lc], f.Path)
+		if !strings.HasSuffix(f.Path, ".md") {
+			b := strings.ToLower(path.Base(f.Path))
+			s.base[b] = append(s.base[b], f.Path)
+		}
 	}
 	for _, f := range l.Files {
 		if !strings.HasSuffix(f.Path, ".md") {
@@ -205,9 +241,18 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 			path, ok := linkedFile(s, from, lk.Target)
 			switch {
 			case path != "":
-				s.inbound[path] = append(s.inbound[path], Ref{from, i})
+				s.inbound[path] = append(s.inbound[path], Ref{from, i, false})
 			case ok:
-				s.unres = append(s.unres, Ref{from, i})
+				s.unres = append(s.unres, Ref{from, i, false})
+			}
+		}
+		for i, im := range p.Images {
+			file, named := linkedImage(s, from, im.Target)
+			switch {
+			case file != "":
+				s.inbound[file] = append(s.inbound[file], Ref{from, i, true})
+			case named:
+				s.unres = append(s.unres, Ref{from, i, true})
 			}
 		}
 	}
@@ -222,6 +267,9 @@ func sortRefs(r []Ref) {
 	sort.Slice(r, func(i, j int) bool {
 		if r[i].From != r[j].From {
 			return r[i].From < r[j].From
+		}
+		if r[i].Img != r[j].Img {
+			return !r[i].Img
 		}
 		return r[i].Idx < r[j].Idx
 	})
@@ -239,6 +287,12 @@ func linkedFile(fs fileSet, from, target string) (file string, named bool) {
 		return "", false
 	}
 	return resolve(fs, from, target).File, true
+}
+
+// linkedImage resolves an image that names a file; see linkedFile.
+func linkedImage(fs fileSet, from, target string) (file string, named bool) {
+	r := resolveImage(fs, from, target, false)
+	return r.File, r.Named
 }
 
 // View is a snapshot with unsaved page texts laid over it and files removed.
@@ -279,6 +333,23 @@ func (v *View) has(p string) bool {
 		return true
 	}
 	return !v.removed[p] && v.snap.has(p)
+}
+
+func (v *View) byName(name string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range v.snap.byName(name) {
+		if !v.removed[m] || v.overlay[m] != nil {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	for o, pp := range v.overlay {
+		if pp == nil && !seen[o] && !strings.HasSuffix(o, ".md") && strings.ToLower(path.Base(o)) == name {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 func (v *View) foldMatches(p string) []string {
@@ -334,8 +405,19 @@ func (v *View) Pages() []string {
 //
 // **Ensures:** the cost is the overlay's links plus the snapshot's
 // unresolved links, once per view, plus the entry for p; no page outside the
-// overlay is re-read.
+// overlay is re-read. Images are not links: see InboundAll.
 func (v *View) Inbound(p string) []Ref {
+	var out []Ref
+	for _, r := range v.InboundAll(p) {
+		if !r.Img {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// InboundAll is Inbound with the images that resolve to p as well.
+func (v *View) InboundAll(p string) []Ref {
 	v.once.Do(v.buildExtra)
 	var out []Ref
 	for _, r := range v.snap.inbound[p] {
@@ -351,29 +433,36 @@ func (v *View) Inbound(p string) []Ref {
 
 func (v *View) buildExtra() {
 	v.extra = map[string][]Ref{}
-	add := func(from string, links []Link) {
-		for i, lk := range links {
+	for from, pp := range v.overlay {
+		if pp == nil {
+			continue
+		}
+		for i, lk := range pp.Links {
 			if f, _ := linkedFile(v, from, lk.Target); f != "" {
-				v.extra[f] = append(v.extra[f], Ref{from, i})
+				v.extra[f] = append(v.extra[f], Ref{from, i, false})
 			}
 		}
-	}
-	for from, pp := range v.overlay {
-		if pp != nil {
-			add(from, pp.Links)
+		for i, im := range pp.Images {
+			if f, _ := linkedImage(v, from, im.Target); f != "" {
+				v.extra[f] = append(v.extra[f], Ref{from, i, true})
+			}
 		}
 	}
 	for _, r := range v.snap.unres {
 		if _, over := v.overlay[r.From]; over || v.removed[r.From] {
 			continue
 		}
-		lk := v.snap.parsed[r.From].Links[r.Idx]
-		if f, _ := linkedFile(v, r.From, lk.Target); f != "" {
+		lk := v.snap.parsed[r.From].entry(r)
+		lookup := linkedFile
+		if r.Img {
+			lookup = linkedImage
+		}
+		if f, _ := lookup(v, r.From, lk.Target); f != "" {
 			v.extra[f] = append(v.extra[f], r)
 		}
 	}
 }
 
 // Link returns the link a Ref names.
-func (v *View) Link(r Ref) Link { return v.page(r.From).Links[r.Idx] }
+func (v *View) Link(r Ref) Link { return v.page(r.From).entry(r) }
 

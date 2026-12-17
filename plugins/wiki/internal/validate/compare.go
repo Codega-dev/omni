@@ -26,7 +26,7 @@ func Validate(before, after *View, seeds []string) Result {
 			paths[s] = true
 		}
 		for _, v := range []*View{before, after} {
-			for _, r := range v.Inbound(s) {
+			for _, r := range v.InboundAll(s) {
 				if after.page(r.From) != nil {
 					paths[r.From] = true
 				}
