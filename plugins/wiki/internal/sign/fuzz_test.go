@@ -9,7 +9,7 @@ func FuzzSign(f *testing.F) {
 		"", "---\n---\n", "---\ntitle: T\nsignatures: [a@x.test]\nsigned:\n  - email: a@x.test\n---\n![x](img/one.png)\n",
 		"\xef\xbb\xbf---\r\nsigned: []\r\n---", "---\nsigned:\n- {a: 1}\nsigned: x\n---\n", "---\n- a\n---\n", "---\nsigned:",
 		"---\n\"signed\": 1\n---\n", "---\napprovers: a@x.test b@x.test\nversion: 2\n---\nbody", "a\n---\nb\n---\n",
-		"---\nsigned:\n  - [broken\n---\n", "---\r\n---\r\n", "--- \nsignatures: [a@x.test]\n---\n", "\n---\napprovers: a@x.test\n----\n", "\xef\xbb\xbf----\r\n\"signatures\": [a]\r\n--- \r\n", "---\nsignatures: [a]\n", "![a](<x y.png>) ![b](../../c.png) [r]: x",
+		"---\nsigned:\n  - [broken\n---\n", "---\r\n---\r\n", "--- \nsignatures: [a@x.test]\n---\n", "\n---\napprovers: a@x.test\n----\n", "\xef\xbb\xbf----\r\n\"signatures\": [a]\r\n--- \r\n", "---\nsignatures: [a]\n", "---\napprovers: [a]\nsigned:\n? signatures\n: [z]\n---\n", "![a](<x y.png>) ![b](../../c.png) [r]: x",
 	}
 	for _, a := range seeds {
 		for _, b := range []string{"", "---\nsignatures: [a@x.test]\nversion: 2\n---\nx"} {
@@ -36,7 +36,19 @@ func FuzzSign(f *testing.F) {
 		if ferr == nil && (len(fp) != 67 || fp[:3] != "v1:") {
 			t.Fatalf("bad fingerprint %q", fp)
 		}
+		if del := DeletionFingerprint("docs/p.md", page, all); !IsDeletion(del) || IsDeletion(fp) || ferr == nil && del[len(DeletionPrefix):] == fp[len(FingerprintPrefix):] {
+			t.Fatalf("page %q, deletion %q", fp, del)
+		}
+		change := WhoMustSign(Page{page, true}, Page{other, true})
+		if was, now := req, ParseRequirement(other); now.Status == Unknown && change.Status != Unknown ||
+			change.Status == None && (was.Status == Required || now.Status == Required) ||
+			WhoMustSign(Page{page, true}, Page{}).Status == None && was.Status == Required {
+			t.Fatalf("published %+v, draft %+v: %+v", was, now, change)
+		}
 		if out, err := WriteSigned(page, entries); err == nil {
+			if after := ParseRequirement(out); req.Status != Unknown && (!after.same(req)) {
+				t.Fatalf("the signers changed by write from %+v to %+v\n in: %q", req, after, page)
+			}
 			if string(Strip(out)) != string(stripped) {
 				t.Fatalf("Strip changed by write\n in: %q\nout: %q", page, out)
 			}

@@ -117,19 +117,24 @@ func parseSignRequest(st backend.MetaState) (signRequest, error) {
 }
 
 // How a draft changes a page (signPage.Change), beyond git's A and M.
-const changedImage = "image"
+const (
+	changedImage   = "image"
+	changedDeleted = "D"
+)
 
 // signPage is one page a draft changes, with who must sign it and who has.
 type signPage struct {
 	Path string
-	// Change is A, M or changedImage: the draft changes an image the page
-	// shows and not the page itself.
+	// Change is A, M, changedDeleted, or changedImage: the draft changes an image
+	// the page shows and not the page itself.
 	Change      string
 	Requirement sign.Requirement
 	// Source, Version (the page's own version key) and Fingerprint are read
 	// only for a page that needs signatures or whose requirement cannot be
 	// read. Fingerprint is "" when it cannot be made, and Problem says why;
-	// nobody can sign the page then and no signature counts.
+	// nobody can sign the page then and no signature counts. For a page the
+	// draft deletes, Source is nil, Version is the published page's and
+	// Fingerprint is the deletion's.
 	Source      []byte
 	Version     string
 	Fingerprint string
@@ -182,7 +187,8 @@ func (d *draftSigns) satisfied() bool {
 	return true
 }
 
-// missing is every signer with no counting signature on some page, sorted.
+// missing is everybody who must sign some page and has not, sorted. Those of
+// whom one is enough are in groups.
 func (d *draftSigns) missing() []string {
 	var out []string
 	for _, p := range d.pages {
@@ -190,6 +196,23 @@ func (d *draftSigns) missing() []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// signGroup is a page that waits for a signature any one of Any can give.
+type signGroup struct {
+	Path string   `json:"path"`
+	Any  []string `json:"any_of"`
+}
+
+// groups are the pages that wait for a signature from one of several people.
+func (d *draftSigns) groups() []signGroup {
+	var out []signGroup
+	for _, p := range d.pages {
+		if len(p.State.MissingAnyOf) > 0 {
+			out = append(out, signGroup{Path: p.Path, Any: p.State.MissingAnyOf})
+		}
+	}
+	return out
 }
 
 // rowByID is the counted row with this id.
@@ -231,9 +254,10 @@ func nextSeq(rows []signRow, path, email string) int {
 //
 // The pages are the ones that a publish of the draft would bring with a
 // difference a signature covers: every page it adds or changes, and every page
-// showing an image it adds, changes or removes. Pages outside the signed
-// languages (sign.Scope) need nobody, and neither do deleted ones
-// (whoMustSign).
+// showing an image it adds, changes or removes; and every page it deletes whose
+// published copy names signers. Who must sign each is sign.WhoMustSign, from the
+// published and the draft copy. Pages outside the signed languages (sign.Scope)
+// need nobody.
 //
 // **Requires:** s.gate and s.val are set.
 // **Ensures:** every page, requirement and fingerprint is read from one
@@ -281,7 +305,7 @@ func (s *server) readSignPages(ctx context.Context, t draftTrees) ([]signPage, e
 			return nil, err
 		}
 		needsNone := p.Requirement.Status == sign.None
-		if p.Stray || !needsNone || p.Change != "D" && s.signs.scope.Covers(path) {
+		if p.Stray || !needsNone || p.Change != changedDeleted && s.signs.scope.Covers(path) {
 			out = append(out, p)
 		}
 	}
@@ -359,11 +383,12 @@ func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error
 	return draftTrees{}, fmt.Errorf("wiki: draft %s or the published pages kept changing while being read; try again", draft)
 }
 
-// signablePages maps each page the draft changes to how (signPage.Change, or D
-// for a page it deletes). A page shown with an image the draft changes is one:
-// the signature covers the images, so replacing one under an approved page
-// needs approval again. Both trees are asked who shows an image, because a
-// removed one is shown only in the published tree.
+// signablePages maps each page the draft changes to how (signPage.Change). A
+// page that is moved is two: deleted at its old path and new at the other,
+// because git.changes does not look for renames. A page shown with an image the
+// draft changes is one: the signature covers the images, so replacing one under
+// an approved page needs approval again. Both trees are asked who shows an
+// image, because a removed one is shown only in the published tree.
 func signablePages(t draftTrees) map[string]string {
 	files := t.tree.Files()
 	out := map[string]string{}
@@ -384,30 +409,11 @@ func signablePages(t draftTrees) map[string]string {
 	return out
 }
 
-// whoMustSign is who has to sign a page before a draft's change to it is
-// published: the one place that decides it, for the state, for signing, for
-// the drafts list and for the publish gate. published is trunk's copy and
-// draft the draft's; either may not exist. Language is not looked at here (see
-// readSignPage).
+// readSignPage reads what a page the draft changes needs (sign.WhoMustSign, the
+// one place that decides it) and what a signature on it would cover.
 //
-// Today the draft's own copy decides, and a deleted page needs nobody.
-//
-// **Known gap, waiting for the owner's decision:** whoever edits a draft can
-// take a signer off the page's list, or replace one, or delete the page, and
-// the people who signed the published page are not asked. A rule that closes it
-// belongs here, where both copies are at hand. If it asks for signatures on a
-// deletion, readSignPage must also give a deletion a fingerprint; until then
-// such a page blocks the publish.
-func whoMustSign(published, draft sign.Page) sign.Requirement {
-	_ = published // see the gap above
-	if !draft.Exists {
-		return sign.Requirement{Status: sign.None}
-	}
-	return sign.ParseRequirement(draft.Bytes)
-}
-
-// readSignPage reads what a page the draft changes needs and what a signature
-// on it would cover.
+// What is remembered as plain depends on both copies, the published one too, so
+// a page whose signers changed on trunk is looked at again.
 //
 // A page whose text and images are the published ones, and whose `signed:` key
 // alone differs, needs nobody: nothing a signature covers has changed.
@@ -429,7 +435,7 @@ func (s *server) readSignPage(ctx context.Context, t draftTrees, path, change st
 	if err != nil {
 		return p, fmt.Errorf("wiki: read %s of draft %s: %w", path, t.draft, err)
 	}
-	need := whoMustSign(published, draft)
+	need := sign.WhoMustSign(published, draft)
 	tampered := draft.Exists && sign.DiffSigned(published.Bytes, draft.Bytes).Tampered()
 	if need.Status == sign.None && !tampered {
 		s.signs.rememberPlain(versions)
@@ -441,12 +447,16 @@ func (s *server) readSignPage(ctx context.Context, t draftTrees, path, change st
 		return p, nil
 	}
 	p.Requirement = need
+	copied := draft
 	if !draft.Exists {
-		p.Problem = "the draft deletes it"
-		return p, nil
+		copied = published
 	}
-	if parsed, err := wikitree.ParsePage(path, draft.Bytes); err == nil {
+	if parsed, err := wikitree.ParsePage(path, copied.Bytes); err == nil {
 		p.Version = parsed.Meta.Version
+	}
+	if !draft.Exists {
+		p.Fingerprint = sign.DeletionFingerprint(path, published.Bytes, blobsOf(was))
+		return p, nil
 	}
 	p.Fingerprint, err = sign.Fingerprint(path, draft.Bytes, blobsOf(files))
 	var missing *sign.MissingImageError
@@ -460,6 +470,15 @@ func (s *server) readSignPage(ctx context.Context, t draftTrees, path, change st
 	if published.Exists {
 		if fp, err := sign.Fingerprint(path, published.Bytes, blobsOf(was)); err == nil && fp == p.Fingerprint {
 			p.Requirement, p.Stray = sign.Requirement{Status: sign.None}, tampered
+			return p, nil
+		}
+	}
+	if need.Status == sign.Required {
+		// A page may have lost its front matter with its signers. Then it has
+		// nowhere to name who approved that: say so before anybody signs.
+		if _, err := sign.WriteSigned(draft.Bytes, []sign.SignedEntry{{}}); err != nil {
+			p.Fingerprint = ""
+			p.Problem = "signatures can't be written in its settings: " + strings.TrimPrefix(err.Error(), "sign: ")
 		}
 	}
 	return p, nil
@@ -514,18 +533,23 @@ func signerOf(e sign.Event, why sign.Reason) signerOut {
 
 // signPageOut is one page of wiki.signatures.state.
 type signPageOut struct {
-	Path        string      `json:"path"`
-	Change      string      `json:"change"`
-	Requirement string      `json:"requirement"`
-	Why         string      `json:"why,omitempty"`
+	Path        string `json:"path"`
+	Change      string `json:"change"`
+	Requirement string `json:"requirement"`
+	Why         string `json:"why,omitempty"`
+	// Signers must all sign. AnyOf, when there are any, are the published page's
+	// signers, of whom one has to sign as well.
 	Signers     []string    `json:"signers"`
+	AnyOf       []string    `json:"any_of,omitempty"`
 	Fingerprint string      `json:"fingerprint"`
 	Problem     string      `json:"problem,omitempty"`
 	Signed      []signerOut `json:"signed"`
 	Missing     []string    `json:"missing"`
-	Stale       []signerOut `json:"stale"`
-	Satisfied   bool        `json:"satisfied"`
-	CanSign     bool        `json:"can_sign"`
+	// MissingAnyOf is AnyOf until one of them has signed.
+	MissingAnyOf []string    `json:"missing_any_of,omitempty"`
+	Stale        []signerOut `json:"stale"`
+	Satisfied    bool        `json:"satisfied"`
+	CanSign      bool        `json:"can_sign"`
 	// MinorCorrection says, for a page short of signatures, whether it could be
 	// published with the ones it already has.
 	MinorCorrection *minorOut `json:"minor_correction,omitempty"`
@@ -554,12 +578,16 @@ type signState struct {
 //
 // Request: { draft }. Answer: { available, message?, draft, head, requested,
 // requested_by?, requested_at?, satisfied, can_sign, last_title, pages,
-// minor_correction }. Each
-// page the draft changes that needs signatures, cannot be read, or was signed:
-// { path, change (A | M | image), requirement (required | unknown | none),
-// why?, signers, fingerprint, problem?, signed, missing, stale, satisfied,
-// can_sign, minor_correction? }. signed are the signatures that count; stale the ones that no
-// longer do, with a reason (page_changed, withdrawn, no_longer_required).
+// minor_correction }. Each page the draft changes that needs signatures, cannot
+// be read, or was signed: { path, change (A | M | D | image), requirement
+// (required | unknown | none), why?, signers, any_of?, fingerprint, problem?,
+// signed, missing, missing_any_of?, stale, satisfied, can_sign,
+// minor_correction? }. signers must all sign, and missing are those who have not. any_of are the published page's
+// signers when the draft keeps none of them, by replacing them, dropping the
+// list or deleting the page (change D): one of them has to sign as well, and
+// missing_any_of repeats them until one has. Nobody is in both lists. signed are
+// the signatures that count; stale the ones that no longer do, with a reason
+// (page_changed, withdrawn, no_longer_required).
 // fingerprint is what wiki.sign must be sent back. last_title is the title the
 // caller last signed with. can_sign is true when the caller is a person the
 // page is waiting for, signatures are requested, and signing can work.
@@ -604,7 +632,7 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 			continue
 		}
 		po := d.pageOut(p)
-		po.CanSign = id.Kind == "human" && d.refuse(p, id) == ""
+		po.CanSign = id.Kind == "human" && d.refuse(p, id) == "" && p.waitsFor(id)
 		out.CanSign = out.CanSign || po.CanSign
 		if !p.State.Satisfied {
 			c, err := s.correction(ctx, d, p)
@@ -619,12 +647,18 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 	return json.Marshal(out)
 }
 
+// waitsFor is false for someone who may sign p only as one of AnyOf, when one of
+// them has signed already.
+func (p *signPage) waitsFor(id plugin.Identity) bool {
+	return len(p.State.MissingAnyOf) > 0 || !slices.Contains(p.Requirement.AnyOf, sign.NormaliseEmail(id.Email))
+}
+
 func (d *draftSigns) pageOut(p *signPage) signPageOut {
 	out := signPageOut{
 		Path: p.Path, Change: p.Change, Requirement: p.Requirement.Status.String(), Why: p.Requirement.Why,
 		Signers: append([]string{}, p.Requirement.Signers...), Fingerprint: p.Fingerprint, Problem: p.Problem,
 		Signed: []signerOut{}, Missing: append([]string{}, p.State.Missing...), Stale: []signerOut{},
-		Satisfied: p.State.Satisfied,
+		Satisfied: p.State.Satisfied, AnyOf: p.Requirement.AnyOf, MissingAnyOf: p.State.MissingAnyOf,
 	}
 	for _, e := range p.State.Counting {
 		out.Signed = append(out.Signed, signerOf(e, ""))
@@ -651,6 +685,9 @@ type signHistoryRow struct {
 	AuthTime    string    `json:"auth_time,omitempty"`
 	RefersTo    string    `json:"refers_to,omitempty"`
 	Comment     string    `json:"comment,omitempty"`
+	// Deletion is true when the row is about deleting the page, not about what
+	// it says.
+	Deletion bool `json:"deletion,omitempty"`
 	// Recorded is false for a row left behind by a failure part way through
 	// recording several. It never counted as a signature.
 	Recorded bool `json:"recorded"`
@@ -662,9 +699,11 @@ type signHistoryRow struct {
 // Request: { path }. Answer: { available, message?, rows, truncated }. A row is
 // { id, kind (signed | withdrawn | published | corrected), draft, repo?, email,
 // name, title, meaning?, at, fingerprint, page_version, draft_commit,
-// trunk_commit?, auth_method?, auth_time?, refers_to?, comment?, recorded }.
-// comment is the reason a person gave. truncated is true when there are more
-// than maxSignHistory rows. A page that was renamed has its earlier rows under
+// trunk_commit?, auth_method?, auth_time?, refers_to?, comment?, deletion?,
+// recorded }. comment is the reason a person gave. deletion is true on a
+// signature that approved deleting the page, and on its withdrawal or publish;
+// they are under the deleted page's path, which the request still accepts.
+// truncated is true when there are more than maxSignHistory rows. A page that was renamed has its earlier rows under
 // its old path.
 //
 // **Requires:** path a clean repo-relative path; the git backend.
@@ -703,7 +742,7 @@ func (s *server) signaturesHistory(ctx context.Context, body []byte) ([]byte, er
 		h := signHistoryRow{
 			signerOut: signerOf(r.event(), ""), Kind: r.Kind, Draft: r.Draft, Repo: r.Repo, PageVersion: r.PageVersion,
 			DraftCommit: r.DraftCommit, TrunkCommit: r.TrunkCommit, AuthMethod: r.AuthMethod,
-			RefersTo: r.RefersTo, Comment: r.Reason, Recorded: whole[r.ID],
+			RefersTo: r.RefersTo, Comment: r.Reason, Recorded: whole[r.ID], Deletion: sign.IsDeletion(r.Fingerprint),
 		}
 		if r.AuthTime != nil {
 			h.AuthTime = r.AuthTime.UTC().Format(time.RFC3339)

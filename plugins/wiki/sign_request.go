@@ -51,9 +51,11 @@ type signEmail struct {
 // email the people it waits for.
 //
 // Request: { draft }. Answer: { draft, requested: true, requested_by,
-// requested_at, missing, emails: [{email, status: sent | failed | recent,
-// error?}] }. missing is everybody who has still to sign; emails leaves out the
-// caller, who knows.
+// requested_at, missing, any_of?: [{path, any_of}], emails: [{email, status:
+// sent | failed | recent, error?}] }. missing is everybody who has still to
+// sign. any_of are the pages that also wait for one signature from a group, the
+// published page's signers; the whole group is emailed, and told that one of
+// them is enough. emails leaves out the caller, who knows.
 //
 // The request is stored in the draft's details first, with compare-and-swap,
 // so an email that fails never loses it: the answer says who was not reached,
@@ -81,7 +83,13 @@ func (s *server) signaturesRequest(ctx context.Context, body []byte) ([]byte, er
 		return nil, err
 	}
 	caller, _ := plugin.IdentityFromContext(ctx)
-	missing := d.missing()
+	missing, groups := d.missing(), d.groups()
+	ask := slices.Clone(missing)
+	for _, g := range groups {
+		ask = append(ask, g.Any...)
+	}
+	slices.Sort(ask)
+	ask = slices.Compact(ask)
 	now := time.Now().UTC()
 	stamp := now.Format(time.RFC3339Nano)
 	var emails []signEmail
@@ -92,7 +100,7 @@ func (s *server) signaturesRequest(ctx context.Context, body []byte) ([]byte, er
 		if changed {
 			r.Status, r.By, r.At = signRequested, by, now.Format(time.RFC3339)
 		}
-		for _, e := range missing {
+		for _, e := range ask {
 			if e == sign.NormaliseEmail(caller.Email) {
 				continue
 			}
@@ -121,8 +129,9 @@ func (s *server) signaturesRequest(ctx context.Context, body []byte) ([]byte, er
 		RequestedBy string      `json:"requested_by"`
 		RequestedAt string      `json:"requested_at"`
 		Missing     []string    `json:"missing"`
+		AnyOf       []signGroup `json:"any_of,omitempty"`
 		Emails      []signEmail `json:"emails"`
-	}{draft, true, req.By, req.At, append([]string{}, missing...), append([]signEmail{}, emails...)})
+	}{draft, true, req.By, req.At, append([]string{}, missing...), groups, append([]signEmail{}, emails...)})
 }
 
 // signaturesUnrequest is wiki.signatures.unrequest: nobody can sign the draft
@@ -296,18 +305,43 @@ func (s *server) emailSigners(ctx context.Context, d *draftSigns, to []string, b
 	return out
 }
 
-// signMail is the email one signer gets.
+// signMail is the email one signer gets. Pages that need this very person come
+// first, then those that need one of several people, with what the draft does to
+// the page and who the others are.
 func signMail(d *draftSigns, addr, name, by string) (subject, text string) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s asks you to sign the draft %q in the wiki.\n\nPages that need your signature:\n", by, name)
-	for _, p := range d.pages {
+	fmt.Fprintf(&b, "%s asks you to sign the draft %q in the wiki.\n", by, name)
+	var own, group []string
+	for i := range d.pages {
+		p := &d.pages[i]
 		if slices.Contains(p.State.Missing, addr) {
-			fmt.Fprintf(&b, "- %s\n", p.Path)
+			own = append(own, "- "+p.Path+"\n")
 		}
+		if slices.Contains(p.State.MissingAnyOf, addr) {
+			group = append(group, fmt.Sprintf("- %s: the draft %s. Any one of: %s\n", p.Path, p.groupWhy(), strings.Join(p.State.MissingAnyOf, ", ")))
+		}
+	}
+	if len(own) > 0 {
+		b.WriteString("\nPages that need your signature:\n" + strings.Join(own, ""))
+	}
+	if len(group) > 0 {
+		b.WriteString("\nPages you are a signer of, where one signature from the current signers is enough:\n" + strings.Join(group, ""))
 	}
 	b.WriteString("\nOpen the draft in the wiki, read the pages and sign them there. " +
 		"You will be asked to sign in again when you sign.\n")
 	return "Your signature is needed: " + name, b.String()
+}
+
+// groupWhy is what a draft does to p that one of its published signers has to
+// approve.
+func (p *signPage) groupWhy() string {
+	switch {
+	case p.Change == changedDeleted:
+		return "deletes or moves the page"
+	case len(p.Requirement.Signers) > 0:
+		return "replaces all of its signers"
+	}
+	return "removes all of its signers"
 }
 
 // releaseFailed forgets the claimed time of every email that failed, so asking

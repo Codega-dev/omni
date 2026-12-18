@@ -20,6 +20,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni/plugin"
 )
 
 // The publish gate against the git plugin's own code and real repositories.
@@ -736,4 +737,167 @@ func TestE2E_MinorCorrection(t *testing.T) {
 		t.Errorf("rows %+v", rows)
 	}
 	g.wantGone(t)
+}
+
+// remove saves the deletion of pages to the draft "sop", with new files.
+func (g *gitRig) remove(t *testing.T, files map[string]string, paths ...string) {
+	t.Helper()
+	req := map[string]any{"message": "Move things", "draft_name": "sop"}
+	if g.show(sopBranch, "home.md") != "" {
+		req = map[string]any{"message": "Move things", "draft": "sop"}
+	}
+	var list, gone []map[string]any
+	for p, c := range files {
+		list = append(list, map[string]any{"path": p, "source": c, "base_version": g.version(t, p)})
+	}
+	for _, p := range paths {
+		gone = append(gone, map[string]any{"path": p, "base_version": g.version(t, p)})
+	}
+	req["files"], req["deletes"] = list, gone
+	var out manyOut
+	if err := call(as(cam), g.s.saveMany, req, &out); err != nil || out.Status != statusSaved {
+		t.Fatalf("save: %+v, %v", out, err)
+	}
+}
+
+// TestE2E_MovedPage moves a signed page, which git itself calls a rename, while
+// trunk replaces its picture: one of its signers approves that it goes, after
+// the change and not before it, both approve the new page, and both are on the
+// record.
+func TestE2E_MovedPage(t *testing.T) {
+	t.Parallel()
+	g := newGitRig(t, startFiles())
+	g.remove(t, map[string]string{"guides/z.md": longA("First step.", "Last step.")}, "guides/a.md")
+	if stat := g.run(t, g.origin, "diff", "--name-status", "-M", "main", sopBranch); !strings.HasPrefix(stat, "R100") {
+		t.Fatalf("git sees no rename: %s", stat)
+	}
+	before := g.main(t)
+	refused := func(want string) publishOutcome {
+		t.Helper()
+		out, err := g.publish(nil)
+		if err != nil || out.Status != statusUnsigned || out.waiting() != want || g.main(t) != before {
+			t.Fatalf("publish: %+v, %v", out, err)
+		}
+		return out
+	}
+	refused("guides/a.md:/ana@example.com,ben@example.com guides/z.md:ana@example.com,ben@example.com/")
+	g.signAll(t, "guides/z.md")
+	refused("guides/a.md:/ana@example.com,ben@example.com")
+	g.sign(t, ben, "guides/a.md")
+
+	g.push(t, "New picture", map[string]string{"guides/pic.png": "pic two"})
+	before = g.main(t)
+	// First the deletion, which the change on trunk outdates as it is; then, with
+	// trunk merged into the draft, the page that shows the picture.
+	for _, step := range []struct {
+		waits, path string
+		who         []plugin.Identity
+	}{
+		{"guides/a.md:/ana@example.com,ben@example.com", "guides/a.md", []plugin.Identity{ana}},
+		{"guides/z.md:ana@example.com,ben@example.com/", "guides/z.md", []plugin.Identity{ana, ben}},
+	} {
+		if out := refused(step.waits); out.Unsigned[0].Reason != unsignedPublishedChanged {
+			t.Errorf("%+v", out.Unsigned)
+		}
+		for _, who := range step.who {
+			g.sign(t, who, step.path)
+		}
+	}
+	g.mustPublish(t, nil)
+	g.wantSigned(t, "guides/z.md")
+	if g.show("main", "guides/a.md") != "" {
+		t.Error("the old path is still there")
+	}
+	if got := strings.Join(g.recorded(sign.KindPublished), "|"); got != "guides/a.md cam@example.com>ana@example.com|guides/z.md cam@example.com>ana@example.com|guides/z.md cam@example.com>ben@example.com" {
+		t.Errorf("published rows %s", got)
+	}
+	g.wantGone(t)
+}
+
+// TestE2E_DeletionMeetsAnEdit deletes a page whose text trunk changes meanwhile.
+// With the deletion signed again git still cannot merge the two, so the publish
+// answers the conflict; the way on is to take trunk's page into the draft, and
+// to delete it in another one.
+func TestE2E_DeletionMeetsAnEdit(t *testing.T) {
+	fullOnly(t)
+	t.Parallel()
+	g := newGitRig(t, startFiles())
+	g.remove(t, map[string]string{"free.md": page("Free", "")}, "guides/a.md")
+	g.request(t, cam)
+	g.sign(t, ana, "guides/a.md")
+	edited := longA("First step.", "Last step, edited.")
+	g.push(t, "An edit", map[string]string{"guides/a.md": edited})
+	if out, err := g.publish(nil); err != nil || out.why() != "guides/a.md:published_changed" {
+		t.Fatalf("publish: %+v, %v", out, err)
+	}
+	g.sign(t, ana, "guides/a.md")
+	out, err := g.publish(nil)
+	if err != nil || out.Status != statusConflict || len(out.Files) != 1 || out.Files[0].Path != "guides/a.md" || out.Files[0].DraftVersion != "" || g.show("main", "guides/a.md") != edited {
+		t.Fatalf("publish: %+v, %v", out, err)
+	}
+	g.draft(t, map[string]string{"guides/a.md": edited})
+	g.mustPublish(t, nil)
+	if g.show("main", "guides/a.md") != edited || g.show("main", "free.md") == "" {
+		t.Error("the rest of the draft did not land, or the page changed")
+	}
+}
+
+// TestE2E_MergeCannotDropASignedPage looks for a page lost to the way git merges
+// rather than to the draft's own change. In each case the draft does something
+// to pages nobody signs, and trunk meanwhile makes one of them, or a neighbour,
+// a signed page. Trunk's page must still be there with its signers, or the
+// publish refused.
+func TestE2E_MergeCannotDropASignedPage(t *testing.T) {
+	fullOnly(t)
+	t.Parallel()
+	long := func(title string) string {
+		return page(title, "One "+title+".\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.")
+	}
+	withList := func(s string) string {
+		return strings.Replace(s, "\n---\n", "\nsignatures:\n  - ana@example.com\n---\n", 1)
+	}
+	free := map[string]string{"home.md": page("Home", ""), "free/a.md": long("A"), "free/b.md": long("B"), "free/c.md": long("C")}
+	for name, tc := range map[string]struct {
+		files   map[string]string
+		gone    []string
+		push    map[string]string
+		protect []string // any of these must be on main with its signer
+	}{
+		"folder moved, a signed page added to it": {
+			files: map[string]string{"moved/a.md": long("A"), "moved/b.md": long("B"), "moved/c.md": long("C")}, gone: []string{"free/a.md", "free/b.md", "free/c.md"},
+			push: map[string]string{"free/new.md": withList(long("New"))}, protect: []string{"free/new.md"},
+		},
+		"deleted, and renamed and signed on trunk": {
+			gone: []string{"free/a.md"}, push: map[string]string{"free/a.md": "", "free/z.md": withList(long("A"))}, protect: []string{"free/z.md"},
+		},
+		"moved, and signed on trunk": {
+			files: map[string]string{"moved/a.md": long("A")}, gone: []string{"free/a.md"},
+			push: map[string]string{"free/a.md": withList(long("A"))}, protect: []string{"free/a.md"},
+		},
+		"deleted, and signed on trunk": {
+			gone: []string{"free/a.md"}, push: map[string]string{"free/a.md": withList(long("A"))}, protect: []string{"free/a.md"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGitRig(t, free)
+			g.remove(t, tc.files, tc.gone...)
+			g.push(t, "Meanwhile", tc.push)
+			for range 2 { // and again, from wherever the first left the draft
+				out, err := g.publish(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("%s %s", out.Status, out.waiting())
+				for _, p := range tc.protect {
+					if got := g.show("main", p); !strings.Contains(got, "ana@example.com") {
+						t.Fatalf("%s is %q after %+v", p, got, out)
+					}
+				}
+				if out.Status == statusPublished {
+					break
+				}
+			}
+		})
+	}
 }

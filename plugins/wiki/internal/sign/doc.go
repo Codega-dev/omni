@@ -1,7 +1,7 @@
 // Package sign holds the rules of the wiki's electronic signatures as pure
-// functions: who must sign a page, what a signature covers, who has signed,
-// how the page's `signed:` block is read and written, and when a publisher may
-// keep a published page's signatures across a minor correction.
+// functions: who must sign a page or a change to one, what a signature covers,
+// who has signed, how the page's `signed:` block is read and written, and when a
+// publisher may keep a published page's signatures across a minor correction.
 //
 // Nothing here reads a clock, a file, a repository or the network. Callers pass
 // page bytes, a lookup of image blob ids and event rows, and get answers back.
@@ -20,6 +20,10 @@
 //
 // **invariant:** A requirement that cannot be read is Unknown, never None.
 // Callers must treat Unknown as blocking.
+//
+// **invariant:** A published page loses a signer, or is deleted, only with the
+// signature of someone it names (WhoMustSign). A signature on a page and one on
+// its deletion have different fingerprints, whatever the page holds.
 //
 // **invariant:** The fingerprint of a page is the same before and after
 // WriteSigned, and Strip(WriteSigned(p, e)) equals Strip(p): the `signed:` key

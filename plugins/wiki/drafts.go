@@ -111,8 +111,12 @@ type rowSigns struct {
 	// them. It is not an error in the draft and is never counted in errors.
 	Waiting bool `json:"waiting"`
 	// People is how many different people still have to sign. It can be 0 while
-	// Waiting, when who must sign a page cannot be read.
+	// Waiting, when who must sign a page cannot be read or only AnyOf is short.
 	People int `json:"people"`
+	// AnyOf is how many pages wait for one signature that any of several people
+	// can give: a signer of a published page whose signers the draft drops, or
+	// which it deletes. They are not counted in People.
+	AnyOf int `json:"any_of,omitempty"`
 }
 
 // checkedDraft is what the list keeps of a draft: the (head, trunk) pair it
@@ -333,7 +337,7 @@ func (s *server) addSignatures(ctx context.Context, rows []draftRow, drafts []ba
 			}
 		}
 		d.derive()
-		rows[i].Signatures = &rowSigns{Needed: true, Waiting: !d.satisfied(), People: len(d.missing())}
+		rows[i].Signatures = &rowSigns{Needed: true, Waiting: !d.satisfied(), People: len(d.missing()), AnyOf: len(d.groups())}
 	}
 }
 

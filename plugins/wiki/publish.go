@@ -160,7 +160,8 @@ type publishOutcome struct {
 // Request: { draft, message?, statuses?, minor_correction? }. The gate
 // validates the draft at its head against trunk (checkDraft) and refuses when
 // publishing would add any new error. It then requires every signature the
-// draft's pages need (signaturesGate), on what will actually reach trunk, and
+// draft's changes need (signaturesGate), a page that loses its signers or is
+// deleted included (sign.WhoMustSign), on what will actually reach trunk, and
 // writes them to the pages' `signed:` keys in a commit to the draft. Last it
 // calls git.publish pinned to the two commits it looked at (expect_head,
 // expect_trunk), so no later save or publish slips in. When trunk moved in
@@ -173,7 +174,7 @@ type publishOutcome struct {
 // Answers: a landed publish is {ok: true, status: "published", draft, commit,
 // unrecorded?, message?}. With statuses: true every refusal is data too:
 // {status: "invalid", new_errors, diagnostics, counts}, {status: "unsigned",
-// unsigned: [{path, reason, message, missing, correction?}]}, {status: "moved",
+// unsigned: [{path, reason, message, missing, any_of?, correction?}]}, {status: "moved",
 // head} (a save landed after validation; review it and publish again),
 // {status: "trunk_moved", trunk}, or {status: "conflict", trunk, files: [{path,
 // base_version, draft_version, trunk_version}]}. Without it (clients that

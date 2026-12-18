@@ -1,6 +1,7 @@
 package sign
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -18,7 +19,7 @@ const (
 	Unknown Status = iota
 	// None: the page asks for no signatures.
 	None
-	// Required: the page names at least one signer.
+	// Required: somebody has to sign.
 	Required
 )
 
@@ -33,12 +34,19 @@ func (s Status) String() string {
 	return "unknown"
 }
 
-// Requirement is who must sign a page.
+// Requirement is who must sign a page, or a change to one (see WhoMustSign).
+//
+// **invariant:** nobody is in both Signers and AnyOf, and both are empty unless
+// Status is Required.
 type Requirement struct {
 	Status Status
-	// Signers are the normalised, de-duplicated, sorted email addresses of
-	// the signers; empty unless Status is Required.
+	// Signers must all sign. They are normalised, de-duplicated, sorted email
+	// addresses.
 	Signers []string
+	// AnyOf, when it is not empty, are people of whom at least one must sign as
+	// well, in the same form: the signers of the published page, when the draft
+	// keeps none of them. ParseRequirement never sets it.
+	AnyOf []string
 	// Why says what could not be read, for Unknown; empty otherwise.
 	Why string
 }
@@ -46,6 +54,11 @@ type Requirement struct {
 // Blocks reports whether publishing must wait: signers are required or the
 // requirement cannot be read.
 func (r Requirement) Blocks() bool { return r.Status != None }
+
+// same reports whether two requirements ask for the same people.
+func (r Requirement) same(o Requirement) bool {
+	return r.Status == o.Status && slices.Equal(r.Signers, o.Signers) && slices.Equal(r.AnyOf, o.AnyOf)
+}
 
 // ParseRequirement reads who must sign page from its front matter.
 //
@@ -62,7 +75,22 @@ func (r Requirement) Blocks() bool { return r.Status != None }
 // exactly "---" (trailing spaces, extra dashes, blank lines before the opening,
 // no closing line), are Unknown with a reason. Prose that merely mentions the
 // key after a thematic break is None.
+//
+// The answer is the same with and without the page's `signed:` key, which no
+// signature covers and the publish gate replaces: a page whose key hides a
+// signers key, or a value one refers to, is Unknown.
 func ParseRequirement(page []byte) Requirement {
+	r := parseSigners(page)
+	if bare := Strip(page); r.Status != Unknown && len(bare) != len(page) {
+		if !r.same(parseSigners(bare)) {
+			return Requirement{Why: "the signers depend on what is in signed:"}
+		}
+	}
+	return r
+}
+
+// parseSigners is ParseRequirement for the page exactly as it is.
+func parseSigners(page []byte) Requirement {
 	l := split(page)
 	if !l.has {
 		if namesSignersInBlock(l.rest, false) {

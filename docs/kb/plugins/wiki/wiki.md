@@ -180,10 +180,11 @@ plugin for storage, with the server authenticating the hop.
   broken draft never fails the list. `pushed` is false while the
   draft's newest commit is not yet on origin. `mine` keeps drafts whose
   creator or assignee is the caller (email, else user id; case-insensitive).
-  Readers can list. `signatures` is `{ needed, waiting, people }`: whether a page
-  needs signatures, whether the draft waits for any, and how many different people
-  still have to sign (0 while waiting when who must sign cannot be read); `null`
-  when it could not be read. Who must sign what is cached with `errors`, and each
+  Readers can list. `signatures` is `{ needed, waiting, people, any_of? }`: whether a
+  page needs signatures, whether the draft waits for any, how many different people
+  still have to sign (0 while waiting when who must sign cannot be read, or only
+  `any_of` is short), and how many pages wait for one signature from a published
+  page's signers, any of whom will do; `null` when it could not be read. Who must sign what is cached with `errors`, and each
   draft's request by the version of its details. Who has signed is read every time,
   in one query for all the drafts listed.
 - `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
@@ -230,7 +231,7 @@ plugin for storage, with the server authenticating the hop.
   harmless reload; the draft and its details are deleted. With `statuses:
   true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
   `counts`), `unsigned` (`unsigned: [{path, reason, message, missing,
-  correction?}]`), `moved` (`head`: a save landed after validation; review it and
+  any_of?, correction?}]`; `any_of` are people of whom one still has to sign), `moved` (`head`: a save landed after validation; review it and
   publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
   [{path, base_version, draft_version, trunk_version}]`, each version readable
   with `wiki.page {version}`, so a client resolves the conflict in the draft
@@ -251,9 +252,13 @@ plugin for storage, with the server authenticating the hop.
   of one's own drafts).
 - `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
   requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
-  pages, minor_correction }`. Each page is `{ path, change (A | M | image), requirement (required |
-  unknown | none), why?, signers, fingerprint, problem?, signed, missing, stale,
-  satisfied, can_sign, minor_correction? }`. `signed` are the signatures that count and `stale` the
+  pages, minor_correction }`. Each page is `{ path, change (A | M | D | image), requirement (required |
+  unknown | none), why?, signers, any_of?, fingerprint, problem?, signed, missing,
+  missing_any_of?, stale, satisfied, can_sign, minor_correction? }`. `signers` must
+  all sign, and `missing` are those who have not. `any_of` are the published page's
+  signers when one of them has to sign as well (see
+  [Losing a signer](#losing-a-signer-or-a-page)), and `missing_any_of` repeats them
+  until one has; nobody is in both lists. `signed` are the signatures that count and `stale` the
   ones that no longer do, each `{ id, email, name, title, meaning, at,
   fingerprint, reason? }` with `reason` one of `page_changed`, `withdrawn` or
   `no_longer_required`. `can_sign` is about the caller; `last_title` is the title
@@ -263,16 +268,18 @@ plugin for storage, with the server authenticating the hop.
   would accept it, and if not why. Pages that need nobody are left out.
 - `wiki.signatures.request { draft }` — editors: open the draft for signing and
   email the people it waits for. `{ draft, requested: true, requested_by,
-  requested_at, missing, emails: [{ email, status: sent | failed | recent, error?
-  }] }`.
+  requested_at, missing, any_of?: [{ path, any_of }], emails: [{ email, status: sent
+  | failed | recent, error? }] }`. The whole of an `any_of` group is emailed, and
+  told that one signature is enough.
 - `wiki.signatures.unrequest { draft }` — editors: `{ draft, requested: false }`.
   Nobody can sign until signatures are asked for again; the ones given stay.
 - `wiki.signatures.history { path }` — `{ available, message?, rows, truncated }`:
   everything recorded about a page in every draft, newest first, at most 500
-  rows. A renamed page has its earlier rows under its old path. `recorded: false`
+  rows. A renamed page has its earlier rows under its old path, and a deleted one
+  keeps them: `deletion: true` marks the rows about deleting it. `recorded: false`
   marks a row left by a failure part way through a batch; it never counted.
 - `wiki.sign { draft, title, pages: [{ path, fingerprint }] }` — the caller
-  approves those pages. Needs a [fresh sign-in](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+  approves those pages, or the deletion of those the draft deletes. Needs a [fresh sign-in](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
   `{ status: "signed", draft, head, moved?, pages: [{ path, fingerprint, id, at,
   already?, counts }] }`, or with nothing recorded `{ status, draft, head, pages:
   [{ path, fingerprint, reason, message }] }` listing the pages that failed.
@@ -317,7 +324,8 @@ follows the change.
 ## Electronic signatures
 
 A page whose front matter names signers (`signatures:`, alias `approvers:`) has to
-be approved by each of them when a draft changes it. The rules are
+be approved by each of them when a draft changes it, and cannot lose them, or be
+deleted, without one of them. The rules are
 `plugins/wiki/internal/sign`; the handlers are `sign_state.go`,
 `sign_handlers.go` and `sign_request.go`; the publish gate's part is
 `sign_gate.go` and `publish_record.go`.
@@ -329,26 +337,31 @@ picture under an approved page needs approval again. Where
 first one are signed; the rest are translations. A page whose text and images are
 the published ones again needs nobody.
 
-One function, `whoMustSign`, decides who has to sign a change, from the published
-and the draft copy of the page. **Open decision:** today the draft's own copy
-decides and a deleted page needs nobody, so whoever edits a draft can take a signer
-off the list, or delete the page, without the people who signed it being asked.
+One function, `sign.WhoMustSign`, decides who has to sign a change, from the
+published and the draft copy of the page. The published copy is trunk's as it is
+now, read at the same commit as everything else, never as it was when the draft
+began.
 
 **What a signature covers.** The page's exact bytes without its `signed:` key, and
 the version of each repository image it shows, as one fingerprint (`v1:...`).
 Saving the page, or swapping an image, gives a new fingerprint, and the old
-signatures stop counting without anything being updated.
+signatures stop counting without anything being updated. A signature on a deletion
+has a fingerprint of its own (`deletion-v1:...`), over the page's path, the
+published page's exact bytes (`signed:` included) and the images it shows. A change
+to the published page ends it, and it never counts as a signature on a page, nor the
+other way round.
 
 **Signing.** The client shows the page, then sends back the fingerprint
 `wiki.signatures.state` answered with a [signing proof](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
 The proof says who and when; the handler checks what. It reads every page from
 one snapshot of the draft, and each must need this caller's signature and have
-exactly the fingerprint sent, or nothing is recorded for any page. A proof is used
+exactly the fingerprint sent, or nothing is recorded for any page. For a page with
+`change: "D"` the client shows the published page, and says that it goes. A proof is used
 up even by a refusal, so check the state before asking for the sign-in. The name
 and address are the account's (an account with no name is refused), the title is
-the request's, and the meaning is always `approved`. Being named on the page is
-the only thing that lets a person sign it: no role does, so readers hold
-`wiki.sign` and publishers cannot sign for anyone.
+the request's, and the meaning is always `approved`. Being named, on the draft's
+copy of the page or in its `any_of`, is the only thing that lets a person sign it: no
+role does, so readers hold `wiki.sign` and publishers cannot sign for anyone.
 
 **Asking.** Nobody can sign until an editor asks. Asking is refused while the
 draft has new errors (fixing one clears every signature), when no page needs a
@@ -359,10 +372,52 @@ one per person, to everyone still to sign except the person asking. A failed ema
 is reported and tried again at the next ask. Asking again emails only people still
 missing, and nobody more than once in ten minutes.
 
+### Losing a signer or a page
+
+| The draft | Who has to sign |
+|---|---|
+| Adds signers, or only spells or orders the list differently, or moves it between `signatures:` and `approvers:` | Everyone on the draft's list |
+| Removes or replaces some of the published signers | Everyone on the draft's list. A published signer who stays is among them, so nothing more is asked |
+| Replaces all of them | Everyone on the draft's list, and any one of the published signers |
+| Drops the list, or empties it | Any one of the published signers |
+| Deletes the page | Any one of the published signers |
+| Moves or renames it, also out of the signed languages | Any one of the published signers for the old path; everyone on the new page's list for the new one |
+
+- The person who approved it is on the published page's `signed:` block with the
+  others, though its list no longer names them. A deletion leaves no block; its rows
+  are in the history of the old path.
+- **invariant:** a published page loses a signer, or goes, only with the signature of
+  someone it names, made for exactly that change. `minor_correction` cannot do
+  either.
+- **A published list that cannot be read** names nobody who could be asked. A draft
+  that gives the page a list that can be read is published on the signatures of the
+  people on it. One that drops the list or deletes the page is `undetermined` until
+  then. It is no way to shed a signer: the gate publishes no page whose list it cannot
+  read, nor one whose list would become unreadable with `signed:` in place, so such a
+  page was there before signatures or was pushed past the wiki.
+- A draft that removes a page's whole front matter leaves nowhere for `signed:`, so
+  the page cannot be signed. Keep the block, without the list.
+- When trunk has changed the text of a page the draft deletes, git cannot merge the
+  two and the publish answers `conflict`. Save the published text to the draft to
+  keep the page, and delete it in another draft.
+- A page that no longer names signers keeps the `signed:` block of its last approval
+  when it is edited later. The block's fingerprint says it is about the older text.
+
+**When every signer of a page has left.** Nobody can then replace the list or delete
+the page through the wiki, and no role changes that, publishers and `system_admin`
+included. An operator can change the page past the wiki: with a commit pushed to the
+repository's main branch, or by landing a draft with the git plugin's own
+`git.publish`, which needs `git_writer`, `git_publisher` or `system_admin`. Neither
+looks at signatures, and neither leaves a row in `WikiSignatures`: the only record is the git
+commit, so say in its message who decided it. Put a list with people who are still
+there on the page, and the wiki's rules apply again from then on. Better not to get
+there: name two signers, and replace a person before their account goes.
+
 ### The signed block
 
 A published page lists its signatures under `signed:` in its front matter: `email`,
-`name`, `title`, `signed_at`, `meaning` and `fingerprint` per person. Only the
+`name`, `title`, `signed_at`, `meaning` and `fingerprint` per person. It can name
+someone the page's list does not: the former signer who approved that. Only the
 publish gate writes that key.
 
 - A save that changes, reformats, removes or adds it is refused (`signed_changed`).
@@ -383,7 +438,9 @@ two. If trunk changed the page, or an image on it, after the draft branched, tho
 differ, and a clean merge could put text nobody signed under their names. So the gate
 lets git merge trunk into the draft first, and looks at the result. A page whose
 signatures no longer match is refused with the reason `published_changed`. The draft
-then holds both changes, ready to be read and signed again.
+then holds both changes, ready to be read and signed again. A deletion that was
+signed before trunk changed the page is refused with the same reason, before any
+merge.
 
 `reason` is `missing` (people still have to sign), `published_changed`,
 `undetermined` (who must sign, or what the page shows, cannot be read) or
@@ -398,7 +455,7 @@ The steps of a publish, each followed by a fresh look at everything:
 | 2. Write every `signed:` key in one commit to the draft | The keys are there; the next publish finds them right, or writes them again |
 | 3. Note in the draft's details (`publish.json`) what is to be recorded | Nothing is published; the next publish replaces the note |
 | 4. `git.publish`, pinned to the draft and trunk commits just looked at, keeping the draft | The page is published, signed. Publishing again sees that it landed, and goes on with 5 |
-| 5. Record a `published` row per signature | Publishing again finds the rows and goes on with 6 |
+| 5. Record a `published` row per signature, a deletion's included | Publishing again finds the rows and goes on with 6 |
 | 6. Delete the draft | Done |
 
 The git plugin lets its writers change a draft's details, so a note is believed only
@@ -418,8 +475,8 @@ published all the same; both rows are in the record.
 
 **Minor correction.** `minor_correction: true` publishes the pages still short of
 signatures with the `signed:` block and version the published page has. Every such
-page must be published and signed by everyone it names, with its version and signers
-unchanged in the draft, or the publish is refused with the reasons per page in
+page must be published, still in the draft, and signed by everyone it names, with its
+version and signers unchanged in the draft, or the publish is refused with the reasons per page in
 `correction`. Pages that are fully signed use their new signatures. A page that was
 signed in the draft and lost that to a change on trunk is refused once, so that its
 signatures are not dropped unseen. The merge commit names the pages, and each has a
@@ -435,7 +492,8 @@ calling it tampering. An entry without a fingerprint is older than fingerprints.
 Declared in `plugins/wiki/wiki.dsl` and proposed as the plugin's schema fragment.
 Each row is an event: `kind` is `signed`, `withdrawn`, `published` or `corrected`.
 The person on a `published` or `corrected` row is the publisher; `refers_to` on a
-`published` row is the signature it published.
+`published` row is the signature it published. Rows about deleting a page are under its
+path, with a `deletion-v1:` fingerprint.
 
 - **invariant:** the plugin only inserts. It has no code that updates or deletes a
   row (`TestSignaturesAreInsertOnly`). Who has signed is worked out from the rows

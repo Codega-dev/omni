@@ -276,37 +276,6 @@ func TestGate_ForgedSigned(t *testing.T) {
 	}
 }
 
-// TestWhoMustSign_Today pins the rule as it stands while the owner decides
-// about removed signers: the draft's own list is the one that counts, and a
-// deletion needs nobody. Changing the decision changes whoMustSign and this
-// test.
-func TestWhoMustSign_Today(t *testing.T) {
-	pg := func(s string) sign.Page { return sign.Page{Bytes: []byte(s), Exists: s != ""} }
-	two, one, none := pageB, signed("B", "Do more.", "cam@example.com"), page("B", "Do more.")
-	for name, tc := range map[string]struct {
-		published, draft string
-		want             string
-	}{
-		"unchanged": {two, two, anaMail + " " + benMail}, "new": {"", two, anaMail + " " + benMail},
-		"replaced": {two, one, "cam@example.com"}, "removed": {two, none, ""}, "deleted": {two, "", ""},
-	} {
-		if got := whoMustSign(pg(tc.published), pg(tc.draft)); strings.Join(got.Signers, " ") != tc.want || (tc.want == "") != (got.Status == sign.None) {
-			t.Errorf("%s: %+v", name, got)
-		}
-	}
-
-	g := newSignRig(t)
-	was := oldSigned(t, pageB, anaMail, benMail)
-	g.repo.land("", map[string]*string{"guides/a.md": str(oldSigned(t, pageA, anaMail, benMail)), "guides/b.md": &was})
-	g.repo.newDraft("sop", "cam@example.com", map[string]*string{"guides/a.md": nil, "guides/b.md": str(strings.Replace(was, "signatures:\n  - ana@example.com\n  - ben@example.com\n", "", 1))})
-	if out := g.publish(t, nil); out.Status != statusPublished || len(g.store.all()) != 0 {
-		t.Fatalf("%+v", out)
-	}
-	if _, there := g.repo.trunk["guides/a.md"]; there {
-		t.Error("the deletion did not land")
-	}
-}
-
 // TestGate_ChangesWhilePublishing proves what happens between two of the
 // gate's steps counts: a signature withdrawn while the block is written stops
 // the publish, and so does a save.

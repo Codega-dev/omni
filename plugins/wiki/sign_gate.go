@@ -28,7 +28,8 @@ import (
 //
 // **invariant:** a publish is pinned to a draft commit and a trunk commit at
 // which every page that needs signatures had them, for the page as it then
-// reaches trunk, and held the `signed:` key made from them.
+// reaches trunk, and held the `signed:` key made from them. A deletion counts as
+// such a page when the page names signers; it leaves no key, only records.
 // **invariant:** the `signed:` key of a page a draft brings to trunk is one
 // this gate made or trunk's own, whatever the draft held.
 
@@ -39,7 +40,8 @@ const (
 	// unsignedMissing: people still have to sign it.
 	unsignedMissing unsignedReason = "missing"
 	// unsignedPublishedChanged: it was signed, and then the published page, or
-	// an image on it, changed. The draft now holds both changes, to be signed.
+	// an image on it, changed. The draft now holds both changes, to be signed;
+	// when the draft deletes the page, its deletion has to be signed again.
 	unsignedPublishedChanged unsignedReason = "published_changed"
 	// unsignedUndetermined: who must sign it, or what it shows, cannot be read.
 	unsignedUndetermined unsignedReason = "undetermined"
@@ -54,6 +56,8 @@ type unsignedPage struct {
 	Message string         `json:"message"`
 	// Missing are the people who still have to sign it.
 	Missing []string `json:"missing"`
+	// AnyOf are people of whom one has to sign it as well, when none has.
+	AnyOf []string `json:"any_of,omitempty"`
 	// Correction is why the page cannot keep its published signatures, on a
 	// publish that asked for it.
 	Correction []refusalOut `json:"correction,omitempty"`
@@ -194,7 +198,10 @@ func (r *publishRun) publishedChanged(p *signPage) bool {
 
 // unsignedOf describes a page that stops the publish.
 func (d *draftSigns) unsignedOf(p *signPage, publishedChanged bool) unsignedPage {
-	out := unsignedPage{Path: p.Path, Missing: append([]string{}, p.State.Missing...)}
+	out := unsignedPage{Path: p.Path, Missing: append([]string{}, p.State.Missing...), AnyOf: p.State.MissingAnyOf}
+	outdated := p.Change == changedDeleted && slices.ContainsFunc(p.State.Stale, func(s sign.Stale) bool {
+		return s.Reason == sign.ReasonPageChanged && sign.IsDeletion(s.Event.Fingerprint)
+	})
 	switch {
 	case p.Requirement.Status == sign.Unknown:
 		out.Reason, out.Message = unsignedUndetermined, "Who must sign the page can't be read: "+p.Requirement.Why+"."
@@ -202,14 +209,36 @@ func (d *draftSigns) unsignedOf(p *signPage, publishedChanged bool) unsignedPage
 		out.Reason, out.Message = unsignedUndetermined, "The page can't be signed: "+p.Problem+"."
 	case d.unavailable:
 		out.Reason, out.Message = unsignedUnavailable, "The page needs signatures, and signatures are unavailable until an operator applies the wiki plugin's schema."
+	case outdated:
+		out.Reason = unsignedPublishedChanged
+		out.Message = "The published page, or an image on it, changed after its deletion was signed. Ask " + p.waiting() + " to look at it and sign again."
 	case publishedChanged:
 		out.Reason = unsignedPublishedChanged
 		out.Message = "The published page, or an image on it, changed after this page was signed. That change is now in the draft: ask " +
-			strings.Join(p.State.Missing, ", ") + " to read the page and sign it again."
+			p.waiting() + " to read the page and sign it again."
 	default:
-		out.Reason, out.Message = unsignedMissing, "Waiting for "+strings.Join(p.State.Missing, ", ")+" to sign."
+		out.Reason, out.Message = unsignedMissing, "Waiting for "+p.waiting()+" to sign."
+		if len(p.State.MissingAnyOf) > 0 {
+			out.Message += " The draft " + p.groupWhy() + ", which one of its current signers has to approve."
+		}
 	}
 	return out
+}
+
+// waiting names who p still waits for: everybody who must sign, and the group
+// of whom one is enough.
+func (p *signPage) waiting() string {
+	who := strings.Join(p.State.Missing, ", ")
+	if group := p.State.MissingAnyOf; len(group) > 0 {
+		if who != "" {
+			who += " and "
+		}
+		if len(group) > 1 {
+			who += "one of "
+		}
+		who += strings.Join(group, ", ")
+	}
+	return who
 }
 
 // signaturesGate is the gate's look at signatures in one pass. Exactly one of
@@ -275,7 +304,9 @@ func (r *publishRun) refuse(status string, d *draftSigns, pages []unsignedPage) 
 }
 
 // signedOps are the writes that give every page the `signed:` key it must reach
-// trunk with, leaving out pages that have it, and the pages' paths.
+// trunk with, leaving out pages that have it, and the pages' paths. The key
+// names everybody whose signature counts, so also someone who approved that the
+// page no longer names them. A deleted page has no key to write.
 //
 // **Requires:** every page of d has its signatures or is in kept.
 // **On a page the key cannot be written to:** it is in unsigned.
@@ -289,6 +320,8 @@ func (d *draftSigns) signedOps(kept map[string][]byte) (ops []backend.CommitOp, 
 		switch {
 		case isKept:
 			page = corrected
+		case p.Change == changedDeleted:
+			continue
 		case p.Requirement.Status == sign.Required:
 			var entries []sign.SignedEntry
 			for _, e := range p.State.Counting {

@@ -37,7 +37,7 @@ const (
 	// displayed.
 	refuseChanged signRefusal = "changed"
 	// refuseNotRequired: the draft does not change the page, the page is not
-	// one that is signed, or it does not name the caller.
+	// one that is signed, or the caller is not one of those who may sign it.
 	refuseNotRequired signRefusal = "not_required"
 	// refuseNotRequested: nobody has asked for signatures on the draft.
 	refuseNotRequested signRefusal = "not_requested"
@@ -54,15 +54,17 @@ const (
 // does not change). It does not compare fingerprints: only wiki.sign has the
 // one the client displayed.
 //
-// **invariant:** being named on the page is the only thing that lets anyone
-// sign it; no role does.
+// **invariant:** being named is the only thing that lets anyone sign a page: on
+// the draft's copy, or on the published one when the draft keeps none of its
+// signers (Requirement.AnyOf). No role does. One of AnyOf may still sign after
+// another has.
 func (d *draftSigns) refuse(p *signPage, id plugin.Identity) signRefusal {
 	switch {
 	case p == nil || p.Requirement.Status == sign.None:
 		return refuseNotRequired
 	case p.Requirement.Status != sign.Required:
 		return refuseUndetermined
-	case !slices.Contains(p.Requirement.Signers, sign.NormaliseEmail(id.Email)):
+	case !slices.Contains(slices.Concat(p.Requirement.Signers, p.Requirement.AnyOf), sign.NormaliseEmail(id.Email)):
 		return refuseNotRequired
 	case d.unavailable:
 		return refuseUnavailable
@@ -147,7 +149,9 @@ type signPageRequest struct {
 // The call needs a fresh sign-in, which vouches for who and when and not for
 // what. What is bound here: every page is read from one snapshot of the draft
 // and must need this person's signature and have exactly the fingerprint the
-// client sent, so nobody signs something other than what they saw.
+// client sent, so nobody signs something other than what they saw. A page the
+// draft deletes is signed the same way: its fingerprint covers the deletion of
+// the page as it is published, and can never pass for a signature on a page.
 //
 // The name and email are the account's, never the request's. The title is the
 // request's: one line.
@@ -161,7 +165,8 @@ type signPageRequest struct {
 //
 // A save that lands after the snapshot does not make the rows wrong: they say
 // what was signed, and State compares that with the page each time. The answer
-// then has moved, with counts read again.
+// then has moved, with counts read again. So are the counts when the published
+// pages changed meanwhile.
 //
 // **Requires:** a person who signed in again at most signMaxAge ago for this
 // call; draft existing; title one line of 1 to maxSignTitle characters; 1 to
@@ -242,22 +247,22 @@ func (s *server) signPages(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.recheckMoved(ctx, &out, id)
+	s.recheckMoved(ctx, &out, d.trunk, id)
 	return json.Marshal(out)
 }
 
-// recheckMoved looks whether the draft moved since out's pages were read, and
-// then says again which of the signatures count. A failure is only logged: the
-// signatures are recorded, and an error would say they are not.
-func (s *server) recheckMoved(ctx context.Context, out *signAnswer, id plugin.Identity) {
+// recheckMoved looks whether the draft, or trunk, moved since out's pages were
+// read, and then says again which of the signatures count. A failure is only
+// logged: the signatures are recorded, and an error would say they are not.
+func (s *server) recheckMoved(ctx context.Context, out *signAnswer, trunk string, id plugin.Identity) {
 	ch, err := s.gate.Changes(ctx, out.Draft)
-	if err != nil || ch.Head == out.Head {
+	if err != nil || ch.Head == out.Head && ch.Trunk == trunk {
 		if err != nil {
 			log.Printf("wiki: draft %s after signing: %v", out.Draft, err)
 		}
 		return
 	}
-	out.Moved = true
+	out.Moved = ch.Head != out.Head
 	d, err := s.loadSigns(ctx, out.Draft)
 	if err != nil {
 		log.Printf("wiki: draft %s after signing: %v", out.Draft, err)

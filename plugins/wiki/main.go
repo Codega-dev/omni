@@ -25,7 +25,7 @@
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
-//	                                                     signatures: {needed, waiting, people}; errors is the publish gate's count of new errors, cached per (head, trunk);
+//	                                                     signatures: {needed, waiting, people, any_of?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
 //	                                                     caller's own and assigned drafts
 //	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status}], diagnostics }
@@ -45,8 +45,10 @@
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
 //	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title, minor_correction,
-//	                                                     pages: [{path, requirement, signers, fingerprint, signed, missing, stale, ...}] }
-//	wiki.signatures.request { draft }                 -> { requested: true, requested_by, requested_at, missing, emails: [{email, status, error?}] }
+//	                                                     pages: [{path, change, requirement, signers, any_of?, fingerprint, signed, missing,
+//	                                                     missing_any_of?, stale, ...}] }; one of any_of has to sign when a draft
+//	                                                     drops a published page's signers or deletes it
+//	wiki.signatures.request { draft }                 -> { requested: true, requested_by, requested_at, missing, any_of?, emails: [{email, status, error?}] }
 //	wiki.signatures.unrequest { draft }               -> { requested: false }; signatures already given stay
 //	wiki.signatures.history { path }                  -> { available, rows, truncated }; everything recorded about a page
 //	wiki.sign           { draft, title, pages: [{path, fingerprint}] } -> { status: signed | changed | not_required | not_requested |

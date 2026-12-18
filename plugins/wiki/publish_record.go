@@ -44,7 +44,8 @@ type publishRecord struct {
 
 // publishRows are the rows a publish of d is to leave: a published row for each
 // signature that counts, referring to it, and a corrected row for each page in
-// kept. The person on them is the publisher.
+// kept. A deletion's rows are under the path of the page that goes. The person on
+// them is the publisher.
 func (s *server) publishRows(ctx context.Context, d *draftSigns, kept map[string][]byte) []signRow {
 	var rows []signRow
 	id, _ := plugin.IdentityFromContext(ctx)

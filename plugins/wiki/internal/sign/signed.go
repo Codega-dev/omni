@@ -18,7 +18,8 @@ var (
 	// alone.
 	ErrNoFrontMatter = errors.New("sign: page has no front matter block")
 	// ErrUnreadable means the front matter is not a block-style YAML mapping,
-	// or the `signed:` value is not a list of mappings.
+	// the `signed:` value is not a list of mappings, or the page's signers could
+	// not be read any more with the key in place.
 	ErrUnreadable = errors.New("sign: front matter cannot be read")
 	// ErrDuplicateSigned means the block has more than one `signed:` key.
 	ErrDuplicateSigned = errors.New("sign: front matter has more than one signed key")
@@ -100,10 +101,12 @@ func ReadSigned(page []byte) ([]SignedEntry, error) {
 // mapping.
 // **Ensures:** every byte outside the key is unchanged, so the fingerprint is
 // the same, and WriteSigned(WriteSigned(p, e), e) equals WriteSigned(p, e).
+// Signers that could be read (ParseRequirement) still can, and are the same.
 //
 // **On a page with no front matter block:** returns ErrNoFrontMatter, unless
 // entries is empty, when the page comes back unchanged.
-// **On front matter that is not a block-style mapping:** returns ErrUnreadable.
+// **On front matter that is not a block-style mapping, or whose signers the key
+// would make unreadable:** returns ErrUnreadable.
 // **On more than one `signed:` key:** returns ErrDuplicateSigned.
 func WriteSigned(page []byte, entries []SignedEntry) ([]byte, error) {
 	return setSigned(page, renderSigned(entries))
@@ -152,7 +155,13 @@ func setSigned(page []byte, text string) ([]byte, error) {
 	} else {
 		l.inner = l.inner[:spans[0].start] + text + l.inner[spans[0].end:]
 	}
-	return l.join(), nil
+	out := l.join()
+	// A block of two YAML documents, say, can read well until a key is added.
+	// Published like that, its signers could be shed by the next draft.
+	if was := ParseRequirement(page); was.Status != Unknown && !was.same(ParseRequirement(out)) {
+		return nil, ErrUnreadable
+	}
+	return out, nil
 }
 
 // checkMapping reports ErrUnreadable unless inner is empty or one block-style

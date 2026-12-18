@@ -279,6 +279,7 @@ type requestOut struct {
 	RequestedBy string      `json:"requested_by"`
 	RequestedAt string      `json:"requested_at"`
 	Missing     []string    `json:"missing"`
+	AnyOf       []signGroup `json:"any_of"`
 	Emails      []signEmail `json:"emails"`
 }
 

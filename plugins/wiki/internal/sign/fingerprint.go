@@ -5,7 +5,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"hash"
+	"maps"
+	"slices"
 	"sort"
+	"strings"
 
 	"example.com/omni-plugin-wiki/internal/validate"
 )
@@ -13,6 +17,9 @@ import (
 // FingerprintPrefix starts every fingerprint this package makes, and names the
 // encoding: a change of what is covered or how it is encoded changes it.
 const FingerprintPrefix = "v1:"
+
+// DeletionPrefix is FingerprintPrefix for DeletionFingerprint.
+const DeletionPrefix = "deletion-v1:"
 
 // BlobLookup finds a repository file's blob id.
 //
@@ -57,42 +64,99 @@ func (e *MissingImageError) Error() string {
 //
 // **On an image the tree does not hold:** returns *MissingImageError.
 func Fingerprint(pagePath string, page []byte, blobs BlobLookup) (string, error) {
-	files := map[string]string{}
+	files, missing := shownImages(pagePath, page, blobs)
+	if len(missing) > 0 {
+		return "", &MissingImageError{Page: pagePath, Target: missing[0]}
+	}
+	e := newEncoder("omni-wiki-signature", "v1")
+	e.put(string(Strip(page)))
+	e.putImages(files)
+	return FingerprintPrefix + e.sum(), nil
+}
+
+// DeletionFingerprint is what a signature on the deletion of a page covers:
+// SHA-256 over the page's path, its exact bytes as published, `signed:` key
+// included, and the path and blob id of each repository image it shows. It is
+// returned as "deletion-v1:" and the lowercase hex digest.
+//
+// The encoding is Fingerprint's with a tag of its own as the first field, so
+// the two never hash the same bytes: a signature on a page cannot count as one
+// on its deletion, nor the other way round. An image the tree does not hold is
+// no error, since the page is going: after the images it holds come the number
+// of addresses that name a missing one, and those addresses, sorted.
+//
+// **Requires:** published and blobs are the page and its tree on trunk.
+// **Ensures:** the result changes when any byte of the published page, its path
+// or an image it shows changes.
+func DeletionFingerprint(pagePath string, published []byte, blobs BlobLookup) string {
+	files, missing := shownImages(pagePath, published, blobs)
+	e := newEncoder("omni-wiki-signature-deletion", "v1")
+	e.put(pagePath)
+	e.put(string(published))
+	e.putImages(files)
+	sort.Strings(missing)
+	e.count(len(missing))
+	for _, m := range missing {
+		e.put(m)
+	}
+	return DeletionPrefix + e.sum()
+}
+
+// IsDeletion reports whether a fingerprint is one of DeletionFingerprint.
+func IsDeletion(fingerprint string) bool { return strings.HasPrefix(fingerprint, DeletionPrefix) }
+
+// shownImages are the repository images a page shows, as path to blob id, and
+// the addresses, in document order, that name an image the tree does not hold.
+func shownImages(pagePath string, page []byte, blobs BlobLookup) (files map[string]string, missing []string) {
+	files = map[string]string{}
 	for _, im := range validate.Parse(page).Images {
 		file, named := validate.ResolveImage(func(p string) bool { return blobOf(blobs, p) != "" }, pagePath, im.Target)
-		if !named {
-			continue
+		switch {
+		case !named:
+		case file == "":
+			missing = append(missing, im.Target)
+		default:
+			files[file] = blobOf(blobs, file)
 		}
-		if file == "" {
-			return "", &MissingImageError{Page: pagePath, Target: im.Target}
-		}
-		files[file] = blobOf(blobs, file)
 	}
-	paths := make([]string, 0, len(files))
-	for p := range files {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-
-	h := sha256.New()
-	put := func(b []byte) {
-		var n [8]byte
-		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
-		h.Write(n[:])
-		h.Write(b)
-	}
-	put([]byte("omni-wiki-signature"))
-	put([]byte("v1"))
-	put(Strip(page))
-	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(len(paths)))
-	h.Write(n[:])
-	for _, p := range paths {
-		put([]byte(p))
-		put([]byte(files[p]))
-	}
-	return FingerprintPrefix + hex.EncodeToString(h.Sum(nil)), nil
+	return files, missing
 }
+
+// encoder hashes fields so that no two lists of fields give the same bytes:
+// each is its length as 8 big-endian bytes and then itself.
+type encoder struct{ h hash.Hash }
+
+// newEncoder starts with a tag, which says what is being hashed, and the
+// version of its encoding.
+func newEncoder(tag, version string) encoder {
+	e := encoder{sha256.New()}
+	e.put(tag)
+	e.put(version)
+	return e
+}
+
+func (e encoder) count(n int) {
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], uint64(n))
+	e.h.Write(b[:])
+}
+
+func (e encoder) put(s string) {
+	e.count(len(s))
+	e.h.Write([]byte(s))
+}
+
+// putImages adds the number of images, and each one's path and blob id, sorted
+// by path.
+func (e encoder) putImages(files map[string]string) {
+	e.count(len(files))
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		e.put(p)
+		e.put(files[p])
+	}
+}
+
+func (e encoder) sum() string { return hex.EncodeToString(e.h.Sum(nil)) }
 
 // blobOf is a path's blob id in the tree, "" when the tree does not hold it. A
 // nil lookup is an empty tree.

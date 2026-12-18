@@ -20,6 +20,9 @@ type RefusalCode string
 const (
 	// RefusedNotPublished: trunk has no copy, so there is nothing to keep.
 	RefusedNotPublished RefusalCode = "not_published"
+	// RefusedDeleted: the draft deletes the page, which one of its signers has to
+	// approve.
+	RefusedDeleted RefusalCode = "deleted"
 	// RefusedVersionChanged: the draft changed the page's version.
 	RefusedVersionChanged RefusalCode = "version_changed"
 	// RefusedSignersUnreadable: a required-signers list could not be read.
@@ -28,7 +31,8 @@ const (
 	RefusedSignersChanged RefusalCode = "signers_changed"
 	// RefusedNothingRequired: neither copy asks for signatures.
 	RefusedNothingRequired RefusalCode = "nothing_required"
-	// RefusedSignedUnreadable: trunk's `signed:` block could not be read.
+	// RefusedSignedUnreadable: trunk's `signed:` block could not be read, or not
+	// be put into the draft's page.
 	RefusedSignedUnreadable RefusalCode = "signed_unreadable"
 	// RefusedNotSigned: trunk's copy lacks a required signer's signature.
 	RefusedNotSigned RefusalCode = "not_signed"
@@ -61,7 +65,7 @@ func (c Correction) Allowed() bool { return len(c.Refusals) == 0 }
 // into a draft cannot pass for an approval. The correction may not change the
 // approval itself, so all of these hold:
 //
-//   - trunk has the page;
+//   - trunk has the page, and so has the draft;
 //   - the draft's version is trunk's, or is the version the page had where the
 //     draft branched (base), meaning the draft left the version alone and only
 //     trunk moved it on; versions are compared as written;
@@ -88,6 +92,9 @@ func (c Correction) Allowed() bool { return len(c.Refusals) == 0 }
 func MinorCorrection(trunk, draft, base Page) Correction {
 	if !trunk.Exists {
 		return refuse(RefusedNotPublished, "this page has not been published, so it has no previous signatures")
+	}
+	if !draft.Exists {
+		return refuse(RefusedDeleted, "the draft deletes the page, so one of its signers has to sign that")
 	}
 	var out []Refusal
 	add := func(c RefusalCode, format string, a ...any) {
@@ -129,7 +136,11 @@ func MinorCorrection(trunk, draft, base Page) Correction {
 	if len(out) > 0 {
 		return Correction{Refusals: out}
 	}
-	return Correction{Page: keptPage(trunk.Bytes, draft.Bytes, base)}
+	page, ok := keptPage(trunk.Bytes, draft.Bytes, base)
+	if !ok {
+		return refuse(RefusedSignedUnreadable, "the published page's signatures can't be written in the draft's settings")
+	}
+	return Correction{Page: page}
 }
 
 // refuse is a Correction with one Refusal.
@@ -143,17 +154,18 @@ func version(page []byte) string {
 	return meta.Version
 }
 
-// keptPage builds the page a correction ships.
+// keptPage builds the page a correction ships; ok is false when trunk's
+// `signed:` key cannot take the place of the draft's.
 //
 // **Requires:** trunk and draft each have a front matter block (the signer
 // rules guarantee it).
-func keptPage(trunk, draft []byte, base Page) []byte {
+func keptPage(trunk, draft []byte, base Page) (page []byte, ok bool) {
 	tl, dl := split(trunk), split(draft)
 	if !tl.has || !dl.has {
-		return draft
+		return nil, false
 	}
 	if !ownFrontMatterEdits(dl, tl, base) {
-		return []byte(tl.bom + tl.open + tl.inner + tl.closing + dl.rest)
+		return []byte(tl.bom + tl.open + tl.inner + tl.closing + dl.rest), true
 	}
 	if line, ok := versionLine(tl); ok {
 		dl = replaceVersionLine(dl, line)
@@ -163,10 +175,10 @@ func keptPage(trunk, draft []byte, base Page) []byte {
 		kept.WriteString(tl.inner[s.start:s.end])
 	}
 	out, err := setSigned(dl.join(), kept.String())
-	if err != nil {
-		return draft
+	if err != nil || hiddenSigned(out) && !hiddenSigned(trunk) {
+		return nil, false
 	}
-	return out
+	return out, true
 }
 
 // ownFrontMatterEdits reports whether the draft's block holds a value that is

@@ -2,6 +2,7 @@ package sign
 
 import (
 	"cmp"
+	"slices"
 	"sort"
 	"time"
 )
@@ -49,7 +50,7 @@ const (
 	ReasonPageChanged Reason = "page_changed"
 	// ReasonWithdrawn: the person withdrew it.
 	ReasonWithdrawn Reason = "withdrawn"
-	// ReasonNoLongerRequired: the page no longer names the person as a signer.
+	// ReasonNoLongerRequired: the person is not asked to sign any more.
 	ReasonNoLongerRequired Reason = "no_longer_required"
 )
 
@@ -66,12 +67,17 @@ type State struct {
 	// Counting are the signed rows that count, one per person, sorted by
 	// normalised email.
 	Counting []Event
-	// Missing are the required signers with no counting signature, sorted.
+	// Missing are the people who must all sign and have no counting signature,
+	// sorted.
 	Missing []string
+	// MissingAnyOf is the Requirement's AnyOf while none of them has a counting
+	// signature, and nil once one has.
+	MissingAnyOf []string
 	// Stale are the people whose latest row does not count, sorted by email.
 	Stale []Stale
-	// Satisfied is true when the page needs nobody, or everybody it names has
-	// a counting signature. It is false when the requirement is Unknown.
+	// Satisfied is true when nobody has to sign, or everybody who must has a
+	// counting signature and so has one of AnyOf, if there are any. It is false
+	// when the requirement is Unknown.
 	Satisfied bool
 }
 
@@ -82,14 +88,15 @@ type State struct {
 // signature, then the row ID decides, then every other field, so the order is
 // total. Published and corrected rows say nothing about who has signed. A signed row counts
 // when it is that latest row, matches fingerprint exactly, and the person is
-// still required; otherwise it is Stale with the first reason that applies:
+// one of Signers or AnyOf; otherwise it is Stale with the first reason that applies:
 // withdrawn, no longer required, page changed.
 //
 // **Requires:** events are the rows of one draft and page.
 //
 // **Ensures:** the result depends on the set of events, not their order; a
 // blank fingerprint matches nothing; rows with no email are ignored; nothing in
-// events is modified. With an Unknown requirement nobody is Missing, nobody is
+// events is modified; one more counting signature never makes a satisfied page
+// unsatisfied. With an Unknown requirement nobody is Missing, nobody is
 // Stale as no longer required, and Satisfied is false.
 func Derive(req Requirement, fingerprint string, events []Event) State {
 	sorted := make([]Event, 0, len(events))
@@ -110,7 +117,7 @@ func Derive(req Requirement, fingerprint string, events []Event) State {
 	sort.Strings(emails)
 
 	required := map[string]bool{}
-	for _, s := range req.Signers {
+	for _, s := range slices.Concat(req.Signers, req.AnyOf) {
 		required[s] = true
 	}
 	st := State{Requirement: req}
@@ -139,8 +146,11 @@ func Derive(req Requirement, fingerprint string, events []Event) State {
 				st.Missing = append(st.Missing, s)
 			}
 		}
+		if !slices.ContainsFunc(req.AnyOf, func(s string) bool { return counted[s] }) {
+			st.MissingAnyOf = slices.Clone(req.AnyOf)
+		}
 	}
-	st.Satisfied = req.Status == None || (req.Status == Required && len(st.Missing) == 0)
+	st.Satisfied = req.Status == None || (req.Status == Required && len(st.Missing)+len(st.MissingAnyOf) == 0)
 	return st
 }
 
