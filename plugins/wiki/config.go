@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
+	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni/plugin"
 )
 
@@ -58,6 +60,10 @@ type Config struct {
 	Backend      string
 	GitWorktree  string
 	SearchRepoID string
+	// LanguageFolders is WIKI_LANGUAGE_FOLDERS as written, and SignScope what it
+	// means for signatures. The zero SignScope covers every page.
+	LanguageFolders string
+	SignScope       sign.Scope
 }
 
 // loadWikiConfig reads the config file and applies dev defaults. A non-empty
@@ -92,12 +98,45 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if searchRepoID == "" {
 		searchRepoID = defaultSearchRepoID
 	}
+	folders := get("WIKI_LANGUAGE_FOLDERS")
+	scope, err := parseLanguageFolders(folders)
+	if err != nil {
+		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_LANGUAGE_FOLDERS: %v", err)
+	}
 	return Config{
-		Endpoint:     endpoint,
-		Backend:      backend,
-		GitWorktree:  get("WIKI_GIT_WORKTREE"),
-		SearchRepoID: searchRepoID,
+		Endpoint:        endpoint,
+		Backend:         backend,
+		GitWorktree:     get("WIKI_GIT_WORKTREE"),
+		SearchRepoID:    searchRepoID,
+		LanguageFolders: folders,
+		SignScope:       scope,
 	}, ""
+}
+
+// parseLanguageFolders reads the comma-separated language folders of the
+// repository, the default language first ("content/en, content/de"). Only pages
+// in the default language are signed: the others are translations of them.
+//
+// **Ensures:** an empty list covers every page.
+// **On folders that are not clean relative paths or do not share one parent:**
+// an error.
+func parseLanguageFolders(list string) (sign.Scope, error) {
+	var sc sign.Scope
+	for _, f := range strings.Split(list, ",") {
+		if f = strings.Trim(strings.TrimSpace(f), "/"); f == "" {
+			continue
+		}
+		if err := checkRelPath(f); err != nil {
+			return sign.Scope{}, fmt.Errorf("%q is not a folder of the repository", f)
+		}
+		if len(sc.Languages) == 0 {
+			sc.ContentDir, sc.DefaultLanguage = path.Dir(f), path.Base(f)
+		} else if path.Dir(f) != sc.ContentDir {
+			return sign.Scope{}, fmt.Errorf("%q is not beside the first language folder", f)
+		}
+		sc.Languages = append(sc.Languages, path.Base(f))
+	}
+	return sc, nil
 }
 
 // declareConfig announces the values this plugin owns so the plugins
@@ -145,5 +184,7 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_BACKEND":        cfg.Backend,
 		"WIKI_GIT_WORKTREE":   cfg.GitWorktree,
 		"WIKI_SEARCH_REPO_ID": cfg.SearchRepoID,
+
+		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
 	}
 }

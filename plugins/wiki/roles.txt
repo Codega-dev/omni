@@ -1,8 +1,10 @@
 # Wiki role templates: instantiated per group when the operator enables
 # the module for it (re-enabling syncs a group's roles to this file).
-# Readers browse, follow history and see drafts, their details and comments;
-# editors save drafts, assign them and discard their own; publishers also
-# publish and discard anyone's draft.
+# Readers browse, follow history and see drafts, their details and comments.
+# They also hold wiki.sign: being named on a page is what lets a person sign it,
+# and a signer need not be an editor. Editors save drafts, assign them, ask for
+# signatures and discard their own; publishers also publish and discard
+# anyone's draft.
 #
 # The publisher handlers (wiki.draft.publish, wiki.draft.discard_any,
 # wiki.can_publish) are publisher-only by design. Day-one decision: every
@@ -23,6 +25,10 @@ invoke wiki.draft.details
 invoke wiki.draft.pages
 invoke wiki.draft.comments
 invoke wiki.draft.comment
+invoke wiki.signatures.state
+invoke wiki.signatures.history
+invoke wiki.sign
+invoke wiki.sign.withdraw
 invoke wiki.views.describe
 
 [wiki_editor]
@@ -45,6 +51,12 @@ invoke wiki.draft.details
 invoke wiki.draft.assign
 invoke wiki.draft.create
 invoke wiki.draft.discard
+invoke wiki.signatures.state
+invoke wiki.signatures.history
+invoke wiki.sign
+invoke wiki.sign.withdraw
+invoke wiki.signatures.request
+invoke wiki.signatures.unrequest
 # BEGIN editors-also-publish (day-one decision; delete to narrow)
 invoke wiki.draft.publish
 invoke wiki.draft.discard_any

@@ -14,13 +14,20 @@ const (
 	KindSigned    Kind = "signed"
 	KindWithdrawn Kind = "withdrawn"
 	KindPublished Kind = "published"
+	// KindCorrected: a publisher kept the page's signatures across a minor
+	// correction, so its fingerprint no longer matches them by design.
+	KindCorrected Kind = "corrected"
 )
 
 // Event is one row of a page's signature history in one draft. Rows are only
 // ever added; State derives the present from them.
 type Event struct {
 	// ID identifies the row, and breaks ties between rows at the same instant.
-	ID   string
+	ID string
+	// Seq is the row's place among the person's rows for the page, counted by
+	// whoever records it. It orders rows before any clock does. 0 is a row with
+	// no count, ordered by time alone.
+	Seq  int
 	Kind Kind
 	// Email is the person the row is about, in any case.
 	Email, Name, Title string
@@ -71,9 +78,9 @@ type State struct {
 // Derive works out who has signed.
 //
 // A person's latest row among their signed and withdrawn rows decides. Rows
-// are ordered by time; at the same instant a withdrawal comes after a
+// are ordered by Seq, then by time; at the same instant a withdrawal comes after a
 // signature, then the row ID decides, then every other field, so the order is
-// total. Published rows say nothing about who has signed. A signed row counts
+// total. Published and corrected rows say nothing about who has signed. A signed row counts
 // when it is that latest row, matches fingerprint exactly, and the person is
 // still required; otherwise it is Stale with the first reason that applies:
 // withdrawn, no longer required, page changed.
@@ -139,6 +146,9 @@ func Derive(req Requirement, fingerprint string, events []Event) State {
 
 // compareEvents is the total order rows are applied in.
 func compareEvents(a, b Event) int {
+	if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+		return c
+	}
 	if c := a.At.Compare(b.At); c != 0 {
 		return c
 	}

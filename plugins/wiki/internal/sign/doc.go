@@ -32,8 +32,9 @@
 // key order or the final newline.
 //
 // **invariant:** State depends on the set of event rows only, never on the
-// order they arrive in; ties in time are broken by a fixed total order, with a
-// withdrawal beating a signature.
+// order they arrive in; a person's rows are ordered by their sequence number, and
+// ties in it by time and then a fixed total order, with a withdrawal beating a
+// signature.
 //
 // **invariant:** A signature counts only when it matches a non-empty current
 // fingerprint exactly.

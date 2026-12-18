@@ -53,6 +53,9 @@ type server struct {
 	// checkCache holds the drafts list's error counts per draft.
 	checkCache
 
+	// signs is what the signature handlers need besides the repository.
+	signs signing
+
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
 	root   []*wikitree.PageNode

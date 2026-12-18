@@ -5,11 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"net/url"
-	"path"
-	"regexp"
 	"sort"
-	"strings"
 
 	"example.com/omni-plugin-wiki/internal/validate"
 )
@@ -44,8 +40,8 @@ func (e *MissingImageError) Error() string {
 // Images are the ones internal/validate finds in the page: Markdown images,
 // including those in table cells and written as references. Addresses on other
 // hosts, in other schemes, or only a #anchor name no repository file and are
-// covered by their text in the page alone. An address resolves as validate
-// resolves it: relative to the page's folder, or from the repository root when
+// covered by their text in the page alone. An address resolves with
+// validate.ResolveImage: relative to the page's folder, or from the repository root when
 // it starts with "/", with "images/..." also reaching "static/images/...",
 // percent-escapes decoded and any query or fragment dropped. An image shown
 // twice, or under two spellings of one file, counts once.
@@ -63,14 +59,14 @@ func (e *MissingImageError) Error() string {
 func Fingerprint(pagePath string, page []byte, blobs BlobLookup) (string, error) {
 	files := map[string]string{}
 	for _, im := range validate.Parse(page).Images {
-		file, blob, named, found := resolveImage(pagePath, im.Target, blobs)
+		file, named := validate.ResolveImage(func(p string) bool { return blobOf(blobs, p) != "" }, pagePath, im.Target)
 		if !named {
 			continue
 		}
-		if !found {
+		if file == "" {
 			return "", &MissingImageError{Page: pagePath, Target: im.Target}
 		}
-		files[file] = blob
+		files[file] = blobOf(blobs, file)
 	}
 	paths := make([]string, 0, len(files))
 	for p := range files {
@@ -98,54 +94,14 @@ func Fingerprint(pagePath string, page []byte, blobs BlobLookup) (string, error)
 	return FingerprintPrefix + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// schemeRE matches a URL scheme such as https:, data: or icon:.
-var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
-
-// resolveImage follows one image address written in page from, as validate's
-// image rule does.
-//
-// **Ensures:** named is false for an address that names no repository file;
-// found is true, with the file and its blob, when it names one the lookup
-// holds.
-func resolveImage(from, target string, blobs BlobLookup) (file, blob string, named, found bool) {
-	t := strings.TrimSpace(target)
-	if t == "" || strings.HasPrefix(t, "//") || schemeRE.MatchString(t) || strings.HasPrefix(t, "#") {
-		return "", "", false, false
-	}
-	written := t
-	if i := strings.IndexByte(written, '#'); i >= 0 {
-		written = written[:i]
-	}
-	if i := strings.IndexByte(written, '?'); i >= 0 {
-		written = written[:i]
-	}
-	if written == "" {
-		return "", "", false, false
-	}
-	decoded := written
-	if d, err := url.PathUnescape(written); err == nil {
-		decoded = d
-	}
-	var p string
-	if strings.HasPrefix(decoded, "/") {
-		p = strings.TrimPrefix(path.Clean(decoded), "/")
-	} else {
-		p = path.Join(path.Dir(from), decoded)
-	}
-	if p == ".." || strings.HasPrefix(p, "../") {
-		return "", "", true, false
-	}
-	cands := []string{p}
-	if strings.HasPrefix(p, "images/") {
-		cands = append(cands, "static/"+p)
-	}
+// blobOf is a path's blob id in the tree, "" when the tree does not hold it. A
+// nil lookup is an empty tree.
+func blobOf(blobs BlobLookup, path string) string {
 	if blobs == nil {
-		return "", "", true, false
+		return ""
 	}
-	for _, c := range cands {
-		if b, ok := blobs(c); ok && b != "" {
-			return c, b, true, true
-		}
+	if b, ok := blobs(path); ok {
+		return b
 	}
-	return "", "", true, false
+	return ""
 }

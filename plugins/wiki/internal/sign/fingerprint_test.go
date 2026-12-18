@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"example.com/omni-plugin-wiki/internal/validate"
 )
 
 func tree(files map[string]string) BlobLookup {
@@ -187,53 +185,6 @@ func TestFingerprintEncodingUnambiguous(t *testing.T) {
 	f2 := mustFP(t, "p.md", "![x](ab.png) ![x](c.png)", map[string]string{"ab.png": "xc.png", "c.png": "y"})
 	if f1 == f2 {
 		t.Fatal("blob ids ran into paths")
-	}
-}
-
-// TestImageResolutionMatchesValidate checks that this package resolves an image
-// address to the same file validate's broken-image rule does.
-func TestImageResolutionMatchesValidate(t *testing.T) {
-	files := map[string]string{
-		"docs/_index.md":         "---\ntitle: T\n---\n",
-		"docs/page.md":           "---\ntitle: T\n---\n",
-		"docs/a.png":             "1",
-		"docs/img/b.png":         "2",
-		"top.png":                "3",
-		"static/images/logo.png": "4",
-		"images/direct.png":      "5",
-		"docs/sp ace.png":        "6",
-		"docs/dir.d/x.png":       "7",
-	}
-	targets := []string{
-		"a.png", "./a.png", "img/b.png", "../top.png", "/top.png", "/images/logo.png",
-		"/static/images/logo.png", "images/logo.png", "/images/direct.png", "sp%20ace.png", "sp ace.png",
-		"a.png?x=1", "a.png#y", "missing.png", "../../x.png", "/../x.png", "A.png", "dir.d/x.png",
-		"%zz.png", "img/", "https://e.test/a.png", "icon:x", "#a", "//h/a.png",
-	}
-	var md strings.Builder
-	for _, tg := range targets {
-		md.WriteString("![x](<" + tg + ">)\n\n")
-	}
-	pg := "---\ntitle: T\n---\n" + md.String()
-	files["docs/page.md"] = pg
-
-	e := validate.NewEngine(memSource(files))
-	snap, err := e.Snapshot(t.Context(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	broken := map[string]bool{}
-	for _, f := range validate.NewView(snap, nil, nil).Findings("docs/page.md") {
-		if f.Code == validate.CodeBrokenImage {
-			broken[f.Anchor.Target] = true
-		}
-	}
-	blobs := tree(files)
-	for _, tg := range targets {
-		_, _, named, found := resolveImage("docs/page.md", tg, blobs)
-		if got := named && !found; got != broken[tg] {
-			t.Errorf("%q: sign says broken=%v, validate says %v", tg, got, broken[tg])
-		}
 	}
 }
 

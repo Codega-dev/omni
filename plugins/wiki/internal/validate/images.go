@@ -130,6 +130,28 @@ func resolveImage(fs fileSet, from, target string, wantFixes bool) imageResoluti
 	return res
 }
 
+// ResolveImage is where an image address written in page from leads in a tree,
+// for callers outside the rules. has reports whether the tree holds a
+// repository path. See resolveImage for how an address is read.
+//
+// **Requires:** from is the page's repository-relative path with "/"
+// separators; has is not nil.
+// **Ensures:** named is false for an address that names no repository file
+// (another site, any scheme, a bare #anchor); otherwise file is the path it
+// leads to, "" when the tree holds none. It is the answer the broken_image
+// rule and the link index use, so the three cannot disagree.
+func ResolveImage(has func(path string) bool, from, target string) (file string, named bool) {
+	return linkedImage(pathSet(has), from, target)
+}
+
+// pathSet is a fileSet that only knows which paths exist: enough to resolve an
+// address, with no repairs to offer.
+type pathSet func(string) bool
+
+func (h pathSet) has(p string) bool           { return h(p) }
+func (h pathSet) foldMatches(string) []string { return nil }
+func (h pathSet) byName(string) []string      { return nil }
+
 // indexComponent is the index of sub in s where it starts a path component, or
 // -1: "dm-images/x" does not hold "images/".
 func indexComponent(s, sub string) int {

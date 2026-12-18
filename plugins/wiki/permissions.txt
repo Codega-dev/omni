@@ -1,5 +1,6 @@
 # Wiki plugin: renders files through the git plugin and indexes them through
-# the search plugin. It owns no omni tables; drafts live in the git backend.
+# the search plugin. Drafts live in the git backend. It owns one table,
+# wikisignatures, granted by schema approval.
 subscribe files
 subscribe channel:git.changed
 invoke handler:git.ls
@@ -19,6 +20,10 @@ invoke handler:git.show
 invoke handler:search.repo.register
 invoke handler:search.index
 invoke handler:search.delete
+# Signatures: the signer's name and address come from their account, and the
+# people asked to sign are emailed.
+read users
+invoke handler:comms.send
 
 # missing grants added by mci perms check -fix
 read files

@@ -6,9 +6,11 @@ store or through the [git](../git/git.md) plugin over HTTP, derives the sidebar
 hierarchy from YAML front matter and directory structure, and serves page
 content on demand.
 
-No database tables are used — all state is in-memory: fully built on
-startup, then reloaded incrementally on backend change events (and on
-`wiki.refresh`), re-downloading only the files that actually changed. This
+Pages are kept in memory: fully built on startup, then reloaded incrementally
+on backend change events (and on `wiki.refresh`), re-downloading only the files
+that actually changed. The plugin owns one table, `WikiSignatures`, for
+[electronic signatures](#electronic-signatures); until an operator applies it,
+signing is unavailable and everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin
 owns presentation (tree derivation, page serving) and reaches another
 plugin for storage, with the server authenticating the hop.
@@ -233,6 +235,36 @@ plugin for storage, with the server authenticating the hop.
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard
   of one's own drafts).
+- `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
+  requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
+  pages }`. Each page is `{ path, change (A | M | image), requirement (required |
+  unknown | none), why?, signers, fingerprint, problem?, signed, missing, stale,
+  satisfied, can_sign }`. `signed` are the signatures that count and `stale` the
+  ones that no longer do, each `{ id, email, name, title, meaning, at,
+  fingerprint, reason? }` with `reason` one of `page_changed`, `withdrawn` or
+  `no_longer_required`. `can_sign` is about the caller; `last_title` is the title
+  they last signed with, to prefill the next one. Pages that need nobody are left
+  out.
+- `wiki.signatures.request { draft }` — editors: open the draft for signing and
+  email the people it waits for. `{ draft, requested: true, requested_by,
+  requested_at, missing, emails: [{ email, status: sent | failed | recent, error?
+  }] }`.
+- `wiki.signatures.unrequest { draft }` — editors: `{ draft, requested: false }`.
+  Nobody can sign until signatures are asked for again; the ones given stay.
+- `wiki.signatures.history { path }` — `{ available, message?, rows, truncated }`:
+  everything recorded about a page in every draft, newest first, at most 500
+  rows. A renamed page has its earlier rows under its old path. `recorded: false`
+  marks a row left by a failure part way through a batch; it never counted.
+- `wiki.sign { draft, title, pages: [{ path, fingerprint }] }` — the caller
+  approves those pages. Needs a [fresh sign-in](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+  `{ status: "signed", draft, head, moved?, pages: [{ path, fingerprint, id, at,
+  already?, counts }] }`, or with nothing recorded `{ status, draft, head, pages:
+  [{ path, fingerprint, reason, message }] }` listing the pages that failed.
+  `reason` is `changed` (with the fingerprint the page has now), `not_required`,
+  `not_requested` or `undetermined`; `status` is `changed` when any page changed,
+  else the first page's reason.
+- `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
+  page, already? }`: the caller takes back their own signature.
 - `wiki.refresh {}` — rebuild from the backend now.
 
 There is no API key to manage: the plugin runs on the server's host and
@@ -263,15 +295,86 @@ follows the change.
   holding the git plugin's own `git.publish` or `git.worktrees.merge` (its
   `git_writer` role) can land a draft without this gate.
 
+## Electronic signatures
+
+A page whose front matter names signers (`signatures:`, alias `approvers:`) has to
+be approved by each of them when a draft changes it. The rules are
+`plugins/wiki/internal/sign`; the handlers are `sign_state.go`,
+`sign_handlers.go` and `sign_request.go`. The publish gate does not consult
+signatures yet.
+
+**What needs signing.** The pages a draft adds or changes, and the pages showing
+an image it adds, changes or removes: a signature covers the images, so a new
+picture under an approved page needs approval again. Where
+`WIKI_LANGUAGE_FOLDERS` lists the wiki's language folders, only pages in the
+first one are signed; the rest are translations.
+
+**What a signature covers.** The page's exact bytes without its `signed:` key, and
+the version of each repository image it shows, as one fingerprint (`v1:...`).
+Saving the page, or swapping an image, gives a new fingerprint, and the old
+signatures stop counting without anything being updated.
+
+**Signing.** The client shows the page, then sends back the fingerprint
+`wiki.signatures.state` answered with a [signing proof](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+The proof says who and when; the handler checks what. It reads every page from
+one snapshot of the draft, and each must need this caller's signature and have
+exactly the fingerprint sent, or nothing is recorded for any page. A proof is used
+up even by a refusal, so check the state before asking for the sign-in. The name
+and address are the account's (an account with no name is refused), the title is
+the request's, and the meaning is always `approved`. Being named on the page is
+the only thing that lets a person sign it: no role does, so readers hold
+`wiki.sign` and publishers cannot sign for anyone.
+
+**Asking.** Nobody can sign until an editor asks. Asking is refused while the
+draft has new errors (fixing one clears every signature), when no page needs a
+signature, or when a page's signers cannot be read. Who asked and when is stored
+in `signatures.json` on the draft's details branch with compare-and-swap, so it
+makes no commit on the draft; the emails go out after that through `comms.send`,
+one per person, to everyone still to sign except the person asking. A failed email
+is reported and tried again at the next ask. Asking again emails only people still
+missing, and nobody more than once in ten minutes.
+
+### The record: `WikiSignatures`
+
+Declared in `plugins/wiki/wiki.dsl` and proposed as the plugin's schema fragment.
+Each row is an event: `kind` is `signed`, `withdrawn`, `published` or `corrected`
+(the last two are for the publish gate, which does not write them yet).
+
+- **invariant:** the plugin only inserts. It has no code that updates or deletes a
+  row (`TestSignaturesAreInsertOnly`). Who has signed is worked out from the rows
+  each time, never stored.
+- **invariant:** a person's latest row for a page decides. `seq` counts their rows
+  for the page, so two rows in one instant, or a clock that went back, stay in
+  order; `(request_id, page_path, email, seq)` is unique.
+- **invariant:** a row counts only when its whole batch exists. The generated bulk
+  create adds rows one at a time, so each row carries `batch_id` and `batch_size`,
+  and a failure part way leaves rows that no state counts.
+- **invariant:** sending the same request twice records one signature. Pages the
+  caller has already signed as they are now are answered with `already: true`; one
+  person's requests take turns in the plugin, and between two processes the unique
+  constraint refuses the second.
+- **invariant:** rows belong to a request (`request_id`, made by the first ask and
+  kept until the draft is gone), not to a draft name, which can be used again.
+- A save that lands while a signature is being recorded leaves a true row for the
+  page that was signed. The answer then has `moved: true` and says which
+  signatures still count.
+
+The table is readable and writable by the plugin and by `system_admin`, whose
+changes through the API are in the [audit trail](../../audit-trail.md). Until an operator
+applies the fragment, `wiki.signatures.state` answers `available: false` with what
+each page needs, and signing, withdrawing and asking are refused with the reason.
+
 ## Who can publish
 
 The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
 group when an operator enables the module for that group, and re-enabling it
 syncs the group's roles to the current file (memberships are never touched).
 
-- `wiki_reader` browses, validates, reads history, lists drafts and reads
-  and adds comments.
-- `wiki_editor` saves drafts, creates and assigns them and discards its own.
+- `wiki_reader` browses, validates, reads history, lists drafts, reads
+  and adds comments, and signs the pages that name them (`wiki.sign`,
+  `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
+- `wiki_editor` saves drafts, creates and assigns them, asks for signatures
+  (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
   and answers `wiki.can_publish`.
 
@@ -305,6 +408,13 @@ version being upgraded from:
 | `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments` |
 | `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, and moving a draft's legacy comments on save and publish |
 | `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
+| `read users` | `wiki.sign` (the signer's name and address come from their account) |
+| `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
+
+The `WikiSignatures` fragment is approved separately (`POST /schema/apply`, see
+[Plugin-owned schema](../../plugin-schema.md)), which also grants the plugin its own
+table. Until then the plugin reports `needs-schema`. The signature handlers reach
+a group's readers and editors when the module is next enabled for it.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by
 `git.commit`), so that grant is gone from the manifest. Upgrade the git plugin

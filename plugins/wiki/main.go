@@ -3,9 +3,11 @@
 // derives the sidebar hierarchy from YAML front matter and directory
 // structure, and serves page content to garnish's wiki viewer.
 //
-// No database tables are used — all state is in-memory: fully built on startup,
-// then reloaded incrementally on backend change events (and on wiki.refresh),
-// re-downloading only the files that actually changed.
+// Pages are kept in memory: fully built on startup, then reloaded incrementally
+// on backend change events (and on wiki.refresh), re-downloading only the files
+// that actually changed. The plugin owns one table, WikiSignatures (wiki.dsl),
+// which it only ever adds rows to. Until an operator applies it signing is
+// unavailable and everything else works.
 //
 // Handlers:
 //
@@ -41,6 +43,14 @@
 //	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
+//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title,
+//	                                                     pages: [{path, requirement, signers, fingerprint, signed, missing, stale, ...}] }
+//	wiki.signatures.request { draft }                 -> { requested: true, requested_by, requested_at, missing, emails: [{email, status, error?}] }
+//	wiki.signatures.unrequest { draft }               -> { requested: false }; signatures already given stay
+//	wiki.signatures.history { path }                  -> { available, rows, truncated }; everything recorded about a page
+//	wiki.sign           { draft, title, pages: [{path, fingerprint}] } -> { status: signed | changed | not_required | not_requested |
+//	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
+//	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
 //	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
@@ -87,6 +97,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log"
 	"os"
@@ -98,6 +109,9 @@ import (
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
+
+//go:embed wiki.dsl
+var vocabulary string
 
 func main() {
 	repoAnchor = plugin.RepoDirFromArgs(os.Args[1:])
@@ -135,6 +149,7 @@ func main() {
 		p.SetRoles(roles)
 	}
 	p.HandlerMode = plugin.ModeExclusive
+	p.Schema = vocabulary
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -185,6 +200,16 @@ func main() {
 			log.Fatalf("wiki plugin: the git backend built a %T", src)
 		}
 		srv.gate = gate
+		mail, err := newCommsMailer(p.Client)
+		if err != nil {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		records := gqlSigns{client: p.Client}
+		srv.signs.store, srv.signs.people, srv.signs.mail = records, records, mail
+		srv.signs.scope = cfg.SignScope
+		if cfg.SearchRepoID != defaultSearchRepoID {
+			srv.signs.repo = cfg.SearchRepoID
+		}
 	}
 
 	log.Printf("wiki plugin: loading pages ...")
@@ -272,6 +297,12 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.draft.pages", s.draftPages},
 		{"wiki.draft.comments", s.draftComments},
 		{"wiki.draft.comment", s.draftComment},
+		{"wiki.signatures.state", s.signaturesState},
+		{"wiki.signatures.request", s.signaturesRequest},
+		{"wiki.signatures.unrequest", s.signaturesUnrequest},
+		{"wiki.signatures.history", s.signaturesHistory},
+		{"wiki.sign", s.signPages},
+		{"wiki.sign.withdraw", s.signWithdraw},
 		{"wiki.history", s.history},
 		{"wiki.views.describe", viewsDescribe},
 	}

@@ -134,6 +134,7 @@ func TestDeriveOrderIndependent(t *testing.T) {
 				ID:    string(rune('a' + rng.Intn(6))),
 				Email: people[rng.Intn(len(people))],
 				At:    at(rng.Intn(3)),
+				Seq:   rng.Intn(3),
 			}
 			switch rng.Intn(5) {
 			case 0:
@@ -157,5 +158,18 @@ func TestDeriveOrderIndependent(t *testing.T) {
 				t.Fatalf("order changed the answer\nevents: %+v\nwant: %+v\ngot:  %+v", evs, want, got)
 			}
 		}
+	}
+}
+
+// TestDeriveSeqBeatsTheClock: a person's rows recorded in the same instant, or
+// by a clock that went back, are still in the order they were recorded.
+func TestDeriveSeqBeatsTheClock(t *testing.T) {
+	first, gone, again := sig("z", "a@x.test", 5, "v1:now"), wd("y", "a@x.test", 5, "z"), sig("a", "a@x.test", 4, "v1:now")
+	first.Seq, gone.Seq, again.Seq = 1, 2, 3
+	if st := Derive(req("a@x.test"), "v1:now", []Event{again, first, gone}); !st.Satisfied || st.Counting[0].ID != "a" {
+		t.Errorf("signing again after a withdrawal does not count: %+v", st)
+	}
+	if st := Derive(req("a@x.test"), "v1:now", []Event{gone, first}); st.Satisfied || st.Stale[0].Reason != ReasonWithdrawn {
+		t.Errorf("a withdrawal in the same instant does not count: %+v", st)
 	}
 }

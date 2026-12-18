@@ -296,3 +296,24 @@ func TestImageFindingFingerprintComparesByTarget(t *testing.T) {
 		t.Fatalf("%+v", res.Counts)
 	}
 }
+
+// TestResolveImage proves the exported resolver gives the rule's answer: the
+// file an address leads to, "" for one the tree lacks, and named false for an
+// address that is not a repository file.
+func TestResolveImage(t *testing.T) {
+	tree := map[string]bool{"docs/a.png": true, "top.png": true, "static/images/logo.png": true, "docs/sp ace.png": true}
+	for _, tc := range []struct {
+		target, file string
+		named        bool
+	}{
+		{"a.png", "docs/a.png", true}, {"./a.png?x=1#y", "docs/a.png", true}, {"../top.png", "top.png", true},
+		{"/top.png", "top.png", true}, {"/images/logo.png", "static/images/logo.png", true},
+		{"sp%20ace.png", "docs/sp ace.png", true}, {"A.png", "", true}, {"missing.png", "", true}, {"../../x.png", "", true},
+		{"https://e.test/a.png", "", false}, {"//h/a.png", "", false}, {"icon:x", "", false}, {"#a", "", false}, {"", "", false},
+	} {
+		file, named := ResolveImage(func(p string) bool { return tree[p] }, "docs/page.md", tc.target)
+		if file != tc.file || named != tc.named {
+			t.Errorf("%q = %q, %v; want %q, %v", tc.target, file, named, tc.file, tc.named)
+		}
+	}
+}
