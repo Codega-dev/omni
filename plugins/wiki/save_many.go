@@ -101,7 +101,8 @@ type saveOutcome struct {
 //
 // The change is validated before anything is written (see saveFiles): one
 // that causes new errors anywhere, a delete's inbound links included, is
-// refused. Errors already present never block.
+// refused. Errors already present never block. Touching a page's `signed:` key
+// is a new error on it (checkSigned).
 //
 // Answers (always success): {status:"saved", draft, commit, created, pushed,
 // versions, diagnostics, counts}, {status:"invalid", draft, head, new_errors,
@@ -283,6 +284,17 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	var check validate.Result
 	if snap != nil {
 		check = checkChange(snap, overlay, removed)
+		// A file sent with a base that is no longer the page's answers stale at
+		// the commit; its signed key belongs to that older page.
+		current := map[string]string{}
+		for _, f := range job.files {
+			if f.base == nil || *f.base == snap.Files()[f.path] {
+				current[f.path] = overlay[f.path]
+			}
+		}
+		if err := s.checkSigned(ctx, &check, snap, current); err != nil {
+			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
+		}
 		if check.Counts.NewErrors > 0 {
 			return saveOutcome{
 				Status: statusInvalid, Draft: job.draft, Head: snap.Head,

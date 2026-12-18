@@ -109,6 +109,26 @@ func WriteSigned(page []byte, entries []SignedEntry) ([]byte, error) {
 	return setSigned(page, renderSigned(entries))
 }
 
+// KeepSigned returns page with its `signed:` key as from has it, byte for byte
+// but for the line endings, which are page's; a from without the key removes
+// it. It is how the publish gate puts back a key that only it may change.
+//
+// **Ensures:** every byte outside the key is unchanged, so the fingerprint is
+// the same.
+// **On a page the key cannot be written to:** the errors of WriteSigned;
+// ErrUnreadable when the page holds the key in a form only a YAML parser sees
+// (see hiddenSigned).
+func KeepSigned(page, from []byte) ([]byte, error) {
+	if !DiffSigned(from, page).Tampered() {
+		return page, nil
+	}
+	out, err := setSigned(page, strings.ReplaceAll(signedText(from), "\r\n", "\n"))
+	if err == nil && hiddenSigned(out) && !hiddenSigned(from) {
+		return nil, ErrUnreadable
+	}
+	return out, err
+}
+
 // setSigned replaces the page's `signed:` key with text, a rendering with "\n"
 // line endings that is empty to remove the key.
 func setSigned(page []byte, text string) ([]byte, error) {
@@ -256,11 +276,14 @@ func (c SignedChange) Tampered() bool { return c != SignedSame }
 // a change, reported as SignedReformatted to let a caller say so. Everything
 // outside the key is ignored. A page with no front matter has no key.
 //
-// **Ensures:** SignedSame exactly when the key's bytes are equal; a page
+// **Ensures:** SignedSame exactly when the key's bytes are equal and saved does
+// not gain the key in a form only a YAML parser sees (see hiddenSigned); a page
 // whose front matter cannot be parsed is still compared by its key lines.
 func DiffSigned(base, saved []byte) SignedChange {
 	b, s := signedText(base), signedText(saved)
 	switch {
+	case b == s && hiddenSigned(saved) && !hiddenSigned(base):
+		return SignedAdded
 	case b == s:
 		return SignedSame
 	case b == "":
@@ -287,4 +310,21 @@ func signedText(page []byte) string {
 		b.WriteString(l.inner[s.start:s.end])
 	}
 	return b.String()
+}
+
+// hiddenSigned reports whether page has a `signed` key that is not a line of
+// its own saying so, such as one written with an escape, inside braces or
+// brought in by a YAML merge. WriteSigned never makes one, and a reader that
+// parses the YAML would take it for an approval.
+func hiddenSigned(page []byte) bool {
+	l := split(page)
+	if !l.has {
+		return false
+	}
+	var m map[any]any
+	if yaml.Unmarshal([]byte(withoutSpans(l.inner, l.signedSpans())), &m) != nil {
+		return false
+	}
+	_, ok := m[signedKey]
+	return ok
 }

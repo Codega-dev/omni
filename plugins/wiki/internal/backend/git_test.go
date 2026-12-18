@@ -426,7 +426,7 @@ func TestGit_ChangesAndDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.Head != "h1" || ch.Trunk != "t1" || len(ch.Files) != 2 || ch.Files[1] != (Change{"gone.md", "D"}) {
+	if ch.Head != "h1" || ch.Trunk != "t1" || ch.Base != "b1" || len(ch.Files) != 2 || ch.Files[1] != (Change{Path: "gone.md", Status: "D", OldVersion: "v3"}) {
 		t.Errorf("changes = %+v", ch)
 	}
 	d, err := src.DraftDetails(ctx, "wt-x")

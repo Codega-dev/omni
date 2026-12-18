@@ -144,6 +144,12 @@ plugin for storage, with the server authenticating the hop.
     `_index.md` and `index.md` only. The evaluator agrees with the editor's meta
     validator on every row of `plugins/wiki/testdata/schema_cases.json`.
 
+  - `signed_changed` (error, anchor key `signed`, always new): an overlay page
+    whose `signed:` key is not the one the page has (see
+    [Electronic signatures](#the-signed-block)). It is a rule about a change, so it
+    is reported for overlay files only. A missing signature is never a finding: it
+    is a status of the draft, not an error in the text.
+
   Fixes are offered only when unambiguous. `new` is true on the errors the
   change causes: the same (path, code, key, target) counted before and after,
   the extra ones, latest first, are new; so errors already in a page are not
@@ -163,7 +169,7 @@ plugin for storage, with the server authenticating the hop.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
 - `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, assignee,
-  created, updated, head, pages, errors, pushed, error? }] }`, sorted by id.
+  created, updated, head, pages, errors, pushed, signatures, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
   for: it comes from the same check (scope `draft`) the gate runs, cached per
   draft by its `(head, trunk)` pair, so the list and the gate cannot disagree
@@ -174,7 +180,12 @@ plugin for storage, with the server authenticating the hop.
   broken draft never fails the list. `pushed` is false while the
   draft's newest commit is not yet on origin. `mine` keeps drafts whose
   creator or assignee is the caller (email, else user id; case-insensitive).
-  Readers can list.
+  Readers can list. `signatures` is `{ needed, waiting, people }`: whether a page
+  needs signatures, whether the draft waits for any, and how many different people
+  still have to sign (0 while waiting when who must sign cannot be read); `null`
+  when it could not be read. Who must sign what is cached with `errors`, and each
+  draft's request by the version of its details. Who has signed is read every time,
+  in one query for all the drafts listed.
 - `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
   author, text}]`, oldest first), `comments_text` (the thread as one text
   block, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
@@ -207,24 +218,27 @@ plugin for storage, with the server authenticating the hop.
   already gone makes the save start over. So two people acting at once lose and
   double nothing. A draft holding only that file publishes; a draft that still
   adds any other path under `_drafts/` is refused (`NOT_ALLOWED`).
-- `wiki.draft.publish { draft, message?, statuses? }` — publishers only (see
-  "Who can publish"). The publish gate validates the draft at its head with
-  scope `draft` and refuses when publishing would add any new error. Otherwise
-  it calls `git.publish` pinned to the draft and trunk commits it validated
+- `wiki.draft.publish { draft, message?, statuses?, minor_correction? }` —
+  publishers only (see "Who can publish"). The publish gate validates the draft at
+  its head with scope `draft` and refuses when publishing would add any new error,
+  then when a page lacks signatures it needs (see
+  [Publishing signed pages](#publishing-signed-pages)). Otherwise it calls `git.publish` pinned to the draft and trunk commits it validated
   (`expect_head`, `expect_trunk`), so no later save or publish slips in;
   when trunk moved in between it validates again, three passes in all. A
   landed publish answers `{ ok: true, status: "published", draft, commit }`,
   the plugin reloads, and the git plugin's `git.changed` triggers a second,
   harmless reload; the draft and its details are deleted. With `statuses:
   true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
-  `counts`), `moved` (`head`: a save landed after validation; review it and
+  `counts`), `unsigned` (`unsigned: [{path, reason, message, missing,
+  correction?}]`), `moved` (`head`: a save landed after validation; review it and
   publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
   [{path, base_version, draft_version, trunk_version}]`, each version readable
   with `wiki.page {version}`, so a client resolves the conflict in the draft
   without another round trip). Without `statuses` each refusal is an error
-  naming what to fix (an invalid draft is `NOT_ALLOWED`). A push that did not
-  land is an error. On every refusal the draft is kept and the published pages
-  unchanged.
+  naming what to fix (an invalid or unsigned draft is `NOT_ALLOWED`). A push that
+  did not land is an error. On every refusal the draft is kept and the published
+  pages unchanged; the gate may have merged the published changes into the draft,
+  or written `signed:` keys there.
 - `wiki.draft.discard { draft }` — `{ ok: true }`: discard a draft the caller
   created (the `creator` the git plugin recorded in the draft's details,
   matched to the caller's email, case-insensitively). Another person's draft,
@@ -237,14 +251,16 @@ plugin for storage, with the server authenticating the hop.
   of one's own drafts).
 - `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
   requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
-  pages }`. Each page is `{ path, change (A | M | image), requirement (required |
+  pages, minor_correction }`. Each page is `{ path, change (A | M | image), requirement (required |
   unknown | none), why?, signers, fingerprint, problem?, signed, missing, stale,
-  satisfied, can_sign }`. `signed` are the signatures that count and `stale` the
+  satisfied, can_sign, minor_correction? }`. `signed` are the signatures that count and `stale` the
   ones that no longer do, each `{ id, email, name, title, meaning, at,
   fingerprint, reason? }` with `reason` one of `page_changed`, `withdrawn` or
   `no_longer_required`. `can_sign` is about the caller; `last_title` is the title
-  they last signed with, to prefill the next one. Pages that need nobody are left
-  out.
+  they last signed with, to prefill the next one. `minor_correction`, for the
+  draft and for each page short of signatures, is `{ possible, why?, reasons?:
+  [{ code, message }] }`: whether `wiki.draft.publish { minor_correction: true }`
+  would accept it, and if not why. Pages that need nobody are left out.
 - `wiki.signatures.request { draft }` — editors: open the draft for signing and
   email the people it waits for. `{ draft, requested: true, requested_by,
   requested_at, missing, emails: [{ email, status: sent | failed | recent, error?
@@ -287,27 +303,36 @@ follows the change.
   gets `moved`; otherwise the save starts over once from the new head and is
   validated again, then answers `moved` if the draft moved again.
 - **Publish** validates with scope `draft` and passes the two validated
-  commits to `git.publish`, which refuses if either moved (see above).
+  commits to `git.publish`, which refuses if either moved (see above). When the
+  draft and trunk have both changed a file, the gate first has git merge trunk into
+  the draft and validates the result, so what is checked is what gets published.
 - What stays open: the format rules the editor runs (hidden HTML, unknown
-  icons, paragraph-ending `\`) are not enforced on the server; a file both the
-  draft and trunk changed is validated as the draft has it, not as git's merge
-  of the two, so a link trunk added to that file is not re-checked; and a caller
-  holding the git plugin's own `git.publish` or `git.worktrees.merge` (its
-  `git_writer` role) can land a draft without this gate.
+  icons, paragraph-ending `\`) are not enforced on the server; `wiki.validate` with
+  scope `draft`, and the drafts list, check a file both sides changed as the draft
+  has it, until a publish merges the two; and a caller holding the git plugin's own
+  `git.publish` or `git.worktrees.merge` (its `git_writer` role) can land a draft
+  without this gate, **signatures included**. Narrow that role before relying on
+  signatures.
 
 ## Electronic signatures
 
 A page whose front matter names signers (`signatures:`, alias `approvers:`) has to
 be approved by each of them when a draft changes it. The rules are
 `plugins/wiki/internal/sign`; the handlers are `sign_state.go`,
-`sign_handlers.go` and `sign_request.go`. The publish gate does not consult
-signatures yet.
+`sign_handlers.go` and `sign_request.go`; the publish gate's part is
+`sign_gate.go` and `publish_record.go`.
 
 **What needs signing.** The pages a draft adds or changes, and the pages showing
 an image it adds, changes or removes: a signature covers the images, so a new
 picture under an approved page needs approval again. Where
 `WIKI_LANGUAGE_FOLDERS` lists the wiki's language folders, only pages in the
-first one are signed; the rest are translations.
+first one are signed; the rest are translations. A page whose text and images are
+the published ones again needs nobody.
+
+One function, `whoMustSign`, decides who has to sign a change, from the published
+and the draft copy of the page. **Open decision:** today the draft's own copy
+decides and a deleted page needs nobody, so whoever edits a draft can take a signer
+off the list, or delete the page, without the people who signed it being asked.
 
 **What a signature covers.** The page's exact bytes without its `signed:` key, and
 the version of each repository image it shows, as one fingerprint (`v1:...`).
@@ -334,11 +359,83 @@ one per person, to everyone still to sign except the person asking. A failed ema
 is reported and tried again at the next ask. Asking again emails only people still
 missing, and nobody more than once in ten minutes.
 
+### The signed block
+
+A published page lists its signatures under `signed:` in its front matter: `email`,
+`name`, `title`, `signed_at`, `meaning` and `fingerprint` per person. Only the
+publish gate writes that key.
+
+- A save that changes, reformats, removes or adds it is refused (`signed_changed`).
+  The key the published page has is always accepted, so a page can be put back to
+  what is published.
+- A page copied or renamed is a new page and may not bring the block along. The
+  people on it approved the other page; the client takes the key out and the new
+  page is signed itself. The old approval stays in the old path's records and
+  history.
+- What a draft holds is never trusted, since the git plugin can write to it too. The
+  gate sets the key of every page the draft brings: from the recorded signatures, or
+  back to what trunk has when the page needs nobody.
+
+### Publishing signed pages
+
+People sign the draft's copy of a page, and what reaches trunk is git's merge of the
+two. If trunk changed the page, or an image on it, after the draft branched, those
+differ, and a clean merge could put text nobody signed under their names. So the gate
+lets git merge trunk into the draft first, and looks at the result. A page whose
+signatures no longer match is refused with the reason `published_changed`. The draft
+then holds both changes, ready to be read and signed again.
+
+`reason` is `missing` (people still have to sign), `published_changed`,
+`undetermined` (who must sign, or what the page shows, cannot be read) or
+`unavailable` (no `WikiSignatures` table; a draft no page of which needs signatures
+still publishes).
+
+The steps of a publish, each followed by a fresh look at everything:
+
+| Step | If it stops after this |
+|---|---|
+| 1. Merge trunk into the draft (only when trunk is ahead) | The draft holds trunk's changes; nothing is published |
+| 2. Write every `signed:` key in one commit to the draft | The keys are there; the next publish finds them right, or writes them again |
+| 3. Note in the draft's details (`publish.json`) what is to be recorded | Nothing is published; the next publish replaces the note |
+| 4. `git.publish`, pinned to the draft and trunk commits just looked at, keeping the draft | The page is published, signed. Publishing again sees that it landed, and goes on with 5 |
+| 5. Record a `published` row per signature | Publishing again finds the rows and goes on with 6 |
+| 6. Delete the draft | Done |
+
+The git plugin lets its writers change a draft's details, so a note is believed only
+as far as it can be checked: it can record a correction, or the publishing of a
+signature that is in the records, and never a signature.
+
+To finish a publish that stopped, publish the draft again. When step 5 fails the
+publish stands, and the answer is `published` with `unrecorded: true` and a
+`message`; the draft is kept until its record is finished, and discarding it is
+refused until then. `trunk_commit` on rows recorded later is trunk's commit at that
+moment, which contains the publish; `draft_commit` is always the exact commit that
+was published. A draft with nothing to record skips steps 3, 5 and 6: `git.publish`
+deletes it.
+
+A signature withdrawn in the moment between the last look and `git.publish` is
+published all the same; both rows are in the record.
+
+**Minor correction.** `minor_correction: true` publishes the pages still short of
+signatures with the `signed:` block and version the published page has. Every such
+page must be published and signed by everyone it names, with its version and signers
+unchanged in the draft, or the publish is refused with the reasons per page in
+`correction`. Pages that are fully signed use their new signatures. A page that was
+signed in the draft and lost that to a change on trunk is refused once, so that its
+signatures are not dropped unseen. The merge commit names the pages, and each has a
+`corrected` row with the publisher and the trunk commit.
+
+**Checking a published page.** After a minor correction the `fingerprint` in
+`signed:` does not match the page, by design. A check that finds a mismatch must look
+for a `corrected` row for the page whose `fingerprint` is the page's own before
+calling it tampering. An entry without a fingerprint is older than fingerprints.
+
 ### The record: `WikiSignatures`
 
 Declared in `plugins/wiki/wiki.dsl` and proposed as the plugin's schema fragment.
-Each row is an event: `kind` is `signed`, `withdrawn`, `published` or `corrected`
-(the last two are for the publish gate, which does not write them yet).
+Each row is an event: `kind` is `signed`, `withdrawn`, `published` or `corrected`.
+The person on a `published` or `corrected` row is the publisher; `refers_to` on a
+`published` row is the signature it published.
 
 - **invariant:** the plugin only inserts. It has no code that updates or deletes a
   row (`TestSignaturesAreInsertOnly`). Who has signed is worked out from the rows

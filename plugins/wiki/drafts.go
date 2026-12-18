@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
@@ -96,14 +98,35 @@ type draftRow struct {
 	Errors   *int     `json:"errors"`
 	Pushed   bool     `json:"pushed"`
 	Error    string   `json:"error,omitempty"`
+	// Signatures says whether the draft waits to be signed. Nil (JSON null)
+	// when that could not be read, so an unread draft never looks signed.
+	Signatures *rowSigns `json:"signatures"`
 }
 
-// checkedDraft is a cached error count: the (head, trunk) pair it was
-// computed at and the new errors found.
+// rowSigns is a draft's signatures in wiki.drafts.list.
+type rowSigns struct {
+	// Needed: some page in the draft needs signatures.
+	Needed bool `json:"needed"`
+	// Waiting: the publish gate would refuse the draft as it stands for want of
+	// them. It is not an error in the draft and is never counted in errors.
+	Waiting bool `json:"waiting"`
+	// People is how many different people still have to sign. It can be 0 while
+	// Waiting, when who must sign a page cannot be read.
+	People int `json:"people"`
+}
+
+// checkedDraft is what the list keeps of a draft: the (head, trunk) pair it
+// was read at, the new errors found, and the pages that need signatures,
+// without their text.
 type checkedDraft struct {
 	head, trunk string
 	errors      int
+	signPages   []signPage
 }
+
+// requestRef is a draft's request for signatures as last read: the version of
+// the details it was read at, and its id.
+type requestRef struct{ version, id string }
 
 // draftsList is wiki.drafts.list.
 //
@@ -115,6 +138,11 @@ type checkedDraft struct {
 // cached per draft by the (head, trunk) pair it was computed at, so the list
 // and the gate cannot disagree and an unchanged draft costs no validation. A
 // trunk move invalidates every row at once.
+//
+// Each row's signatures come from what wiki.signatures.state reads. Who must
+// sign what is cached with the errors, and the draft's request by the version
+// of its details; who has signed changes without either, so it is never cached:
+// one query reads the rows of every draft listed that needs signatures.
 //
 // **Requires:** the git backend.
 // **Ensures:** a draft that fails to read or check still has its row, with
@@ -140,14 +168,16 @@ func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 	sort.Slice(infos, func(i, j int) bool { return infos[i].ID < infos[j].ID })
 	id, _ := plugin.IdentityFromContext(ctx)
 	rows := make([]draftRow, 0, len(infos))
+	listed := make([]backend.DraftRow, 0, len(infos))
 	live := make(map[string]bool, len(infos))
 	for _, d := range infos {
 		live[d.ID] = true
 		if req.Mine && !isMine(d.Details, id) {
 			continue
 		}
-		rows = append(rows, s.rowOf(ctx, d))
+		rows, listed = append(rows, s.rowOf(ctx, d)), append(listed, d)
 	}
+	s.addSignatures(ctx, rows, listed)
 	s.pruneChecks(live)
 	return json.Marshal(struct {
 		Drafts []draftRow `json:"drafts"`
@@ -230,22 +260,110 @@ func (s *server) draftErrors(ctx context.Context, draft string, ch backend.Chang
 	if err != nil {
 		return checkedDraft{}, err
 	}
-	return s.storeCheck(draft, chk), nil
+	return s.storeCheck(ctx, draft, chk)
 }
 
-// storeCheck caches chk's error count under its (head, trunk).
-func (s *server) storeCheck(draft string, chk draftCheck) checkedDraft {
+// storeCheck caches what the list needs of chk under its (head, trunk).
+//
+// **On error:** a page whose signers could not be read; nothing is cached.
+func (s *server) storeCheck(ctx context.Context, draft string, chk draftCheck) (checkedDraft, error) {
+	pages, err := s.readSignPages(ctx, chk.trees)
+	if err != nil {
+		return checkedDraft{}, err
+	}
 	c := checkedDraft{head: chk.head, trunk: chk.trunk, errors: chk.result.Counts.NewErrors}
+	for _, p := range pages {
+		if p.Requirement.Status != sign.None {
+			c.signPages = append(c.signPages, signPage{Path: p.Path, Requirement: p.Requirement, Fingerprint: p.Fingerprint})
+		}
+	}
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
 	if s.checks == nil {
 		s.checks = map[string]checkedDraft{}
 	}
 	s.checks[draft] = c
-	return c
+	return c, nil
 }
 
-// pruneChecks drops cached counts of drafts that no longer exist.
+// addSignatures fills in the rows' Signatures; drafts are the same drafts, in
+// the same order. A row whose draft could not be checked, or whose request
+// cannot be read, keeps nil, and so do all that need signatures when the
+// records cannot be read.
+func (s *server) addSignatures(ctx context.Context, rows []draftRow, drafts []backend.DraftRow) {
+	requests := map[int]string{} // row to request id, for the rows that need signatures
+	pages := map[int][]signPage{}
+	var ids []string
+	for i := range rows {
+		s.checkMu.Lock()
+		c, ok := s.checks[rows[i].ID]
+		s.checkMu.Unlock()
+		if rows[i].Errors == nil || !ok || c.head != rows[i].Head {
+			continue
+		}
+		if len(c.signPages) == 0 {
+			rows[i].Signatures = &rowSigns{}
+			continue
+		}
+		id, err := s.requestID(ctx, drafts[i])
+		if err != nil {
+			log.Printf("wiki: signatures of draft %s: %v", rows[i].ID, err)
+			continue
+		}
+		requests[i], pages[i] = id, c.signPages
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	var recorded []signRow
+	if len(ids) > 0 && s.signs.store != nil {
+		var err error
+		recorded, err = s.signs.store.Request(ctx, ids...)
+		if err != nil && !errors.Is(err, errSignaturesUnavailable) {
+			log.Printf("wiki: signatures of the drafts: %v", err)
+			return
+		}
+		recorded = wholeBatches(recorded)
+	}
+	for i, id := range requests {
+		d := draftSigns{pages: slices.Clone(pages[i])}
+		for _, r := range recorded {
+			if r.RequestID == id {
+				d.rows = append(d.rows, r)
+			}
+		}
+		d.derive()
+		rows[i].Signatures = &rowSigns{Needed: true, Waiting: !d.satisfied(), People: len(d.missing())}
+	}
+}
+
+// requestID is the id of a draft's request for signatures, "" when nobody has
+// asked. It is read again only when the draft's details have changed.
+func (s *server) requestID(ctx context.Context, d backend.DraftRow) (string, error) {
+	s.checkMu.Lock()
+	r, ok := s.requests[d.ID]
+	s.checkMu.Unlock()
+	if ok && d.MetaVersion != "" && r.version == d.MetaVersion {
+		return r.id, nil
+	}
+	st, err := s.gate.ReadMeta(ctx, d.ID)
+	if err != nil {
+		return "", err
+	}
+	req, err := parseSignRequest(st)
+	if err != nil {
+		return "", err
+	}
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	if s.requests == nil {
+		s.requests = map[string]requestRef{}
+	}
+	s.requests[d.ID] = requestRef{version: st.Version, id: req.ID}
+	return req.ID, nil
+}
+
+// pruneChecks drops what is cached of drafts that no longer exist.
 func (s *server) pruneChecks(live map[string]bool) {
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
@@ -254,6 +372,17 @@ func (s *server) pruneChecks(live map[string]bool) {
 			delete(s.checks, id)
 		}
 	}
+	for id := range s.requests {
+		if !live[id] {
+			delete(s.requests, id)
+		}
+	}
+}
+
+// changeOut is one file a draft changes: A, M or D.
+type changeOut struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
 }
 
 // draftDetailsOut is wiki.draft.details' answer: the row plus what a draft's
@@ -265,7 +394,7 @@ type draftDetailsOut struct {
 	draftRow
 	Comments     []commentLine         `json:"comments"`
 	CommentsText string                `json:"comments_text"`
-	Changes      []backend.Change      `json:"changes"`
+	Changes      []changeOut           `json:"changes"`
 	Diagnostics  []validate.FileResult `json:"diagnostics"`
 }
 
@@ -303,16 +432,26 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 	if info == nil {
 		return nil, fmt.Errorf("wiki: unknown draft %q", draft)
 	}
-	out := draftDetailsOut{draftRow: baseRow(*info), Changes: []backend.Change{}, Diagnostics: []validate.FileResult{}}
+	out := draftDetailsOut{draftRow: baseRow(*info), Changes: []changeOut{}, Diagnostics: []validate.FileResult{}}
 	if ch, err := s.gate.Changes(ctx, draft); err != nil {
 		out.Error = fmt.Sprintf("changes: %v", err)
 	} else {
-		out.Head, out.Pages, out.Changes = ch.Head, pagesOf(ch), visibleChanges(ch)
-		if chk, err := s.checkDraft(ctx, draft, nil, nil); err != nil {
+		out.Head, out.Pages = ch.Head, pagesOf(ch)
+		for _, f := range visibleChanges(ch) {
+			out.Changes = append(out.Changes, changeOut{Path: f.Path, Status: f.Status})
+		}
+		chk, err := s.checkDraft(ctx, draft, nil, nil)
+		var c checkedDraft
+		if err == nil {
+			c, err = s.storeCheck(ctx, draft, chk)
+		}
+		if err != nil {
 			out.Error = fmt.Sprintf("check: %v", err)
 		} else {
-			c := s.storeCheck(draft, chk)
 			out.Head, out.Errors = c.head, &c.errors
+			rows := []draftRow{out.draftRow}
+			s.addSignatures(ctx, rows, []backend.DraftRow{*info})
+			out.Signatures = rows[0].Signatures
 			if chk.result.Files != nil {
 				out.Diagnostics = chk.result.Files
 			}
@@ -743,8 +882,9 @@ func (s *server) moveLegacyComments(ctx context.Context, draft string) error {
 	return fmt.Errorf("wiki: the comments file of draft %s kept changing while it was moved; try again", draft)
 }
 
-// checkCache is the per-draft error counts of the drafts list.
+// checkCache is what the drafts list keeps per draft.
 type checkCache struct {
-	checkMu sync.Mutex
-	checks  map[string]checkedDraft
+	checkMu  sync.Mutex
+	checks   map[string]checkedDraft
+	requests map[string]requestRef
 }

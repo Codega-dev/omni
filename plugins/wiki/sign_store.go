@@ -79,8 +79,9 @@ type signStore interface {
 	// **On any error:** some of the rows may exist, or may yet come to; they
 	// do not count until the batch is whole (see wholeBatches).
 	Insert(ctx context.Context, rows []signRow) ([]signRow, error)
-	// Request lists every row recorded under one request for signatures.
-	Request(ctx context.Context, requestID string) ([]signRow, error)
+	// Request lists every row recorded under the given requests for
+	// signatures, in one query however many there are.
+	Request(ctx context.Context, requestIDs ...string) ([]signRow, error)
 	// Page lists a page's newest rows, newest first, at most limit.
 	Page(ctx context.Context, path string, limit int) ([]signRow, error)
 	// Batches lists every row of the given batches.
@@ -178,8 +179,11 @@ func (g gqlSigns) Insert(ctx context.Context, rows []signRow) ([]signRow, error)
 	return out.Rows, nil
 }
 
-func (g gqlSigns) Request(ctx context.Context, requestID string) ([]signRow, error) {
-	return g.all(ctx, map[string]any{"requestId": map[string]any{"_eq": requestID}})
+func (g gqlSigns) Request(ctx context.Context, requestIDs ...string) ([]signRow, error) {
+	if len(requestIDs) == 0 {
+		return nil, nil
+	}
+	return g.all(ctx, map[string]any{"requestId": map[string]any{"_in": requestIDs}})
 }
 
 func (g gqlSigns) Batches(ctx context.Context, ids []string) ([]signRow, error) {

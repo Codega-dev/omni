@@ -687,7 +687,7 @@ func TestSign_RecordsUnreadable(t *testing.T) {
 
 type brokenStore struct{ *fakeSigns }
 
-func (brokenStore) Request(context.Context, string) ([]signRow, error) {
+func (brokenStore) Request(context.Context, ...string) ([]signRow, error) {
 	return nil, errors.New("server 500")
 }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
@@ -46,6 +47,9 @@ const (
 	// maxPublishAttempts bounds re-validation when trunk moves between the
 	// gate's validation and git.publish.
 	maxPublishAttempts = 3
+	// maxPublishPasses bounds the passes of one publish. Each attempt takes at
+	// most four: put a signed key back, merge trunk, write signed keys, publish.
+	maxPublishPasses = 4 * maxPublishAttempts
 	// maxReadAttempts bounds the reads of a draft check when a save or a
 	// publish lands between its git.changes and its snapshots.
 	maxReadAttempts = 3
@@ -56,6 +60,8 @@ const (
 	statusPublished  = "published"
 	statusTrunkMoved = "trunk_moved"
 	statusConflict   = "conflict"
+	// statusUnsigned: a page lacks signatures it needs, or that cannot be told.
+	statusUnsigned = "unsigned"
 )
 
 var errDraftsNeedGit = errors.New("wiki: drafts require the git backend")
@@ -67,6 +73,7 @@ type draftCheck struct {
 	// legacy are the paths under _drafts/ the draft adds or changes. Nothing
 	// there may reach trunk (see moveLegacyComments).
 	legacy []string
+	trees  draftTrees
 }
 
 // checkDraft validates what publishing draft would produce (trunk plus the
@@ -79,48 +86,42 @@ type draftCheck struct {
 // **On error:** an unknown draft, a git failure, or a draft or trunk that
 // kept moving for maxReadAttempts reads.
 func (s *server) checkDraft(ctx context.Context, draft string, overlay map[string]string, removed []string) (draftCheck, error) {
-	for range maxReadAttempts {
-		ch, err := s.gate.Changes(ctx, draft)
-		if err != nil {
-			return draftCheck{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
-		}
-		trunk, err := s.val.Snapshot(ctx, "")
-		if err != nil {
-			return draftCheck{}, fmt.Errorf("wiki: read the published pages: %w", err)
-		}
-		tree, err := s.val.Snapshot(ctx, draft)
-		if err != nil {
-			return draftCheck{}, fmt.Errorf("wiki: read draft %s: %w", draft, err)
-		}
-		if trunk.Head != ch.Trunk || tree.Head != ch.Head {
-			continue // a save or publish landed between the reads
-		}
-		seeds := map[string]bool{}
-		changed := make([]string, 0, len(ch.Files))
-		var legacy []string
-		for _, f := range ch.Files {
-			changed = append(changed, f.Path)
-			seeds[f.Path] = true
-			if f.Status != "D" && strings.HasPrefix(f.Path, legacyDraftsDir) {
-				legacy = append(legacy, f.Path)
-			}
-		}
-		for p := range overlay {
-			seeds[p] = true
-		}
-		for _, p := range removed {
-			seeds[p] = true
-		}
-		list := make([]string, 0, len(seeds))
-		for p := range seeds {
-			list = append(list, p)
-		}
-		sort.Strings(list)
-		after := validate.DraftView(trunk, tree, changed, overlay, removed)
-		res := validate.Validate(validate.NewView(trunk, nil, nil), after, list)
-		return draftCheck{head: ch.Head, trunk: ch.Trunk, result: res, legacy: legacy}, nil
+	t, err := s.readTrees(ctx, draft)
+	if err != nil {
+		return draftCheck{}, err
 	}
-	return draftCheck{}, fmt.Errorf("wiki: draft %s or the published pages kept changing while being checked; try again", draft)
+	return s.checkTrees(ctx, t, overlay, removed)
+}
+
+// checkTrees is checkDraft for trees already read.
+func (s *server) checkTrees(ctx context.Context, t draftTrees, overlay map[string]string, removed []string) (draftCheck, error) {
+	seeds := map[string]bool{}
+	changed := make([]string, 0, len(t.changes.Files))
+	var legacy []string
+	for _, f := range t.changes.Files {
+		changed = append(changed, f.Path)
+		seeds[f.Path] = true
+		if f.Status != "D" && strings.HasPrefix(f.Path, legacyDraftsDir) {
+			legacy = append(legacy, f.Path)
+		}
+	}
+	for p := range overlay {
+		seeds[p] = true
+	}
+	for _, p := range removed {
+		seeds[p] = true
+	}
+	list := make([]string, 0, len(seeds))
+	for p := range seeds {
+		list = append(list, p)
+	}
+	sort.Strings(list)
+	after := validate.DraftView(t.trunk, t.tree, changed, overlay, removed)
+	res := validate.Validate(validate.NewView(t.trunk, nil, nil), after, list)
+	if err := s.checkSigned(ctx, &res, t.tree, overlay); err != nil {
+		return draftCheck{}, err
+	}
+	return draftCheck{head: t.changes.Head, trunk: t.changes.Trunk, result: res, legacy: legacy, trees: t}, nil
 }
 
 // publishOutcome is wiki.draft.publish's answer for clients that send
@@ -144,37 +145,56 @@ type publishOutcome struct {
 	NewErrors   []pathFinding          `json:"new_errors,omitempty"`
 	Diagnostics []validate.FileResult  `json:"diagnostics,omitempty"`
 	Counts      *validate.Counts       `json:"counts,omitempty"`
+	// Unsigned are the pages that stop the publish for want of signatures.
+	Unsigned []unsignedPage `json:"unsigned,omitempty"`
+	// Unrecorded, on a landed publish, means its signatures could not be
+	// recorded as published. The draft is kept until publishing it again has
+	// done so. Message says this, and anything else left undone.
+	Unrecorded bool   `json:"unrecorded,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 // draftPublish is wiki.draft.publish, the publish gate (publisher only, by
 // its invoke grant).
 //
-// Request: { draft, message?, statuses? }. The gate validates the draft at
-// its head against trunk (checkDraft) and refuses when publishing would add
-// any new error. Otherwise it calls git.publish pinned to the two commits it
-// validated (expect_head, expect_trunk), so no later save or publish slips
-// in. When trunk moved in between it validates again, at most
-// maxPublishAttempts times in all.
+// Request: { draft, message?, statuses?, minor_correction? }. The gate
+// validates the draft at its head against trunk (checkDraft) and refuses when
+// publishing would add any new error. It then requires every signature the
+// draft's pages need (signaturesGate), on what will actually reach trunk, and
+// writes them to the pages' `signed:` keys in a commit to the draft. Last it
+// calls git.publish pinned to the two commits it looked at (expect_head,
+// expect_trunk), so no later save or publish slips in. When trunk moved in
+// between it starts again, at most maxPublishAttempts times in all.
 //
-// Answers: a landed publish is {ok: true, status: "published", draft,
-// commit}. With statuses: true every refusal is data too: {status:
-// "invalid", new_errors, diagnostics, counts}, {status: "moved", head} (a save
-// landed after validation; review it and publish again), {status:
-// "trunk_moved", trunk}, or {status: "conflict", trunk, files: [{path,
+// minor_correction publishes pages short of signatures with the ones the
+// published page has, under the rules of sign.MinorCorrection. Pages that are
+// fully signed use their new signatures all the same.
+//
+// Answers: a landed publish is {ok: true, status: "published", draft, commit,
+// unrecorded?, message?}. With statuses: true every refusal is data too:
+// {status: "invalid", new_errors, diagnostics, counts}, {status: "unsigned",
+// unsigned: [{path, reason, message, missing, correction?}]}, {status: "moved",
+// head} (a save landed after validation; review it and publish again),
+// {status: "trunk_moved", trunk}, or {status: "conflict", trunk, files: [{path,
 // base_version, draft_version, trunk_version}]}. Without it (clients that
 // predate statuses) each refusal is an error naming what to fix, so it is
-// never taken for a publish. The draft is kept on every refusal.
+// never taken for a publish. The draft is kept on every refusal. It may by then
+// hold commits of the gate's own: trunk merged in, or `signed:` keys.
+//
+// A publish that stopped part way, wherever, is finished by publishing again.
 //
 // **Requires:** draft non-blank; the git backend.
 // **Ensures:** trunk changes only through git.publish with expect_head set to
-// a draft commit whose publish result had no new errors.
-// **On error:** a malformed request, an unknown draft, a git failure, or a
-// push that did not land.
+// a draft commit whose publish result had no new errors and every signature it
+// needed, or an allowed correction.
+// **On error:** a malformed request, an unknown draft, a git or record failure,
+// or a push that did not land.
 func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Draft    string `json:"draft"`
-		Message  string `json:"message"`
-		Statuses bool   `json:"statuses"`
+		Draft           string `json:"draft"`
+		Message         string `json:"message"`
+		Statuses        bool   `json:"statuses"`
+		MinorCorrection bool   `json:"minor_correction"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -186,7 +206,8 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 	if s.gate == nil || s.val == nil {
 		return nil, errDraftsNeedGit
 	}
-	out, err := s.publishGate(ctx, draft, strings.TrimSpace(req.Message))
+	run := publishRun{draft: draft, message: strings.TrimSpace(req.Message), minor: req.MinorCorrection}
+	out, err := s.publishGate(ctx, run)
 	if err != nil {
 		return nil, err
 	}
@@ -196,20 +217,36 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 	return json.Marshal(out)
 }
 
-// publishGate validates and publishes; see draftPublish.
+// publishGate validates and publishes; see draftPublish, and sign_gate.go for
+// how signatures are checked and written.
 //
 // A draft's legacy comments file is moved into its details first (see
 // moveLegacyComments), so a draft holding only that file still publishes and
 // the file never reaches trunk. A draft that still adds or changes any other
 // path under _drafts/ is refused (NOT_ALLOWED, with or without statuses).
-func (s *server) publishGate(ctx context.Context, draft, message string) (publishOutcome, error) {
+//
+// Publishes of one draft take turns within this process.
+func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcome, error) {
+	draft := run.draft
+	defer s.signs.lock(draft, "\x00publish")()
+	rec, commit, err := s.settlePublish(ctx, draft)
+	if err != nil {
+		return publishOutcome{}, err
+	}
+	if rec != nil {
+		return s.landed(ctx, draft, rec, commit), nil
+	}
 	if err := s.moveLegacyComments(ctx, draft); err != nil {
 		return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
 	}
-	for attempt := 1; ; attempt++ {
+	attempt := 1
+	for range maxPublishPasses {
 		chk, err := s.checkDraft(ctx, draft, nil, nil)
 		if err != nil {
 			return publishOutcome{}, err
+		}
+		if run.head != "" && chk.head != run.head {
+			return publishOutcome{Status: statusMoved, Draft: draft, Head: chk.head}, nil
 		}
 		if len(chk.legacy) > 0 {
 			return publishOutcome{}, plugin.Refusef(plugin.CodeNotAllowed,
@@ -222,29 +259,97 @@ func (s *server) publishGate(ctx context.Context, draft, message string) (publis
 				NewErrors: newErrors(chk.result), Diagnostics: chk.result.Files, Counts: &chk.result.Counts,
 			}, nil
 		}
-		res, err := s.gate.Publish(ctx, backend.PublishRequest{
-			Draft: draft, ExpectHead: chk.head, ExpectTrunk: chk.trunk, Message: message,
-		})
+		out, again, rows, err := s.signaturesGate(ctx, &run, chk.trees)
 		if err != nil {
-			return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
+			return publishOutcome{}, err
 		}
-		switch res.Status {
-		case backend.PublishPublished:
-			if err := s.reload(); err != nil {
-				log.Printf("wiki: reload after publish %s: %v", draft, err)
+		if out == nil && !again {
+			if out, err = s.publishOnce(ctx, run, chk, rows); err != nil {
+				return publishOutcome{}, err
 			}
-			return publishOutcome{Status: statusPublished, Draft: draft, OK: true, Commit: res.Commit}, nil
-		case backend.PublishTrunkMoved:
-			if attempt < maxPublishAttempts {
-				continue
+		}
+		if out == nil {
+			continue
+		}
+		if out.Status != statusTrunkMoved || attempt == maxPublishAttempts {
+			return *out, nil
+		}
+		attempt++
+	}
+	return publishOutcome{}, fmt.Errorf("wiki: publish %s: the draft kept changing; publish again; the draft was kept", draft)
+}
+
+// publishOnce publishes the draft at the commits chk looked at.
+//
+// With rows to record, they are planned in the draft's details first and the
+// draft is kept until they are recorded (see publish_record.go). A publish whose
+// reply was lost is looked up before it is called a failure.
+func (s *server) publishOnce(ctx context.Context, run publishRun, chk draftCheck, rows []signRow) (*publishOutcome, error) {
+	draft := run.draft
+	var rec *publishRecord
+	if len(rows) > 0 {
+		plan, err := s.planRecord(ctx, draft, chk.head, rows)
+		if err != nil {
+			return nil, fmt.Errorf("wiki: publish draft %s: nothing was published: %w", draft, err)
+		}
+		rec = &plan
+	}
+	res, err := s.gate.Publish(ctx, backend.PublishRequest{
+		Draft: draft, ExpectHead: chk.head, ExpectTrunk: chk.trunk, Message: publishMessage(run.message, rows), KeepDraft: rec != nil,
+	})
+	if err != nil {
+		if rec != nil {
+			if ch, cerr := s.gate.Changes(ctx, draft); cerr == nil && ch.Base == chk.head {
+				out := s.landed(ctx, draft, rec, ch.Trunk)
+				return &out, nil
 			}
-			return publishOutcome{Status: statusTrunkMoved, Draft: draft, Trunk: res.Trunk}, nil
-		case backend.PublishMoved:
-			return publishOutcome{Status: statusMoved, Draft: draft, Head: res.Head}, nil
-		default: // conflict; Publish answers no other status
-			return publishOutcome{Status: statusConflict, Draft: draft, Trunk: res.Trunk, Files: res.Files}, nil
+		}
+		return nil, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
+	}
+	switch res.Status {
+	case backend.PublishPublished:
+		out := s.landed(ctx, draft, rec, res.Commit)
+		return &out, nil
+	case backend.PublishTrunkMoved:
+		return &publishOutcome{Status: statusTrunkMoved, Draft: draft, Trunk: res.Trunk}, nil
+	case backend.PublishMoved:
+		return &publishOutcome{Status: statusMoved, Draft: draft, Head: res.Head}, nil
+	default: // conflict; Publish answers no other status
+		return &publishOutcome{Status: statusConflict, Draft: draft, Trunk: res.Trunk, Files: res.Files}, nil
+	}
+}
+
+// landed finishes a publish that reached trunk: the record, if it has one, and
+// the served pages. It runs to the end even if the caller has gone away.
+func (s *server) landed(ctx context.Context, draft string, rec *publishRecord, commit string) publishOutcome {
+	out := publishOutcome{Status: statusPublished, Draft: draft, OK: true, Commit: commit}
+	if rec != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTime)
+		defer cancel()
+		out = s.finishPublish(ctx, draft, *rec, commit)
+	}
+	if err := s.reload(); err != nil {
+		log.Printf("wiki: reload after publish %s: %v", draft, err)
+	}
+	return out
+}
+
+// publishMessage is the merge commit's message: the publisher's, with the pages
+// of a minor correction named, or "" to let the git plugin choose.
+func publishMessage(message string, rows []signRow) string {
+	var pages []string
+	for _, r := range rows {
+		if r.Kind == sign.KindCorrected {
+			pages = append(pages, r.PagePath)
 		}
 	}
+	if len(pages) == 0 {
+		return message
+	}
+	if message == "" {
+		message = "Minor correction"
+	}
+	return message + "\n\nMinor correction, published with the signatures the pages already had:\n- " + strings.Join(pages, "\n- ")
 }
 
 // publishRefusal is the error a client that predates statuses gets for a
@@ -254,6 +359,8 @@ func publishRefusal(out publishOutcome) error {
 	case statusInvalid:
 		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s; fix them in the draft and publish again",
 			out.Draft, describeNewErrors(out.NewErrors))
+	case statusUnsigned:
+		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s", out.Draft, describeUnsigned(out.Unsigned))
 	case statusMoved:
 		return fmt.Errorf("wiki: publish %s: the draft changed while publishing; review it and publish again; the draft was kept", out.Draft)
 	case statusTrunkMoved:
@@ -318,7 +425,24 @@ func (s *server) draftDiscardAny(ctx context.Context, body []byte) ([]byte, erro
 	return s.discard(ctx, draft)
 }
 
+// discard deletes a draft. One whose publish landed and is not recorded yet is
+// recorded first, because the draft holds the only note of what to record.
 func (s *server) discard(ctx context.Context, draft string) ([]byte, error) {
+	if s.gate != nil {
+		defer s.signs.lock(draft, "\x00publish")()
+		rec, commit, err := s.settlePublish(ctx, draft)
+		if err == nil && rec != nil {
+			if err = s.recordPublish(ctx, *rec, commit); err != nil {
+				err = fmt.Errorf("%w: %w", errUnrecorded, err)
+			}
+		}
+		if errors.Is(err, errUnrecorded) {
+			return nil, fmt.Errorf("wiki: discard draft %s: it is published, and %w; publish it again to finish, then it is deleted", draft, err)
+		}
+		if err != nil {
+			log.Printf("wiki: discard draft %s: %v", draft, err) // the discard itself says what is wrong
+		}
+	}
 	if err := s.src.DiscardDraft(ctx, draft); err != nil {
 		if errors.Is(err, backend.ErrNotSupported) {
 			return nil, errDraftsNeedGit

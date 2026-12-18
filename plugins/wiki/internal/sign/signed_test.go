@@ -222,3 +222,29 @@ func TestDiffSigned(t *testing.T) {
 		}
 	}
 }
+
+// TestKeepSigned proves the key is put back as the other page has it, in the
+// page's own line endings and touching nothing else, and that a page hiding the
+// key from a line reader is refused instead of passed on.
+func TestKeepSigned(t *testing.T) {
+	const key = "signed:\n  - email: ana@example.com\n    name: Ana # by hand\n"
+	from := "---\ntitle: A\n" + key + "---\nOld.\n"
+	for name, tc := range map[string]struct{ page, from, want string }{
+		"put back":  {"---\nsigned: []\ntitle: B\n---\nNew.\n", from, "---\n" + key + "title: B\n---\nNew.\n"},
+		"added":     {"---\r\ntitle: B\r\n---\r\nNew.\r\n", from, "---\r\ntitle: B\r\n" + strings.ReplaceAll(key, "\n", "\r\n") + "---\r\nNew.\r\n"},
+		"taken out": {from, "", "---\ntitle: A\n---\nOld.\n"},
+		"the same":  {from, from, from},
+	} {
+		got, err := KeepSigned([]byte(tc.page), []byte(tc.from))
+		if err != nil || string(got) != tc.want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+	hidden := "---\ntitle: B\n\"sign\\u0065d\":\n  - email: ana@example.com\n---\nNew.\n"
+	if _, err := KeepSigned([]byte(hidden), nil); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("a hidden key: %v", err)
+	}
+	if got := DiffSigned(nil, []byte(hidden)); got != SignedAdded {
+		t.Errorf("a hidden key is %s", got)
+	}
+}

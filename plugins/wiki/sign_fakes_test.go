@@ -32,6 +32,8 @@ type fakeSigns struct {
 	failErr   error
 	// loseReply makes the next Insert add everything and still fail.
 	loseReply bool
+	// reads counts Request calls.
+	reads int
 	// beforeInsert and afterInsert run once, outside the lock, around the next
 	// Insert.
 	beforeInsert, afterInsert func()
@@ -112,8 +114,11 @@ func (f *fakeSigns) where(keep func(signRow) bool) ([]signRow, error) {
 	return out, nil
 }
 
-func (f *fakeSigns) Request(_ context.Context, id string) ([]signRow, error) {
-	return f.where(func(r signRow) bool { return r.RequestID == id })
+func (f *fakeSigns) Request(_ context.Context, ids ...string) ([]signRow, error) {
+	f.mu.Lock()
+	f.reads++
+	f.mu.Unlock()
+	return f.where(func(r signRow) bool { return slices.Contains(ids, r.RequestID) })
 }
 
 func (f *fakeSigns) Page(_ context.Context, path string, limit int) ([]signRow, error) {
@@ -239,15 +244,19 @@ var (
 	pageB = signed("B", "Do more.", "ana@example.com", "ben@example.com")
 )
 
+func testPeople() fakePeople {
+	return fakePeople{
+		anaID: {ID: anaID, Email: "Ana@example.com", Name: "Ana  Example", Kind: "human"},
+		benID: {ID: benID, Email: "ben@example.com", Name: "Ben Example", Kind: "human"},
+		camID: {ID: camID, Email: "cam@example.com", Name: "Cam Example", Kind: "human"},
+	}
+}
+
 func newSignRig(t *testing.T) *signRig {
 	t.Helper()
 	s, r := wtServer(t, map[string]string{"home.md": page("Home", ""), "guides/pic.png": "pic one"})
 	r.newDraft("sop", "cam@example.com", map[string]*string{"guides/a.md": &pageA, "guides/b.md": &pageB})
-	rig := &signRig{s: s, repo: r, store: newFakeSigns(), mail: &fakeMail{broken: map[string]bool{}}, people: fakePeople{
-		anaID: {ID: anaID, Email: "Ana@example.com", Name: "Ana  Example", Kind: "human"},
-		benID: {ID: benID, Email: "ben@example.com", Name: "Ben Example", Kind: "human"},
-		camID: {ID: camID, Email: "cam@example.com", Name: "Cam Example", Kind: "human"},
-	}}
+	rig := &signRig{s: s, repo: r, store: newFakeSigns(), mail: &fakeMail{broken: map[string]bool{}}, people: testPeople()}
 	s.signs.store, s.signs.people, s.signs.mail = rig.store, rig.people, rig.mail
 	return rig
 }

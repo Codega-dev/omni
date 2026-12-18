@@ -52,14 +52,17 @@ type signing struct {
 	// signs once. The table's unique constraint holds the same between
 	// processes.
 	locks [64]sync.Mutex
-	// noSigners are the versions of pages known to ask for nobody, so a draft
-	// of many pages is read once.
-	noSignersMu sync.Mutex
-	noSigners   map[string]bool
+	// plain are the page changes known to need nothing from signing (see
+	// readSignPage), so a draft of many pages is read once.
+	plainMu sync.Mutex
+	plain   map[pageChange]bool
 }
 
-// maxNoSigners bounds the noSigners cache; a full one starts again.
-const maxNoSigners = 50000
+// pageChange is a page's published and draft versions ("" where there is none).
+type pageChange struct{ published, draft string }
+
+// maxPlain bounds the plain cache; a full one starts again.
+const maxPlain = 50000
 
 // lock holds one person's turn on one draft until the returned func runs.
 func (g *signing) lock(draft, userID string) func() {
@@ -132,6 +135,12 @@ type signPage struct {
 	Fingerprint string
 	Problem     string
 	State       sign.State
+	// Published is trunk's copy of the page. It and Source are also read for a
+	// page with Stray.
+	Published sign.Page
+	// Stray: the page needs no signatures and its `signed:` key is not the
+	// published one. The publish gate puts that back.
+	Stray bool
 }
 
 // draftSigns is a draft's signatures, all read at one commit of the draft.
@@ -148,6 +157,8 @@ type draftSigns struct {
 	// unavailable: the server has no WikiSignatures table, so nobody has
 	// signed and nobody can.
 	unavailable bool
+	// trees are what the pages were read from.
+	trees draftTrees
 }
 
 // page is the page at path, nil when the draft does not change one there.
@@ -203,9 +214,12 @@ func (d *draftSigns) signedBy(p *signPage, userID string) *signRow {
 
 // nextSeq is the number the person's next row for the page takes: one more
 // than any row so far, including rows of a batch that is not whole.
-func (d *draftSigns) nextSeq(path, email string) int {
+func (d *draftSigns) nextSeq(path, email string) int { return nextSeq(d.taken, path, email) }
+
+// nextSeq is draftSigns.nextSeq over rows, every row of one request.
+func nextSeq(rows []signRow, path, email string) int {
 	n := 0
-	for _, r := range d.taken {
+	for _, r := range rows {
 		if r.PagePath == path && r.Email == email {
 			n = max(n, r.Seq)
 		}
@@ -218,7 +232,8 @@ func (d *draftSigns) nextSeq(path, email string) int {
 // The pages are the ones that a publish of the draft would bring with a
 // difference a signature covers: every page it adds or changes, and every page
 // showing an image it adds, changes or removes. Pages outside the signed
-// languages (sign.Scope) and deleted pages are left out.
+// languages (sign.Scope) need nobody, and neither do deleted ones
+// (whoMustSign).
 //
 // **Requires:** s.gate and s.val are set.
 // **Ensures:** every page, requirement and fingerprint is read from one
@@ -228,26 +243,23 @@ func (d *draftSigns) nextSeq(path, email string) int {
 // **On error:** an unknown draft, a git or record failure, details that cannot
 // be read, or a draft that kept moving for maxReadAttempts reads.
 func (s *server) loadSigns(ctx context.Context, draft string) (*draftSigns, error) {
-	ch, trunk, tree, err := s.signTrees(ctx, draft)
+	t, err := s.readTrees(ctx, draft)
 	if err != nil {
 		return nil, err
 	}
-	d := &draftSigns{draft: draft, head: ch.Head, trunk: ch.Trunk}
-	changed := signablePages(ch, trunk, tree)
-	for _, path := range slices.Sorted(maps.Keys(changed)) {
-		if !s.signs.scope.Covers(path) {
-			continue
-		}
-		p, err := s.readSignPage(ctx, tree, path)
-		if err != nil {
-			return nil, err
-		}
-		p.Change = changed[path]
-		d.pages = append(d.pages, p)
-	}
-	st, err := s.gate.ReadMeta(ctx, draft)
+	return s.signsAt(ctx, t)
+}
+
+// signsAt is loadSigns for trees already read.
+func (s *server) signsAt(ctx context.Context, t draftTrees) (*draftSigns, error) {
+	pages, err := s.readSignPages(ctx, t)
 	if err != nil {
-		return nil, fmt.Errorf("wiki: details of draft %s: %w", draft, err)
+		return nil, err
+	}
+	d := &draftSigns{draft: t.draft, head: t.changes.Head, trunk: t.changes.Trunk, pages: pages, trees: t}
+	st, err := s.gate.ReadMeta(ctx, t.draft)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: details of draft %s: %w", t.draft, err)
 	}
 	if d.request, err = parseSignRequest(st); err != nil {
 		return nil, err
@@ -256,6 +268,24 @@ func (s *server) loadSigns(ctx context.Context, draft string) (*draftSigns, erro
 		return nil, err
 	}
 	return d, nil
+}
+
+// readSignPages is draftSigns.pages, without anybody's signatures. A page
+// outside the signed languages is among them only when it is Stray.
+func (s *server) readSignPages(ctx context.Context, t draftTrees) ([]signPage, error) {
+	var out []signPage
+	changed := signablePages(t)
+	for _, path := range slices.Sorted(maps.Keys(changed)) {
+		p, err := s.readSignPage(ctx, t, path, changed[path])
+		if err != nil {
+			return nil, err
+		}
+		needsNone := p.Requirement.Status == sign.None
+		if p.Stray || !needsNone || p.Change != "D" && s.signs.scope.Covers(path) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // readSignRows fills in d's rows and works out each page's State from them, or
@@ -296,42 +326,51 @@ func (d *draftSigns) derive() {
 	}
 }
 
-// signTrees reads a draft's changes and both trees at the same two commits.
-func (s *server) signTrees(ctx context.Context, draft string) (backend.Changes, *validate.Snapshot, *validate.Snapshot, error) {
+// draftTrees is a draft and the published pages, read at one commit of each.
+type draftTrees struct {
+	draft       string
+	changes     backend.Changes
+	trunk, tree *validate.Snapshot
+}
+
+// readTrees reads a draft's changes and both trees at the same two commits.
+//
+// **On error:** an unknown draft, a git failure, or a draft or trunk that kept
+// moving for maxReadAttempts reads.
+func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error) {
 	for range maxReadAttempts {
 		ch, err := s.gate.Changes(ctx, draft)
 		if err != nil {
-			return ch, nil, nil, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+			return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
 		}
 		trunk, err := s.val.Snapshot(ctx, "")
 		if err != nil {
-			return ch, nil, nil, fmt.Errorf("wiki: read the published pages: %w", err)
+			return draftTrees{}, fmt.Errorf("wiki: read the published pages: %w", err)
 		}
 		tree, err := s.val.Snapshot(ctx, draft)
 		if err != nil {
-			return ch, nil, nil, fmt.Errorf("wiki: read draft %s: %w", draft, err)
+			return draftTrees{}, fmt.Errorf("wiki: read draft %s: %w", draft, err)
 		}
 		if trunk.Head == ch.Trunk && tree.Head == ch.Head {
-			return ch, trunk, tree, nil
+			return draftTrees{draft: draft, changes: ch, trunk: trunk, tree: tree}, nil
 		}
+		// A save or a publish landed between the reads.
 	}
-	return backend.Changes{}, nil, nil, fmt.Errorf("wiki: draft %s or the published pages kept changing while being read; try again", draft)
+	return draftTrees{}, fmt.Errorf("wiki: draft %s or the published pages kept changing while being read; try again", draft)
 }
 
-// signablePages maps each page the draft changes to how (signPage.Change). A
-// page shown with an image the draft changes is one: the signature covers the
-// images, so replacing one under an approved page needs approval again. Both
-// trees are asked who shows an image, because a removed one is shown only in
-// the published tree.
-func signablePages(ch backend.Changes, trunk, tree *validate.Snapshot) map[string]string {
-	files := tree.Files()
+// signablePages maps each page the draft changes to how (signPage.Change, or D
+// for a page it deletes). A page shown with an image the draft changes is one:
+// the signature covers the images, so replacing one under an approved page
+// needs approval again. Both trees are asked who shows an image, because a
+// removed one is shown only in the published tree.
+func signablePages(t draftTrees) map[string]string {
+	files := t.tree.Files()
 	out := map[string]string{}
-	views := []*validate.View{validate.NewView(tree, nil, nil), validate.NewView(trunk, nil, nil)}
-	for _, f := range visibleChanges(ch) {
+	views := []*validate.View{validate.NewView(t.tree, nil, nil), validate.NewView(t.trunk, nil, nil)}
+	for _, f := range visibleChanges(t.changes) {
 		if strings.HasSuffix(f.Path, ".md") {
-			if f.Status != "D" {
-				out[f.Path] = f.Status
-			}
+			out[f.Path] = f.Status
 			continue
 		}
 		for _, v := range views {
@@ -345,53 +384,114 @@ func signablePages(ch backend.Changes, trunk, tree *validate.Snapshot) map[strin
 	return out
 }
 
-// readSignPage reads what the page needs and what a signature would cover.
-func (s *server) readSignPage(ctx context.Context, tree *validate.Snapshot, path string) (signPage, error) {
-	files := tree.Files()
-	blob, ok := files[path]
-	if !ok {
-		return signPage{}, fmt.Errorf("wiki: draft %s lists %s, which it does not hold", tree.Worktree, path)
+// whoMustSign is who has to sign a page before a draft's change to it is
+// published: the one place that decides it, for the state, for signing, for
+// the drafts list and for the publish gate. published is trunk's copy and
+// draft the draft's; either may not exist. Language is not looked at here (see
+// readSignPage).
+//
+// Today the draft's own copy decides, and a deleted page needs nobody.
+//
+// **Known gap, waiting for the owner's decision:** whoever edits a draft can
+// take a signer off the page's list, or replace one, or delete the page, and
+// the people who signed the published page are not asked. A rule that closes it
+// belongs here, where both copies are at hand. If it asks for signatures on a
+// deletion, readSignPage must also give a deletion a fingerprint; until then
+// such a page blocks the publish.
+func whoMustSign(published, draft sign.Page) sign.Requirement {
+	_ = published // see the gap above
+	if !draft.Exists {
+		return sign.Requirement{Status: sign.None}
 	}
-	p := signPage{Path: path, Requirement: sign.Requirement{Status: sign.None}}
-	if s.signs.asksNobody(blob) {
+	return sign.ParseRequirement(draft.Bytes)
+}
+
+// readSignPage reads what a page the draft changes needs and what a signature
+// on it would cover.
+//
+// A page whose text and images are the published ones, and whose `signed:` key
+// alone differs, needs nobody: nothing a signature covers has changed.
+func (s *server) readSignPage(ctx context.Context, t draftTrees, path, change string) (signPage, error) {
+	p := signPage{Path: path, Change: change, Requirement: sign.Requirement{Status: sign.None}}
+	was, files := t.trunk.Files(), t.tree.Files()
+	versions := pageChange{published: was[path], draft: files[path]}
+	if versions.draft == "" && change != "D" {
+		return p, fmt.Errorf("wiki: draft %s lists %s, which it does not hold", t.draft, path)
+	}
+	if s.signs.isPlain(versions) {
 		return p, nil
 	}
-	raw, err := s.src.ReadVersion(ctx, blob)
+	published, err := s.pageCopy(ctx, versions.published)
 	if err != nil {
-		return signPage{}, fmt.Errorf("wiki: read %s of draft %s: %w", path, tree.Worktree, err)
+		return p, fmt.Errorf("wiki: read the published %s: %w", path, err)
 	}
-	if p.Requirement = sign.ParseRequirement(raw); p.Requirement.Status == sign.None {
-		s.signs.rememberNobody(blob)
+	draft, err := s.pageCopy(ctx, versions.draft)
+	if err != nil {
+		return p, fmt.Errorf("wiki: read %s of draft %s: %w", path, t.draft, err)
+	}
+	need := whoMustSign(published, draft)
+	tampered := draft.Exists && sign.DiffSigned(published.Bytes, draft.Bytes).Tampered()
+	if need.Status == sign.None && !tampered {
+		s.signs.rememberPlain(versions)
 		return p, nil
 	}
-	p.Source = raw
-	if parsed, err := wikitree.ParsePage(path, raw); err == nil {
+	p.Source, p.Published = draft.Bytes, published
+	if need.Status == sign.None || !s.signs.scope.Covers(path) {
+		p.Stray = tampered
+		return p, nil
+	}
+	p.Requirement = need
+	if !draft.Exists {
+		p.Problem = "the draft deletes it"
+		return p, nil
+	}
+	if parsed, err := wikitree.ParsePage(path, draft.Bytes); err == nil {
 		p.Version = parsed.Meta.Version
 	}
-	p.Fingerprint, err = sign.Fingerprint(path, raw, func(f string) (string, bool) { b, ok := files[f]; return b, ok })
+	p.Fingerprint, err = sign.Fingerprint(path, draft.Bytes, blobsOf(files))
 	var missing *sign.MissingImageError
 	switch {
 	case errors.As(err, &missing):
 		p.Problem = fmt.Sprintf("it shows %s, which doesn't exist", missing.Target)
+		return p, nil
 	case err != nil:
-		return signPage{}, fmt.Errorf("wiki: fingerprint %s: %w", path, err)
+		return p, fmt.Errorf("wiki: fingerprint %s: %w", path, err)
+	}
+	if published.Exists {
+		if fp, err := sign.Fingerprint(path, published.Bytes, blobsOf(was)); err == nil && fp == p.Fingerprint {
+			p.Requirement, p.Stray = sign.Requirement{Status: sign.None}, tampered
+		}
 	}
 	return p, nil
 }
 
-func (g *signing) asksNobody(blob string) bool {
-	g.noSignersMu.Lock()
-	defer g.noSignersMu.Unlock()
-	return g.noSigners[blob]
+// blobsOf looks images up in a tree's files.
+func blobsOf(files map[string]string) sign.BlobLookup {
+	return func(f string) (string, bool) { b, ok := files[f]; return b, ok }
 }
 
-func (g *signing) rememberNobody(blob string) {
-	g.noSignersMu.Lock()
-	defer g.noSignersMu.Unlock()
-	if g.noSigners == nil || len(g.noSigners) >= maxNoSigners {
-		g.noSigners = map[string]bool{}
+// pageCopy is the page with this version; "" is no page.
+func (s *server) pageCopy(ctx context.Context, version string) (sign.Page, error) {
+	if version == "" {
+		return sign.Page{}, nil
 	}
-	g.noSigners[blob] = true
+	raw, err := s.val.Read(ctx, version)
+	return sign.Page{Bytes: raw, Exists: err == nil}, err
+}
+
+func (g *signing) isPlain(c pageChange) bool {
+	g.plainMu.Lock()
+	defer g.plainMu.Unlock()
+	return g.plain[c]
+}
+
+func (g *signing) rememberPlain(c pageChange) {
+	g.plainMu.Lock()
+	defer g.plainMu.Unlock()
+	if g.plain == nil || len(g.plain) >= maxPlain {
+		g.plain = map[pageChange]bool{}
+	}
+	g.plain[c] = true
 }
 
 // signerOut is one person's signature, as the handlers answer it.
@@ -426,6 +526,9 @@ type signPageOut struct {
 	Stale       []signerOut `json:"stale"`
 	Satisfied   bool        `json:"satisfied"`
 	CanSign     bool        `json:"can_sign"`
+	// MinorCorrection says, for a page short of signatures, whether it could be
+	// published with the ones it already has.
+	MinorCorrection *minorOut `json:"minor_correction,omitempty"`
 }
 
 // signState is wiki.signatures.state's answer.
@@ -441,20 +544,28 @@ type signState struct {
 	CanSign     bool          `json:"can_sign"`
 	LastTitle   string        `json:"last_title"`
 	Pages       []signPageOut `json:"pages"`
+	// MinorCorrection says whether wiki.draft.publish {minor_correction: true}
+	// would accept the pages short of signatures. Why says what stands in the
+	// way when that is not a page's own reason.
+	MinorCorrection minorOut `json:"minor_correction"`
 }
 
 // signaturesState is wiki.signatures.state.
 //
 // Request: { draft }. Answer: { available, message?, draft, head, requested,
-// requested_by?, requested_at?, satisfied, can_sign, last_title, pages }. Each
+// requested_by?, requested_at?, satisfied, can_sign, last_title, pages,
+// minor_correction }. Each
 // page the draft changes that needs signatures, cannot be read, or was signed:
 // { path, change (A | M | image), requirement (required | unknown | none),
 // why?, signers, fingerprint, problem?, signed, missing, stale, satisfied,
-// can_sign }. signed are the signatures that count; stale the ones that no
+// can_sign, minor_correction? }. signed are the signatures that count; stale the ones that no
 // longer do, with a reason (page_changed, withdrawn, no_longer_required).
 // fingerprint is what wiki.sign must be sent back. last_title is the title the
 // caller last signed with. can_sign is true when the caller is a person the
 // page is waiting for, signatures are requested, and signing can work.
+// minor_correction, on the draft and on each page short of signatures, is
+// { possible, why?, reasons?: [{code, message}] }: whether a publisher may
+// publish with the signatures the page already has, and if not why.
 //
 // **Requires:** draft non-blank and existing; the git backend.
 // **Ensures:** with no WikiSignatures table, available is false, message says
@@ -495,8 +606,16 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 		po := d.pageOut(p)
 		po.CanSign = id.Kind == "human" && d.refuse(p, id) == ""
 		out.CanSign = out.CanSign || po.CanSign
+		if !p.State.Satisfied {
+			c, err := s.correction(ctx, d, p)
+			if err != nil {
+				return nil, err
+			}
+			po.MinorCorrection = &minorOut{Possible: c.Allowed(), Reasons: refusalsOut(c)}
+		}
 		out.Pages = append(out.Pages, po)
 	}
+	out.MinorCorrection = d.minorCorrection(out.Pages)
 	return json.Marshal(out)
 }
 

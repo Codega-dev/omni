@@ -182,45 +182,39 @@ func (s *server) requestArgs(ctx context.Context, body []byte) (draft, by string
 // **Ensures:** the errors were counted at the commit the signatures were read
 // at.
 func (s *server) checkRequestable(ctx context.Context, draft string) (*draftSigns, error) {
-	for range maxReadAttempts {
-		d, err := s.loadSigns(ctx, draft)
-		if err != nil {
-			return nil, err
-		}
-		if d.unavailable {
-			return nil, plugin.Refusef(plugin.CodeNotAllowed, "%v", errSignaturesUnavailable)
-		}
-		chk, err := s.checkDraft(ctx, draft, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		if chk.head != d.head {
-			continue // a save landed between the two
-		}
-		refuse := func(format string, args ...any) error {
-			return plugin.Refusef(plugin.CodeNotAllowed, "wiki: ask for signatures on %s refused: "+format, append([]any{draft}, args...)...)
-		}
-		if chk.result.Counts.NewErrors > 0 {
-			return nil, refuse("%s; fix them first", describeNewErrors(newErrors(chk.result)))
-		}
-		needed := false
-		for i := range d.pages {
-			p := &d.pages[i]
-			switch {
-			case p.Requirement.Status == sign.Unknown:
-				return nil, refuse("who must sign %s can't be read: %s", p.Path, p.Requirement.Why)
-			case p.Requirement.Status == sign.Required && p.Problem != "":
-				return nil, refuse("%s can't be signed: %s", p.Path, p.Problem)
-			case p.Requirement.Status == sign.Required:
-				needed = true
-			}
-		}
-		if !needed {
-			return nil, refuse("no page in it needs a signature")
-		}
-		return d, nil
+	chk, err := s.checkDraft(ctx, draft, nil, nil)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("wiki: draft %s kept changing while being checked; try again", draft)
+	d, err := s.signsAt(ctx, chk.trees)
+	if err != nil {
+		return nil, err
+	}
+	if d.unavailable {
+		return nil, plugin.Refusef(plugin.CodeNotAllowed, "%v", errSignaturesUnavailable)
+	}
+	refuse := func(format string, args ...any) error {
+		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: ask for signatures on %s refused: "+format, append([]any{draft}, args...)...)
+	}
+	if chk.result.Counts.NewErrors > 0 {
+		return nil, refuse("%s; fix them first", describeNewErrors(newErrors(chk.result)))
+	}
+	needed := false
+	for i := range d.pages {
+		p := &d.pages[i]
+		switch {
+		case p.Requirement.Status == sign.Unknown:
+			return nil, refuse("who must sign %s can't be read: %s", p.Path, p.Requirement.Why)
+		case p.Requirement.Status == sign.Required && p.Problem != "":
+			return nil, refuse("%s can't be signed: %s", p.Path, p.Problem)
+		case p.Requirement.Status == sign.Required:
+			needed = true
+		}
+	}
+	if !needed {
+		return nil, refuse("no page in it needs a signature")
+	}
+	return d, nil
 }
 
 // updateSignRequest changes a draft's request with compare-and-swap on its

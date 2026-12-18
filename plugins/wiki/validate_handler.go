@@ -153,6 +153,9 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	res := checkChange(tree, overlay, req.Removed)
+	if err := s.checkSigned(ctx, &res, tree, overlay); err != nil {
+		return nil, err
+	}
 	return json.Marshal(struct {
 		Head  string `json:"head"`
 		Trunk string `json:"trunk"`

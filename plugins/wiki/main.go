@@ -24,17 +24,18 @@
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
-//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, error?}] }
-//	                                                     errors is the publish gate's count of new errors, cached per (head, trunk);
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
+//	                                                     signatures: {needed, waiting, people}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
 //	                                                     caller's own and assigned drafts
 //	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status}], diagnostics }
 //	wiki.draft.assign   { draft, assignee }           -> { ok: true }; "" unassigns; retries once if the details moved
 //	wiki.draft.create   { name }                      -> { id, name }; the caller is recorded as the draft's creator
-//	wiki.draft.publish  { draft, message?, statuses? } -> { ok: true, status: "published", commit } (publishers only);
-//	                                                     validated at the draft's head against trunk, then git.publish
-//	                                                     pinned to both; with statuses: true refusals are
-//	                                                     { status: invalid | moved | trunk_moved | conflict, ... },
+//	wiki.draft.publish  { draft, message?, statuses?, minor_correction? } -> { ok: true, status: "published", commit, unrecorded?, message? }
+//	                                                     (publishers only); validated and its signatures checked at the
+//	                                                     draft's head against trunk, then git.publish pinned to both;
+//	                                                     with statuses: true refusals are
+//	                                                     { status: invalid | unsigned | moved | trunk_moved | conflict, ... },
 //	                                                     otherwise errors; the draft is kept on every refusal
 //	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
 //	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
@@ -43,7 +44,7 @@
 //	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
-//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title,
+//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title, minor_correction,
 //	                                                     pages: [{path, requirement, signers, fingerprint, signed, missing, stale, ...}] }
 //	wiki.signatures.request { draft }                 -> { requested: true, requested_by, requested_at, missing, emails: [{email, status, error?}] }
 //	wiki.signatures.unrequest { draft }               -> { requested: false }; signatures already given stay

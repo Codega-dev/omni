@@ -34,15 +34,23 @@ type wtRepo struct {
 
 	// bases is each draft's merge base tree; trees every tree by its head;
 	// creators each draft's creator (draft.json).
-	bases    map[string]map[string]string
-	trees    map[string]map[string]string
-	creators map[string]string
+	bases map[string]map[string]string
+	// baseHeads is the commit of each draft's merge base.
+	baseHeads map[string]string
+	trees     map[string]map[string]string
+	creators  map[string]string
 	// published is the expect_head of every landed publish.
 	published []string
+	// losePublishReply makes the next Publish land and still fail, and
+	// loseCommitReply the next Commit. discardErr makes a discard fail.
+	losePublishReply, loseCommitReply bool
+	discardErr                        error
 	// beforeCommit, beforePublish and beforeMetaWrite run outside the lock
 	// before a Commit, Publish or WriteMeta is applied, to land a competing
 	// change; each runs while it returns true, then disarms.
 	beforeCommit, beforePublish, beforeMetaWrite func() bool
+	// afterCommit is the same, after a Commit and before its answer.
+	afterCommit func() bool
 
 	// meta is each draft's details branch; metaSeq numbers its commits.
 	meta    map[string]*fakeMeta
@@ -67,7 +75,8 @@ func newWtRepo(files map[string]string) *wtRepo {
 		trunk: map[string]string{}, drafts: map[string]map[string]string{},
 		heads: map[string]string{"": "trunk-0"}, blobs: map[string]string{},
 		bases: map[string]map[string]string{}, trees: map[string]map[string]string{},
-		creators: map[string]string{}, meta: map[string]*fakeMeta{}, updated: map[string]string{},
+		baseHeads: map[string]string{},
+		creators:  map[string]string{}, meta: map[string]*fakeMeta{}, updated: map[string]string{},
 		changesErr: map[string]error{}, changesCalls: map[string]int{},
 	}
 	for p, c := range files {
@@ -194,7 +203,7 @@ func (r *wtRepo) Changes(_ context.Context, draft string) (backend.Changes, erro
 		return backend.Changes{}, fmt.Errorf("fake: no worktree %q", draft)
 	}
 	base := r.bases[draft]
-	out := backend.Changes{Head: r.heads[draft], Trunk: r.heads[""]}
+	out := backend.Changes{Head: r.heads[draft], Trunk: r.heads[""], Base: r.baseHeads[draft]}
 	seen := map[string]bool{}
 	for _, t := range []map[string]string{base, d} {
 		for p := range t {
@@ -206,11 +215,11 @@ func (r *wtRepo) Changes(_ context.Context, draft string) (backend.Changes, erro
 			switch {
 			case b == n:
 			case b == "":
-				out.Files = append(out.Files, backend.Change{Path: p, Status: "A"})
+				out.Files = append(out.Files, backend.Change{Path: p, Status: "A", Version: n})
 			case n == "":
-				out.Files = append(out.Files, backend.Change{Path: p, Status: "D"})
+				out.Files = append(out.Files, backend.Change{Path: p, Status: "D", OldVersion: b})
 			default:
-				out.Files = append(out.Files, backend.Change{Path: p, Status: "M"})
+				out.Files = append(out.Files, backend.Change{Path: p, Status: "M", Version: n, OldVersion: b})
 			}
 		}
 	}
@@ -236,9 +245,39 @@ func (r *wtRepo) Publish(_ context.Context, req backend.PublishRequest) (backend
 	if req.ExpectTrunk != "" && req.ExpectTrunk != r.heads[""] {
 		return backend.PublishResult{Status: backend.PublishTrunkMoved, Trunk: r.heads[""]}, nil
 	}
-	base, trunk := r.bases[req.Draft], r.trunk
-	merged := map[string]string{}
-	var conflicts []backend.ConflictFile
+	merged, conflicts := r.mergeLocked(req.Draft)
+	if len(conflicts) > 0 {
+		return backend.PublishResult{Status: backend.PublishConflict, Trunk: r.heads[""], Files: conflicts}, nil
+	}
+	before := r.heads[""]
+	r.setLocked("", merged)
+	r.published = append(r.published, req.ExpectHead)
+	if req.KeepDraft {
+		r.bases[req.Draft], r.baseHeads[req.Draft] = copyTree(d), r.heads[req.Draft]
+	} else {
+		r.dropLocked(req.Draft)
+	}
+	if r.losePublishReply {
+		r.losePublishReply = false
+		return backend.PublishResult{}, errors.New("fake: connection reset")
+	}
+	return backend.PublishResult{Status: backend.PublishPublished, Commit: r.heads[""], TrunkBefore: before, TrunkAfter: r.heads[""]}, nil
+}
+
+// dropLocked forgets a draft. Callers hold mu.
+func (r *wtRepo) dropLocked(id string) {
+	delete(r.drafts, id)
+	delete(r.bases, id)
+	delete(r.baseHeads, id)
+	delete(r.creators, id)
+	delete(r.heads, id)
+	delete(r.meta, id)
+}
+
+// mergeLocked merges a draft and trunk file by file. Callers hold mu.
+func (r *wtRepo) mergeLocked(draft string) (merged map[string]string, conflicts []backend.ConflictFile) {
+	base, d, trunk := r.bases[draft], r.drafts[draft], r.trunk
+	merged = map[string]string{}
 	seen := map[string]bool{}
 	for _, t := range []map[string]string{base, d, trunk} {
 		for p := range t {
@@ -262,19 +301,8 @@ func (r *wtRepo) Publish(_ context.Context, req backend.PublishRequest) (backend
 			}
 		}
 	}
-	if len(conflicts) > 0 {
-		sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Path < conflicts[j].Path })
-		return backend.PublishResult{Status: backend.PublishConflict, Trunk: r.heads[""], Files: conflicts}, nil
-	}
-	before := r.heads[""]
-	r.setLocked("", merged)
-	r.published = append(r.published, req.ExpectHead)
-	delete(r.drafts, req.Draft)
-	delete(r.bases, req.Draft)
-	delete(r.creators, req.Draft)
-	delete(r.heads, req.Draft)
-	delete(r.meta, req.Draft)
-	return backend.PublishResult{Status: backend.PublishPublished, Commit: r.heads[""], TrunkBefore: before, TrunkAfter: r.heads[""]}, nil
+	sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Path < conflicts[j].Path })
+	return merged, conflicts
 }
 
 func (r *wtRepo) DraftDetails(_ context.Context, draft string) (backend.DraftDetails, error) {
@@ -433,6 +461,7 @@ var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
 	r := v.r
 	r.runHook(&r.beforeCommit)
+	defer r.runHook(&r.afterCommit)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := req.Worktree
@@ -460,6 +489,17 @@ func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend
 	}
 	created := id == ""
 	next := copyTree(base)
+	if req.MergeTrunk != "" {
+		if req.MergeTrunk != r.heads[""] {
+			return backend.CommitResult{Status: backend.StatusTrunkMoved, Worktree: id, Head: r.heads[id], Trunk: r.heads[""]}, nil
+		}
+		merged, conflicts := r.mergeLocked(id)
+		if len(conflicts) > 0 {
+			return backend.CommitResult{Status: backend.StatusConflict, Worktree: id, Head: r.heads[id], Trunk: r.heads[""], Files: conflicts}, nil
+		}
+		next = merged
+		r.bases[id], r.baseHeads[id] = copyTree(r.trunk), r.heads[""]
+	}
 	versions := map[string]string{}
 	for _, op := range req.Ops {
 		switch op.Op {
@@ -484,7 +524,7 @@ func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend
 		for n := 2; r.drafts[id] != nil; n++ {
 			id = fmt.Sprintf("%s-%d", slug, n)
 		}
-		r.bases[id] = copyTree(base)
+		r.bases[id], r.baseHeads[id] = copyTree(base), r.heads[""]
 		if ident, ok := plugin.IdentityFromContext(ctx); ok {
 			r.creators[id] = ident.Email
 			if r.creators[id] == "" {
@@ -496,6 +536,10 @@ func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend
 	r.setLocked(id, next)
 	r.commitCalls++
 	r.lastReq = req
+	if r.loseCommitReply {
+		r.loseCommitReply = false
+		return backend.CommitResult{}, errors.New("fake: connection reset")
+	}
 	return backend.CommitResult{
 		Status: backend.StatusCommitted, Worktree: id, Commit: r.heads[id],
 		Created: created, Pushed: true, Versions: versions,
@@ -522,11 +566,10 @@ func (v *wtView) DiscardDraft(_ context.Context, id string) error {
 	if v.r.drafts[id] == nil {
 		return fmt.Errorf("fake: unknown draft %q", id)
 	}
-	delete(v.r.drafts, id)
-	delete(v.r.bases, id)
-	delete(v.r.creators, id)
-	delete(v.r.heads, id)
-	delete(v.r.meta, id)
+	if v.r.discardErr != nil {
+		return v.r.discardErr
+	}
+	v.r.dropLocked(id)
 	return nil
 }
 func (v *wtView) History(context.Context, string, string, int) ([]backend.HistoryEntry, error) {

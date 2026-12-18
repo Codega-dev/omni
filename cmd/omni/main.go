@@ -1278,6 +1278,11 @@ func main() {
 		// page's client waits up to 4 minutes, so the server must wait at
 		// least that long.
 		"review.ask": 5 * time.Minute,
+		// Publishing a signed draft can take several pushes to the git
+		// remote: merge the published pages in, write the signatures, then
+		// publish. Stopping part way is safe to repeat, but reads as a
+		// failure.
+		"wiki.draft.publish": 2 * time.Minute,
 	}
 	pluginShim.EnrichQuota = func(ctx context.Context, userID string, groupIDs []string) (pluginproto.Quota, pluginproto.Quota, error) {
 		return enrichQuota(ctx, pool, userID, groupIDs)

@@ -141,11 +141,11 @@ func (g *GitContentSource) ReadVersion(ctx context.Context, version string) ([]b
 }
 
 // Commit sends one git.commit: all ops, one commit, one push, with the
-// caller's authorship forwarded. A stale, moved or committed answer is
-// returned as data; any other failure is an error.
+// caller's authorship forwarded. Every status is returned as data; any other
+// failure is an error.
 //
 // **Requires:** req.Message is non-blank and req.Ops is non-empty (unless
-// req.AllowEmpty on a new draft).
+// req.AllowEmpty on a new draft, or req.MergeTrunk).
 func (g *GitContentSource) Commit(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	type wireOp struct {
 		Op         string  `json:"op"`
@@ -178,6 +178,9 @@ func (g *GitContentSource) Commit(ctx context.Context, req CommitRequest) (Commi
 	}
 	if req.AllowEmpty {
 		body["allow_empty"] = true
+	}
+	if req.MergeTrunk != "" {
+		body["merge_trunk"] = req.MergeTrunk
 	}
 	if name, email := authorOf(ctx); name != "" || email != "" {
 		body["author_name"] = name
@@ -285,7 +288,8 @@ func (g *GitContentSource) CreateDraft(ctx context.Context, name string) (Draft,
 
 // Publish lands a draft on trunk through git.publish, only if the draft is
 // still at req.ExpectHead and (when set) origin's trunk at req.ExpectTrunk.
-// The draft and its details are deleted once the publish lands.
+// The draft and its details are deleted once the publish lands, unless
+// req.KeepDraft.
 //
 // **Requires:** req.Draft and req.ExpectHead are non-empty.
 // **Ensures:** a published, moved, trunk_moved or conflict answer is returned
@@ -296,7 +300,7 @@ func (g *GitContentSource) Publish(ctx context.Context, req PublishRequest) (Pub
 	body := map[string]any{
 		"worktree":     req.Draft,
 		"expect_head":  req.ExpectHead,
-		"delete_after": true,
+		"delete_after": !req.KeepDraft,
 	}
 	if req.ExpectTrunk != "" {
 		body["expect_trunk"] = req.ExpectTrunk
@@ -329,8 +333,8 @@ func (g *GitContentSource) Changes(ctx context.Context, draft string) (Changes, 
 	if err := g.call(ctx, "git.changes", map[string]any{"worktree": draft}, &res); err != nil {
 		return Changes{}, err
 	}
-	if res.Head == "" || res.Trunk == "" {
-		return Changes{}, fmt.Errorf("wikigit: changes of %q: the git plugin answered no head or trunk", draft)
+	if res.Head == "" || res.Trunk == "" || res.Base == "" {
+		return Changes{}, fmt.Errorf("wikigit: changes of %q: the git plugin answered no head, trunk or base", draft)
 	}
 	return res, nil
 }

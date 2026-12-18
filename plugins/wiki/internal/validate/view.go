@@ -131,6 +131,11 @@ func (e *Engine) Prime(version string, raw []byte) {
 	e.put(version, Parse(raw))
 }
 
+// Read returns the bytes of the file with this blob id.
+func (e *Engine) Read(ctx context.Context, version string) ([]byte, error) {
+	return e.src.Blob(ctx, version)
+}
+
 func (e *Engine) put(version string, p *Parsed) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

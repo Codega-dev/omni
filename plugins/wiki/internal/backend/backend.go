@@ -114,6 +114,11 @@ const (
 	StatusCommitted = "committed"
 	StatusStale     = "stale"
 	StatusMoved     = "moved"
+	// StatusConflict and StatusTrunkMoved answer a commit with MergeTrunk only:
+	// files both sides changed that git cannot merge, and a commit that is not
+	// on trunk. Nothing was written.
+	StatusConflict   = "conflict"
+	StatusTrunkMoved = "trunk_moved"
 )
 
 // CommitOp is one change in a Commit.
@@ -142,6 +147,9 @@ type CommitRequest struct {
 	// AllowEmpty (new draft only) permits no Ops: the draft gets one empty
 	// commit, so it has a creator and created time before anything is saved.
 	AllowEmpty bool
+	// MergeTrunk (existing draft only) makes the commit a merge of the draft
+	// and this trunk commit. Ops may then be empty.
+	MergeTrunk string
 }
 
 // StaleFile is one op whose Base no longer matches.
@@ -162,6 +170,9 @@ type CommitResult struct {
 	Versions map[string]string `json:"versions"`
 	Head     string            `json:"head"`
 	Stale    []StaleFile       `json:"stale"`
+	// Trunk and Files describe a StatusConflict; Trunk also StatusTrunkMoved.
+	Trunk string         `json:"trunk"`
+	Files []ConflictFile `json:"files"`
 }
 
 // BlobVersion is the version of a file's exact bytes: the git blob id,
@@ -193,6 +204,9 @@ type PublishRequest struct {
 	ExpectTrunk string
 	// Message is the merge commit's message; "" lets the git plugin choose.
 	Message string
+	// KeepDraft leaves the draft and its details in place after a landed
+	// publish, for a caller with something to finish first.
+	KeepDraft bool
 }
 
 // ConflictFile is one conflicted path of a publish, with the three versions
@@ -221,14 +235,21 @@ type Change struct {
 	Path string `json:"path"`
 	// Status is "A", "M" or "D".
 	Status string `json:"status"`
+	// Version is the file's version at the draft's head ("" for a D) and
+	// OldVersion its version at the merge base ("" for an A).
+	Version    string `json:"version"`
+	OldVersion string `json:"old_version"`
 }
 
 // Changes is a draft's own changes: what it would bring to trunk.
 type Changes struct {
-	// Head is the draft's commit and Trunk the local trunk commit, both read
-	// together under the git plugin's lock.
+	// Head is the draft's commit, Trunk the local trunk commit and Base their
+	// merge base, all read together under the git plugin's lock. Base equals
+	// Trunk when the draft holds everything published, and Head when everything
+	// in the draft is published.
 	Head  string   `json:"head"`
 	Trunk string   `json:"trunk"`
+	Base  string   `json:"base"`
 	Files []Change `json:"files"`
 }
 
