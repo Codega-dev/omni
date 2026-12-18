@@ -3,12 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"example.com/omni-plugin-wiki/internal/backend"
 )
 
 func callHandler(t *testing.T, fn func(context.Context, []byte) ([]byte, error), req any) []byte {
@@ -279,8 +275,8 @@ func TestSave_ServerBackendUnsupported(t *testing.T) {
 	}
 }
 
-// TestDrafts_Lifecycle proves create → list → publish closes a draft and
-// discard removes one without merging.
+// TestDrafts_Lifecycle proves create → list → discard_any removes a draft
+// without merging. Publishing is the gate's (publish_gate_test.go).
 func TestDrafts_Lifecycle(t *testing.T) {
 	fs := newFakeSource(map[string]string{"a.md": "1"})
 	s := &server{src: fs}
@@ -311,29 +307,19 @@ func TestDrafts_Lifecycle(t *testing.T) {
 		t.Errorf("listed = %+v, want the created draft", listed.Drafts)
 	}
 
-	callHandler(t, s.draftPublish, map[string]any{"draft": created.ID})
-	out = callHandler(t, s.draftsList, map[string]any{})
-	listed.Drafts = nil
-	if err := json.Unmarshal(out, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if len(listed.Drafts) != 0 {
-		t.Errorf("after publish drafts = %+v, want none", listed.Drafts)
-	}
-
 	out = callHandler(t, s.draftCreate, map[string]any{"name": "doomed"})
 	created.ID = ""
 	if err := json.Unmarshal(out, &created); err != nil {
 		t.Fatal(err)
 	}
-	callHandler(t, s.draftDiscard, map[string]any{"draft": created.ID})
+	callHandler(t, s.draftDiscardAny, map[string]any{"draft": created.ID})
 	out = callHandler(t, s.draftsList, map[string]any{})
 	listed.Drafts = nil
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Drafts) != 0 {
-		t.Errorf("after discard drafts = %+v, want none", listed.Drafts)
+	if len(listed.Drafts) != 1 || listed.Drafts[0].ID != "wt-my-draft" {
+		t.Errorf("after discard drafts = %+v, want only wt-my-draft", listed.Drafts)
 	}
 }
 
@@ -346,6 +332,9 @@ func TestDrafts_RequireDraftID(t *testing.T) {
 	}
 	if err := callHandlerErr(t, s.draftDiscard, map[string]any{}); err == nil {
 		t.Error("discard without draft succeeded")
+	}
+	if err := callHandlerErr(t, s.draftDiscardAny, map[string]any{}); err == nil {
+		t.Error("discard_any without draft succeeded")
 	}
 }
 
@@ -411,63 +400,5 @@ func TestDraftComments_RoundTrip(t *testing.T) {
 	}
 	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "  "}); err == nil {
 		t.Error("empty comment succeeded")
-	}
-}
-
-// publishServer builds a wiki server over a real git content source whose git
-// plugin is an httptest stub answering git.worktrees.merge with the given
-// status and body; every other op answers an empty success.
-func publishServer(t *testing.T, status int, reply string) *server {
-	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "git.worktrees.merge") {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(reply))
-			return
-		}
-		_, _ = w.Write([]byte(`{"entries":[]}`))
-	}))
-	t.Cleanup(ts.Close)
-	src, err := backend.NewGitContentSource(ts.URL+"/query", "key", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &server{src: src}
-}
-
-// TestDraftPublish_SurfacesGitOutcomes proves wiki.draft.publish reports a
-// conflict (naming the files) and a push that did not land as errors, and
-// keeps the {"ok":true} answer for a publish that landed.
-func TestDraftPublish_SurfacesGitOutcomes(t *testing.T) {
-	cases := []struct {
-		name    string
-		status  int
-		reply   string
-		wantErr []string // empty: success expected
-	}{
-		{"landed", 200, `{"merged":true,"commit":"abc"}`, nil},
-		{"conflict", 200, `{"conflict":true,"files":["a.md","b/c.md"]}`, []string{"a.md", "b/c.md", "conflicts"}},
-		{"push failed", 502, `{"message":"gitrepo: publish did not land (draft kept)"}`, []string{"did not land"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := publishServer(t, tc.status, tc.reply)
-			raw, _ := json.Marshal(map[string]any{"draft": "wt-x"})
-			out, err := s.draftPublish(context.Background(), raw)
-			if len(tc.wantErr) == 0 {
-				if err != nil || string(out) != `{"ok":true}` {
-					t.Fatalf("out=%s err=%v, want ok", out, err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("publish reported success: %s", out)
-			}
-			for _, w := range tc.wantErr {
-				if !strings.Contains(err.Error(), w) {
-					t.Errorf("err = %q, want %q", err, w)
-				}
-			}
-		})
 	}
 }

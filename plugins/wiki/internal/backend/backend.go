@@ -70,8 +70,8 @@ type ContentSource interface {
 	// CreateDraft opens a new draft (branch) with the given human name.
 	CreateDraft(ctx context.Context, name string) (Draft, error)
 
-	// PublishDraft merges the draft into the default branch and closes it.
-	PublishDraft(ctx context.Context, draftID string) error
+	// Publishing is not here: it is GitContentSource.Publish, which the
+	// wiki's publish gate calls with the commits it validated.
 
 	// DiscardDraft deletes the draft branch without merging.
 	DiscardDraft(ctx context.Context, draftID string) error
@@ -169,4 +169,70 @@ func BlobVersion(b []byte) string {
 	h.Write([]byte("blob " + strconv.Itoa(len(b)) + "\x00"))
 	h.Write(b)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Publish statuses (git.publish's answers).
+const (
+	PublishPublished  = "published"
+	PublishMoved      = "moved"
+	PublishTrunkMoved = "trunk_moved"
+	PublishConflict   = "conflict"
+)
+
+// PublishRequest is the input to GitContentSource.Publish.
+type PublishRequest struct {
+	// Draft is the draft to publish.
+	Draft string
+	// ExpectHead is the draft commit the caller validated; required.
+	ExpectHead string
+	// ExpectTrunk is the trunk commit the caller validated against; "" skips
+	// the check.
+	ExpectTrunk string
+	// Message is the merge commit's message; "" lets the git plugin choose.
+	Message string
+}
+
+// ConflictFile is one conflicted path of a publish, with the three versions
+// a client merges: the merge base's, the draft's and trunk's ("" when that
+// side lacks the file). Each is readable with ReadVersion.
+type ConflictFile struct {
+	Path         string `json:"path"`
+	BaseVersion  string `json:"base_version"`
+	DraftVersion string `json:"draft_version"`
+	TrunkVersion string `json:"trunk_version"`
+}
+
+// PublishResult is git.publish's answer; Status says which fields are set.
+type PublishResult struct {
+	Status      string         `json:"status"`
+	Commit      string         `json:"commit"`
+	TrunkBefore string         `json:"trunk_before"`
+	TrunkAfter  string         `json:"trunk_after"`
+	Head        string         `json:"head"`
+	Trunk       string         `json:"trunk"`
+	Files       []ConflictFile `json:"files"`
+}
+
+// Change is one file a draft changed since its merge base with trunk.
+type Change struct {
+	Path string `json:"path"`
+	// Status is "A", "M" or "D".
+	Status string `json:"status"`
+}
+
+// Changes is a draft's own changes: what it would bring to trunk.
+type Changes struct {
+	// Head is the draft's commit and Trunk the local trunk commit, both read
+	// together under the git plugin's lock.
+	Head  string   `json:"head"`
+	Trunk string   `json:"trunk"`
+	Files []Change `json:"files"`
+}
+
+// DraftDetails is the part of a draft's details (its draft.json) the wiki
+// reads. Creator is "" when the draft has no details.
+type DraftDetails struct {
+	Creator  string `json:"creator"`
+	Assignee string `json:"assignee"`
+	Name     string `json:"name"`
 }

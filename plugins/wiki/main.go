@@ -14,17 +14,24 @@
 //	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
 //	wiki.save           { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? } -> { draft, version, commit }
+//	                                                  (a save that adds new errors, a stale base or a moved draft is a NOT_ALLOWED error)
 //	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?}], deletes: [{path | slug, base_version?}] }
-//	                                                  -> { status: saved | stale | moved, draft, ... }
+//	                                                  -> { status: saved | invalid | stale | moved, draft, ... }; invalid: the change
+//	                                                     adds new errors (a delete's inbound links count) and nothing was written
 //	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
-//	wiki.draft.publish  { draft }                     -> { ok: true }; an error when the
-//	                                                     draft conflicts (names the files) or the push did not land; the draft is kept
-//	wiki.draft.discard  { draft }                     -> { ok: true }
+//	wiki.draft.publish  { draft, message?, statuses? } -> { ok: true, status: "published", commit } (publishers only);
+//	                                                     validated at the draft's head against trunk, then git.publish
+//	                                                     pinned to both; with statuses: true refusals are
+//	                                                     { status: invalid | moved | trunk_moved | conflict, ... },
+//	                                                     otherwise errors; the draft is kept on every refusal
+//	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
+//	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
+//	wiki.can_publish    {}                            -> { publisher: true } (publishers only; a refusal means "not a publisher")
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
 //	wiki.draft.comments { draft }                     -> { comments: [...] }
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }
@@ -167,6 +174,11 @@ func main() {
 			return backend.NewGitContentSource(endpoint, apiKey, worktree)
 		}
 		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey}, validate.WithSchema(validateSchema()))
+		gate, ok := src.(*backend.GitContentSource)
+		if !ok {
+			log.Fatalf("wiki plugin: the git backend built a %T", src)
+		}
+		srv.gate = gate
 	}
 
 	log.Printf("wiki plugin: loading pages ...")
@@ -176,24 +188,9 @@ func main() {
 		log.Printf("wiki plugin: loaded %d pages", len(srv.pages))
 	}
 
-	p.Handle("wiki.tree", srv.tree)
-	p.Handle("wiki.page", srv.page)
-	p.Handle("wiki.refresh", srv.refresh)
-	p.Handle("wiki.meta_schema", srv.metaSchema)
-	p.Handle("wiki.save", srv.save)
-	p.Handle("wiki.save_many", srv.saveMany)
-	p.Handle("wiki.page_path", srv.pagePath)
-	p.Handle("wiki.validate", srv.validate)
-	p.Handle("wiki.inbound", srv.inbound)
-	p.Handle("wiki.drafts.list", srv.draftsList)
-	p.Handle("wiki.draft.create", srv.draftCreate)
-	p.Handle("wiki.draft.publish", srv.draftPublish)
-	p.Handle("wiki.draft.discard", srv.draftDiscard)
-	p.Handle("wiki.draft.pages", srv.draftPages)
-	p.Handle("wiki.draft.comments", srv.draftComments)
-	p.Handle("wiki.draft.comment", srv.draftComment)
-	p.Handle("wiki.history", srv.history)
-	p.Handle("wiki.views.describe", viewsDescribe)
+	for _, h := range srv.handlers() {
+		p.Handle(h.name, h.fn)
+	}
 
 	// Refresh strategy by backend — both event-driven, neither polls. Reload
 	// is incremental, so an event only downloads the file that changed.
@@ -235,6 +232,40 @@ func main() {
 	log.Printf("wiki plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("wiki plugin: %v", err)
+	}
+}
+
+// namedHandler is one handler the plugin registers.
+type namedHandler struct {
+	name string
+	fn   plugin.HandleFunc
+}
+
+// handlers is every handler the plugin registers. roles.txt names them, and
+// roles_test.go checks every one is granted to a role and publisherHandlers
+// only to publishers (and, for now, editors).
+func (s *server) handlers() []namedHandler {
+	return []namedHandler{
+		{"wiki.tree", s.tree},
+		{"wiki.page", s.page},
+		{"wiki.refresh", s.refresh},
+		{"wiki.meta_schema", s.metaSchema},
+		{"wiki.save", s.save},
+		{"wiki.save_many", s.saveMany},
+		{"wiki.page_path", s.pagePath},
+		{"wiki.validate", s.validate},
+		{"wiki.inbound", s.inbound},
+		{"wiki.drafts.list", s.draftsList},
+		{"wiki.draft.create", s.draftCreate},
+		{"wiki.draft.publish", s.draftPublish},
+		{"wiki.draft.discard", s.draftDiscard},
+		{"wiki.draft.discard_any", s.draftDiscardAny},
+		{"wiki.can_publish", s.canPublish},
+		{"wiki.draft.pages", s.draftPages},
+		{"wiki.draft.comments", s.draftComments},
+		{"wiki.draft.comment", s.draftComment},
+		{"wiki.history", s.history},
+		{"wiki.views.describe", viewsDescribe},
 	}
 }
 

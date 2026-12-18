@@ -195,10 +195,6 @@ func (s *ServerContentSource) CreateDraft(_ context.Context, _ string) (Draft, e
 	return Draft{}, ErrNotSupported
 }
 
-func (s *ServerContentSource) PublishDraft(_ context.Context, _ string) error {
-	return ErrNotSupported
-}
-
 func (s *ServerContentSource) DiscardDraft(_ context.Context, _ string) error {
 	return ErrNotSupported
 }

@@ -458,6 +458,53 @@ func TestScopeDraftComparesAgainstTrunk(t *testing.T) {
 	}
 }
 
+// TestDraftViewKeepsTrunksLaterChanges proves the publish view is trunk plus
+// only the draft's own changes: a page trunk added after the draft was cut is
+// kept (so it is not read as the draft deleting it), the draft's delete
+// breaks trunk's newer link into it, and an overlay lands on top.
+func TestDraftViewKeepsTrunksLaterChanges(t *testing.T) {
+	src := newFake()
+	src.set("", map[string]string{
+		"a.md":   page("A", "[x](b.md)\n"),
+		"b.md":   page("B", ""),
+		"new.md": page("New", "[b](b.md)\n"), // published after the draft was cut
+	})
+	src.set("d1", map[string]string{
+		"a.md": page("A", "[x](b.md) [y](c.md)\n"),
+		"c.md": page("C", ""), // b.md deleted and c.md added by the draft
+	})
+	e := NewEngine(src)
+	ctx := context.Background()
+	trunk, _ := e.Snapshot(ctx, "")
+	draft, _ := e.Snapshot(ctx, "d1")
+	changed := []string{"a.md", "b.md", "c.md"}
+
+	after := DraftView(trunk, draft, changed, nil, nil)
+	if !after.Exists("new.md") || after.Exists("b.md") || !after.Exists("c.md") {
+		t.Fatalf("pages = %v", after.Pages())
+	}
+	res := Validate(plain(trunk), after, changed)
+	got := map[string]int{}
+	for _, f := range res.Files {
+		for _, fd := range f.Findings {
+			if fd.New {
+				got[f.Path]++
+			}
+		}
+	}
+	if got["a.md"] != 1 || got["new.md"] != 1 || res.Counts.NewErrors != 2 {
+		t.Fatalf("new errors = %v (%+v)", got, res)
+	}
+
+	// The same draft with both links removed by an overlay has no new errors.
+	fixed := DraftView(trunk, draft, changed, map[string]string{
+		"a.md": page("A", "[y](c.md)\n"), "new.md": page("New", "plain\n"),
+	}, nil)
+	if res := Validate(plain(trunk), fixed, append(changed, "new.md")); res.Counts.NewErrors != 0 {
+		t.Fatalf("fixed: %+v", res)
+	}
+}
+
 func diff(a, b *Snapshot) []string {
 	var out []string
 	for p, v := range a.Files() {

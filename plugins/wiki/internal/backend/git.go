@@ -272,39 +272,85 @@ func (g *GitContentSource) CreateDraft(ctx context.Context, name string) (Draft,
 	return Draft{ID: resp.Worktree, Name: name}, nil
 }
 
-// PublishDraft merges the draft into the default branch through the git
-// plugin and deletes it once the merge has landed.
+// Publish lands a draft on trunk through git.publish, only if the draft is
+// still at req.ExpectHead and (when set) origin's trunk at req.ExpectTrunk.
+// The draft and its details are deleted once the publish lands.
 //
-// **Requires:** draftID names an existing draft.
-// **Ensures:** nil only when the git plugin reports the merge landed (merged
-// and pushed to origin); the draft is then deleted.
-// **On conflict:** returns an error naming the conflicted files; main is left
-// clean and the draft is kept.
-// **On any other failure (including a rejected push):** returns the git
-// plugin's error; the draft is kept.
-func (g *GitContentSource) PublishDraft(ctx context.Context, draftID string) error {
-	var res struct {
-		Merged   bool     `json:"merged"`
-		Conflict bool     `json:"conflict"`
-		Files    []string `json:"files"`
-	}
-	if err := g.call(ctx, "git.worktrees.merge", map[string]any{
-		"worktree":     draftID,
+// **Requires:** req.Draft and req.ExpectHead are non-empty.
+// **Ensures:** a published, moved, trunk_moved or conflict answer is returned
+// as data; nothing is published unless Status is PublishPublished.
+// **On any other failure (an unknown draft, a rejected push):** the git
+// plugin's error; trunk is unchanged and the draft is kept.
+func (g *GitContentSource) Publish(ctx context.Context, req PublishRequest) (PublishResult, error) {
+	body := map[string]any{
+		"worktree":     req.Draft,
+		"expect_head":  req.ExpectHead,
 		"delete_after": true,
-	}, &res); err != nil {
-		return err
 	}
-	if res.Conflict {
-		if len(res.Files) == 0 {
-			return fmt.Errorf("wikigit: publish %q conflicts with the published pages; the draft was kept", draftID)
-		}
-		return fmt.Errorf("wikigit: publish %q conflicts with the published pages in %s; the draft was kept",
-			draftID, strings.Join(res.Files, ", "))
+	if req.ExpectTrunk != "" {
+		body["expect_trunk"] = req.ExpectTrunk
 	}
-	if !res.Merged {
-		return fmt.Errorf("wikigit: publish %q: the git plugin did not report a merge; the draft was kept", draftID)
+	if req.Message != "" {
+		body["message"] = req.Message
 	}
-	return nil
+	if name, email := authorOf(ctx); name != "" || email != "" {
+		body["author_name"] = name
+		body["author_email"] = email
+	}
+	var res PublishResult
+	if err := g.call(ctx, "git.publish", body, &res); err != nil {
+		return PublishResult{}, err
+	}
+	switch res.Status {
+	case PublishPublished, PublishMoved, PublishTrunkMoved, PublishConflict:
+		return res, nil
+	}
+	return PublishResult{}, fmt.Errorf("wikigit: publish %q: the git plugin answered %q", req.Draft, res.Status)
+}
+
+// Changes lists a draft's own changes since its merge base with trunk
+// (git.changes), with the draft and trunk commits they were read at.
+//
+// **Requires:** draft names an existing draft.
+// **On error:** an unknown draft or a git failure.
+func (g *GitContentSource) Changes(ctx context.Context, draft string) (Changes, error) {
+	var res Changes
+	if err := g.call(ctx, "git.changes", map[string]any{"worktree": draft}, &res); err != nil {
+		return Changes{}, err
+	}
+	if res.Head == "" || res.Trunk == "" {
+		return Changes{}, fmt.Errorf("wikigit: changes of %q: the git plugin answered no head or trunk", draft)
+	}
+	return res, nil
+}
+
+// DraftDetails reads a draft's draft.json from its details branch
+// (git.drafts.meta.read).
+//
+// **Ensures:** a draft with no details, or no draft.json, yields the zero
+// DraftDetails (Creator "").
+// **On error:** an unknown draft, a git failure, or a draft.json that is not
+// JSON.
+func (g *GitContentSource) DraftDetails(ctx context.Context, draft string) (DraftDetails, error) {
+	var res struct {
+		Files map[string]string `json:"files"`
+	}
+	if err := g.call(ctx, "git.drafts.meta.read", map[string]any{"worktree": draft}, &res); err != nil {
+		return DraftDetails{}, err
+	}
+	enc, ok := res.Files["draft.json"]
+	if !ok {
+		return DraftDetails{}, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return DraftDetails{}, fmt.Errorf("wikigit: decode details of %q: %w", draft, err)
+	}
+	var d DraftDetails
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return DraftDetails{}, fmt.Errorf("wikigit: details of %q: %w", draft, err)
+	}
+	return d, nil
 }
 
 func (g *GitContentSource) DiscardDraft(ctx context.Context, draftID string) error {

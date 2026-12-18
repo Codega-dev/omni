@@ -48,6 +48,33 @@ func (t treeSource) Blob(_ context.Context, v string) ([]byte, error) {
 	return nil, fmt.Errorf("no blob %s", v)
 }
 
+// treeGate answers a draft's changes as the paths its tree differs from
+// trunk's on (these trees never diverge from a moved trunk). It publishes
+// nothing.
+type treeGate struct{ treeSource }
+
+func (g treeGate) Changes(_ context.Context, draft string) (backend.Changes, error) {
+	trunk, tree := g.trees[""], g.trees[draft]
+	out := backend.Changes{Head: g.listing(draft).Head, Trunk: g.listing("").Head}
+	for p, c := range tree {
+		if old, ok := trunk[p]; !ok || old != c {
+			out.Files = append(out.Files, backend.Change{Path: p, Status: "M"})
+		}
+	}
+	for p := range trunk {
+		if _, ok := tree[p]; !ok {
+			out.Files = append(out.Files, backend.Change{Path: p, Status: "D"})
+		}
+	}
+	return out, nil
+}
+func (treeGate) Publish(context.Context, backend.PublishRequest) (backend.PublishResult, error) {
+	return backend.PublishResult{}, fmt.Errorf("treeGate publishes nothing")
+}
+func (treeGate) DraftDetails(context.Context, string) (backend.DraftDetails, error) {
+	return backend.DraftDetails{}, nil
+}
+
 func pg(body string) string { return "---\ntitle: T\n---\n" + body }
 
 func validateServer() *server {
@@ -61,7 +88,8 @@ func validateServer() *server {
 		draft[k] = v
 	}
 	delete(draft, "guides/install.md")
-	return &server{val: validate.NewEngine(treeSource{map[string]map[string]string{"": trunk, "d1": draft}}, validate.WithSchema(validateSchema()))}
+	src := treeSource{map[string]map[string]string{"": trunk, "d1": draft}}
+	return &server{val: validate.NewEngine(src, validate.WithSchema(validateSchema())), gate: treeGate{src}}
 }
 
 type vOut struct {

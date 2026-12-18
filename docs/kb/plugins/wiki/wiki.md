@@ -62,13 +62,17 @@ plugin for storage, with the server authenticating the hop.
   checked (a page that does not exist is then refused). `message` is required.
   With no `draft` the commit starts a new draft named after `draft_name`, else
   the message; with `draft` it lands in that draft, optionally only if the draft
-  is still at `expect_head`. The answer is always a success with a `status`:
-  `saved` (`draft`, `commit`, `created`, `pushed`, `versions` mapping each
-  touched path to its new version, `""` for a delete), `stale` (`stale:
-  [{path, base_version, current_version}]`, nothing written) or `moved`
-  (`head`, nothing written). A plugin error cannot carry data, so refusals the
-  caller can act on are statuses. Malformed requests, the same path twice, and
-  the front-matter guards below are errors. There is no validation yet.
+  is still at `expect_head`. Every save is validated first (see "Enforcement"
+  below). The answer is always a success with a `status`: `saved` (`draft`,
+  `commit`, `created`, `pushed`, `versions` mapping each touched path to its
+  new version, `""` for a delete, plus `diagnostics` and `counts`: the findings
+  left in the pages the change touched), `invalid` (`head`, `new_errors`: the
+  errors the change would cause, each with its `path`, plus `diagnostics` and
+  `counts`; nothing written), `stale` (`stale: [{path, base_version,
+  current_version}]`, nothing written) or `moved` (`head`, nothing written). A
+  plugin error cannot carry data, so refusals the caller can act on are
+  statuses. Malformed requests, the same path twice, and the front-matter
+  guards below are errors.
 - `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
   — the single-file form, answering `{ draft, version, commit }`. Send exactly
   one of `body` or `source`; both or neither is an error.
@@ -85,7 +89,9 @@ plugin for storage, with the server authenticating the hop.
   refused unless `base_version` is `""`. A save that sends `base_version` for a
   file that changed is an error (`NOT_ALLOWED`), never an answer a client that
   predates statuses could take for success; callers that send none are never
-  refused for staleness.
+  refused for staleness. A save that would add a new error is refused the same
+  way: a `NOT_ALLOWED` error naming the count and the first few errors, with
+  nothing written, so a client that reads only errors never marks it saved.
 - `wiki.page_path { folder?, title, folder_page?, draft? }` — `{ path, slug }`,
   the file a new page gets: the title's slug plus `.md` in `folder`, or with
   `folder_page` the folder `<folder>/<slug>/_index.md`. The slug lower-cases the
@@ -142,24 +148,120 @@ plugin for storage, with the server authenticating the hop.
   new, and the inbound links and images a delete breaks are, in the pages that
   hold them. Warnings are never new. Scope `change` (default) reports the
   overlay files and the pages linking to, or showing, any changed path, against
-  the draft's head; scope `draft` validates the draft's tree against trunk over
-  the paths it changed. Needs the git backend. Nothing is enforced yet.
+  the draft's head: the check every save runs. Scope `draft` reports what
+  publishing would produce, the check the publish gate runs: trunk with the
+  draft's own changes since it was cut (`git.changes`) and then the overlay,
+  against trunk, over the paths the draft and the overlay change. Pages trunk
+  gained after the draft was cut stay in, so they are not read as the draft
+  deleting them. A file both sides changed is checked as the draft has it.
+  Needs the git backend.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
-- `wiki.draft.publish { draft }` — merge the draft into the default branch and
-  push it. A conflict is an error that names the conflicted files; a push that
-  did not land is an error too. Either way the draft is kept and the published
-  pages unchanged. On success the answer is `{ "ok": true }`, the plugin
-  reloads, and the git plugin's `git.changed` triggers a second, harmless
-  reload.
+- `wiki.draft.publish { draft, message?, statuses? }` — publishers only (see
+  "Who can publish"). The publish gate validates the draft at its head with
+  scope `draft` and refuses when publishing would add any new error. Otherwise
+  it calls `git.publish` pinned to the draft and trunk commits it validated
+  (`expect_head`, `expect_trunk`), so no later save or publish slips in;
+  when trunk moved in between it validates again, three passes in all. A
+  landed publish answers `{ ok: true, status: "published", draft, commit }`,
+  the plugin reloads, and the git plugin's `git.changed` triggers a second,
+  harmless reload; the draft and its details are deleted. With `statuses:
+  true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
+  `counts`), `moved` (`head`: a save landed after validation; review it and
+  publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
+  [{path, base_version, draft_version, trunk_version}]`, each version readable
+  with `wiki.page {version}`, so a client resolves the conflict in the draft
+  without another round trip). Without `statuses` each refusal is an error
+  naming what to fix (an invalid draft is `NOT_ALLOWED`). A push that did not
+  land is an error. On every refusal the draft is kept and the published pages
+  unchanged.
+- `wiki.draft.discard { draft }` — `{ ok: true }`: discard a draft the caller
+  created (the `creator` the git plugin recorded in the draft's details,
+  matched to the caller's email, case-insensitively). Another person's draft,
+  or one with no recorded creator, is `NOT_ALLOWED`. Asking for confirmation is
+  the client's job.
+- `wiki.draft.discard_any { draft }` — publishers only: discard anyone's draft.
+- `wiki.can_publish {}` — publishers only: `{ publisher: true }`. The caller's
+  identity carries no roles, so a client probes this handler once; the
+  server's refusal means "not a publisher" (hide Publish, offer only discard
+  of one's own drafts).
 - `wiki.refresh {}` — rebuild from the backend now.
 
 There is no API key to manage: the plugin runs on the server's host and
 takes an ephemeral key from the loopback-only `/plugin/bootstrap`
 endpoint at startup.
+
+## Enforcement
+
+The wiki writes pages only through `wiki.save_many` and `wiki.save`, and
+publishes only through `wiki.draft.publish`, so every writer that uses the wiki
+(the editor, MCP, agents) is held to the same rule: a change that causes a new error anywhere is refused, and
+errors already present are reported but never block. The responsibility
+follows the change.
+
+- **Saves** validate with scope `change`: the touched pages, plus every page
+  with a link or image into a changed path. A delete that leaves inbound links
+  is refused unless the same save removes them. The commit is pinned to the
+  snapshot that was validated: `expect_head` for an existing draft, `from` for
+  a new one. If the draft moved in between, a caller that pinned `expect_head`
+  gets `moved`; otherwise the save starts over once from the new head and is
+  validated again, then answers `moved` if the draft moved again.
+- **Publish** validates with scope `draft` and passes the two validated
+  commits to `git.publish`, which refuses if either moved (see above).
+- What stays open: the format rules the editor runs (hidden HTML, unknown
+  icons, paragraph-ending `\`) are not enforced on the server; a file both the
+  draft and trunk changed is validated as the draft has it, not as git's merge
+  of the two, so a link trunk added to that file is not re-checked; and a caller
+  holding the git plugin's own `git.publish` or `git.worktrees.merge` (its
+  `git_writer` role) can land a draft without this gate.
+
+## Who can publish
+
+The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
+group when an operator enables the module for that group, and re-enabling it
+syncs the group's roles to the current file (memberships are never touched).
+
+- `wiki_reader` browses, validates, reads history and comments.
+- `wiki_editor` saves drafts, creates them and discards its own.
+- `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
+  and answers `wiki.can_publish`.
+
+**Day one, every editor also publishes.** `wiki_editor` carries the three
+publisher handlers in a block marked `editors-also-publish`, so publishing
+never stops when this version ships, before anyone holds `wiki_publisher`:
+
+- A group not yet re-synced keeps the grants its roles were given when the
+  module was enabled, which include `wiki.draft.publish`. Its editors keep
+  publishing; the new handlers (`wiki.can_publish`, `wiki.draft.discard_any`)
+  and the `wiki_publisher` role appear only after the next re-sync.
+- A re-synced group gets `wiki_publisher`, and its editors keep every
+  publisher handler through the marked block.
+
+To make publishing publisher-only later: give the chosen people
+`wiki_publisher` in each group, delete the marked block from `roles.txt`, ship
+it, and re-enable the module for each group. Doing it in the other order
+leaves a group where nobody can publish.
+
+**Approve the plugin's own grants as part of the deploy.** Roles do not cover
+this: when the plugin announces a grant it does not hold, the server marks it
+`needs-permissions` and files an access request, and every call that needs the
+missing grant fails until an operator approves it. What fails depends on the
+version being upgraded from:
+
+| New grant | Fails until approved |
+|---|---|
+| `git.ls` | browsing: the page tree cannot load |
+| `git.commit` | every save |
+| `git.publish`, `git.changes` | `wiki.draft.publish`, and `wiki.validate` with scope `draft` |
+| `git.drafts.meta.read` | `wiki.draft.discard` |
+
+A server whose approved manifest still lists `git.readdir` is missing all of
+them, so the whole wiki is down until the request is approved. Upgrade the git
+plugin first (it must already serve these handlers), then the wiki plugin, and
+approve its request straight away.
 
 ## Permissions manifest
 

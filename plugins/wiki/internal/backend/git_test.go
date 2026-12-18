@@ -24,9 +24,10 @@ type gitStub struct {
 	commits []map[string]any
 	// commitReply, when set, replaces the canned committed answer.
 	commitReply string
-	// mergeReply/mergeStatus, when set, replace the canned merge answer.
-	mergeReply  string
-	mergeStatus int
+	// publishReply/publishStatus, when set, replace the canned publish answer.
+	publishReply  string
+	publishStatus int
+	publishes     []map[string]any
 }
 
 func (s *gitStub) handler() http.Handler {
@@ -135,17 +136,35 @@ func (s *gitStub) handler() http.Handler {
 	mux.HandleFunc("/plugin/git.worktrees.delete", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true}`))
 	})
-	mux.HandleFunc("/plugin/git.worktrees.merge", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/plugin/git.publish", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		s.mu.Lock()
-		reply, status := s.mergeReply, s.mergeStatus
+		s.publishes = append(s.publishes, req)
+		reply, status := s.publishReply, s.publishStatus
 		s.mu.Unlock()
 		if reply == "" {
-			reply = `{"merged":true,"commit":"abc"}`
+			reply = `{"status":"published","commit":"m1","trunk_before":"t1","trunk_after":"m1"}`
 		}
 		if status != 0 {
 			w.WriteHeader(status)
 		}
 		w.Write([]byte(reply))
+	})
+	mux.HandleFunc("/plugin/git.changes", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"head":"h1","trunk":"t1","base":"b1","files":[{"path":"a.md","status":"M","version":"v2","old_version":"v1"},{"path":"gone.md","status":"D","version":"","old_version":"v3"}]}`))
+	})
+	mux.HandleFunc("/plugin/git.drafts.meta.read", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Worktree string `json:"worktree"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Worktree != "wt-x" {
+			w.Write([]byte(`{"version":"","files":{}}`))
+			return
+		}
+		dj := base64.StdEncoding.EncodeToString([]byte(`{"schema":1,"id":"wt-x","creator":"ana@example.com","assignee":"","name":"Fix it"}`))
+		w.Write([]byte(`{"version":"m1","files":{"draft.json":"` + dj + `"}}`))
 	})
 	return mux
 }
@@ -234,9 +253,6 @@ func TestGit_DraftLifecycle(t *testing.T) {
 	if len(drafts) != 1 || drafts[0].ID != "wt-my-draft" {
 		t.Errorf("drafts = %+v", drafts)
 	}
-	if err := src.PublishDraft(ctx, d.ID); err != nil {
-		t.Fatal(err)
-	}
 	if err := src.DiscardDraft(ctx, d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -252,44 +268,85 @@ func TestGit_ReadMissingIsError(t *testing.T) {
 	}
 }
 
-// TestGit_PublishDraftConflictNamesFiles proves a conflict answer (a nil
-// error with conflict:true from the git plugin) becomes an error naming the
-// conflicted files, instead of reporting success.
-func TestGit_PublishDraftConflictNamesFiles(t *testing.T) {
-	stub := &gitStub{mergeReply: `{"conflict":true,"files":["a.md","docs/b.md"]}`}
+// TestGit_PublishSendsGuardsAndAuthor proves Publish sends the validated
+// commits, delete_after and the caller's identity, and decodes a landed
+// publish.
+func TestGit_PublishSendsGuardsAndAuthor(t *testing.T) {
+	stub := &gitStub{}
 	src := testGitSource(t, stub)
-	err := src.PublishDraft(context.Background(), "wt-x")
-	if err == nil {
-		t.Fatal("conflicted publish reported success")
+	ctx := plugin.WithIdentity(context.Background(), plugin.Identity{Email: "ana@example.com"})
+	res, err := src.Publish(ctx, PublishRequest{Draft: "wt-x", ExpectHead: "h1", ExpectTrunk: "t1"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"a.md", "docs/b.md", "kept"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("err = %q, want it to mention %q", err, want)
+	if res.Status != PublishPublished || res.Commit != "m1" {
+		t.Errorf("res = %+v", res)
+	}
+	got := stub.publishes[0]
+	for k, want := range map[string]any{"worktree": "wt-x", "expect_head": "h1", "expect_trunk": "t1",
+		"delete_after": true, "author_email": "ana@example.com"} {
+		if got[k] != want {
+			t.Errorf("%s = %v, want %v", k, got[k], want)
 		}
 	}
 }
 
-// TestGit_PublishDraftFailedPushIsError proves the git plugin's error for a
-// push that did not land reaches the caller.
-func TestGit_PublishDraftFailedPushIsError(t *testing.T) {
-	stub := &gitStub{
-		mergeStatus: http.StatusBadGateway,
-		mergeReply:  `{"message":"gitrepo: publish did not land (draft \"wt-x\" kept, main reset to origin): push main: rejected"}`,
-	}
-	src := testGitSource(t, stub)
-	err := src.PublishDraft(context.Background(), "wt-x")
-	if err == nil || !strings.Contains(err.Error(), "did not land") {
-		t.Errorf("err = %v, want the did-not-land message", err)
+// TestGit_PublishRefusalsAreData proves moved, trunk_moved and a conflict
+// with its three versions come back as data, not errors.
+func TestGit_PublishRefusalsAreData(t *testing.T) {
+	for _, tc := range []struct{ reply, status string }{
+		{`{"status":"moved","head":"h2"}`, PublishMoved},
+		{`{"status":"trunk_moved","trunk":"t2"}`, PublishTrunkMoved},
+		{`{"status":"conflict","trunk":"t2","files":[{"path":"a.md","base_version":"b","draft_version":"d","trunk_version":"t"}]}`, PublishConflict},
+	} {
+		stub := &gitStub{publishReply: tc.reply}
+		res, err := testGitSource(t, stub).Publish(context.Background(), PublishRequest{Draft: "wt-x", ExpectHead: "h1"})
+		if err != nil || res.Status != tc.status {
+			t.Fatalf("%s: res=%+v err=%v", tc.status, res, err)
+		}
+		if tc.status == PublishConflict && (len(res.Files) != 1 || res.Files[0] != (ConflictFile{"a.md", "b", "d", "t"})) {
+			t.Errorf("conflict files = %+v", res.Files)
+		}
 	}
 }
 
-// TestGit_PublishDraftUnmergedAnswerIsError proves an answer that neither
-// merged nor conflicted is not treated as success.
-func TestGit_PublishDraftUnmergedAnswerIsError(t *testing.T) {
-	stub := &gitStub{mergeReply: `{}`}
-	src := testGitSource(t, stub)
-	if err := src.PublishDraft(context.Background(), "wt-x"); err == nil {
-		t.Error("empty merge answer reported success")
+// TestGit_PublishFailuresAreErrors proves a push that did not land and an
+// answer with no known status are errors, never a publish.
+func TestGit_PublishFailuresAreErrors(t *testing.T) {
+	stub := &gitStub{
+		publishStatus: http.StatusBadGateway,
+		publishReply:  `{"message":"gitrepo: publish did not land (draft \"wt-x\" kept, main reset to origin): push main: rejected"}`,
+	}
+	_, err := testGitSource(t, stub).Publish(context.Background(), PublishRequest{Draft: "wt-x", ExpectHead: "h1"})
+	if err == nil || !strings.Contains(err.Error(), "did not land") {
+		t.Errorf("err = %v, want the did-not-land message", err)
+	}
+	stub = &gitStub{publishReply: `{}`}
+	if _, err := testGitSource(t, stub).Publish(context.Background(), PublishRequest{Draft: "wt-x", ExpectHead: "h1"}); err == nil {
+		t.Error("an answer with no status reported success")
+	}
+}
+
+// TestGit_ChangesAndDetails proves the draft's changes and its creator decode
+// from git.changes and git.drafts.meta.read, and a draft with no details has
+// no creator.
+func TestGit_ChangesAndDetails(t *testing.T) {
+	src := testGitSource(t, &gitStub{})
+	ctx := context.Background()
+	ch, err := src.Changes(ctx, "wt-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Head != "h1" || ch.Trunk != "t1" || len(ch.Files) != 2 || ch.Files[1] != (Change{"gone.md", "D"}) {
+		t.Errorf("changes = %+v", ch)
+	}
+	d, err := src.DraftDetails(ctx, "wt-x")
+	if err != nil || d.Creator != "ana@example.com" || d.Name != "Fix it" {
+		t.Errorf("details = %+v, %v", d, err)
+	}
+	d, err = src.DraftDetails(ctx, "wt-legacy")
+	if err != nil || d.Creator != "" {
+		t.Errorf("legacy details = %+v, %v", d, err)
 	}
 }
 

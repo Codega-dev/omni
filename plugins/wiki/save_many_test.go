@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
 
@@ -18,6 +20,8 @@ import (
 // draft trees, atomic commits with base checks, and a head per tree. Views
 // bound to a worktree implement both ContentSource and draftStore, so a
 // server wired as src=at("") and gitAt=at(id) behaves like the git backend.
+// The repo itself is the server's draftGate (changes, a three-way publish,
+// creators) and, through wtVal, the validation engine's source.
 type wtRepo struct {
 	mu          sync.Mutex
 	trunk       map[string]string
@@ -27,18 +31,236 @@ type wtRepo struct {
 	lastReq     backend.CommitRequest
 	blobs       map[string]string
 	seq         int
+
+	// bases is each draft's merge base tree; trees every tree by its head;
+	// creators each draft's creator (draft.json).
+	bases    map[string]map[string]string
+	trees    map[string]map[string]string
+	creators map[string]string
+	// published is the expect_head of every landed publish.
+	published []string
+	// beforeCommit and beforePublish run outside the lock before a Commit
+	// or Publish is applied, to land a competing change; each runs while it
+	// returns true, then disarms.
+	beforeCommit, beforePublish func() bool
 }
 
 func newWtRepo(files map[string]string) *wtRepo {
 	r := &wtRepo{
 		trunk: map[string]string{}, drafts: map[string]map[string]string{},
 		heads: map[string]string{"": "trunk-0"}, blobs: map[string]string{},
+		bases: map[string]map[string]string{}, trees: map[string]map[string]string{},
+		creators: map[string]string{},
 	}
 	for p, c := range files {
 		r.trunk[p] = c
 		r.blobs[backend.BlobVersion([]byte(c))] = c
 	}
+	r.trees["trunk-0"] = copyTree(r.trunk)
 	return r
+}
+
+func copyTree(t map[string]string) map[string]string {
+	out := make(map[string]string, len(t))
+	for p, c := range t {
+		out[p] = c
+	}
+	return out
+}
+
+// runHook runs and re-arms (or disarms) a hook; callers do not hold mu.
+func (r *wtRepo) runHook(h *func() bool) {
+	r.mu.Lock()
+	fn := *h
+	r.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	keep := fn()
+	if !keep {
+		r.mu.Lock()
+		*h = nil
+		r.mu.Unlock()
+	}
+}
+
+// setLocked replaces tree id with t at a new head. Callers hold mu.
+func (r *wtRepo) setLocked(id string, t map[string]string) {
+	for _, c := range t {
+		r.blobs[backend.BlobVersion([]byte(c))] = c
+	}
+	if id == "" {
+		r.trunk = t
+	} else {
+		r.drafts[id] = t
+	}
+	r.seq++
+	name := id
+	if name == "" {
+		name = "trunk"
+	}
+	r.heads[id] = fmt.Sprintf("%s-%d", name, r.seq)
+	r.trees[r.heads[id]] = copyTree(t)
+}
+
+// land changes tree id directly (a competing writer): a nil content deletes.
+func (r *wtRepo) land(id string, files map[string]*string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := copyTree(r.tree(id))
+	for p, c := range files {
+		if c == nil {
+			delete(next, p)
+		} else {
+			next[p] = *c
+		}
+	}
+	r.setLocked(id, next)
+}
+
+func str(s string) *string { return &s }
+
+// wtVal is the validation engine's view of a wtRepo.
+type wtVal struct{ r *wtRepo }
+
+func (w wtVal) Head(_ context.Context, wt string) (string, error) {
+	w.r.mu.Lock()
+	defer w.r.mu.Unlock()
+	if wt != "" && w.r.drafts[wt] == nil {
+		return "", fmt.Errorf("fake: no worktree %q", wt)
+	}
+	return w.r.heads[wt], nil
+}
+
+func (w wtVal) Listing(_ context.Context, wt string) (validate.Listing, error) {
+	w.r.mu.Lock()
+	defer w.r.mu.Unlock()
+	t := w.r.tree(wt)
+	if t == nil {
+		return validate.Listing{}, fmt.Errorf("fake: no worktree %q", wt)
+	}
+	l := validate.Listing{Head: w.r.heads[wt]}
+	for p, c := range t {
+		l.Files = append(l.Files, validate.File{Path: p, Version: backend.BlobVersion([]byte(c))})
+	}
+	return l, nil
+}
+
+func (w wtVal) Blob(_ context.Context, v string) ([]byte, error) {
+	w.r.mu.Lock()
+	defer w.r.mu.Unlock()
+	c, ok := w.r.blobs[v]
+	if !ok {
+		return nil, fmt.Errorf("fake: no blob %q", v)
+	}
+	return []byte(c), nil
+}
+
+// verOf is a file's version in a tree, "" when absent.
+func verOf(t map[string]string, p string) string {
+	if c, ok := t[p]; ok {
+		return backend.BlobVersion([]byte(c))
+	}
+	return ""
+}
+
+func (r *wtRepo) Changes(_ context.Context, draft string) (backend.Changes, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d := r.drafts[draft]
+	if d == nil {
+		return backend.Changes{}, fmt.Errorf("fake: no worktree %q", draft)
+	}
+	base := r.bases[draft]
+	out := backend.Changes{Head: r.heads[draft], Trunk: r.heads[""]}
+	seen := map[string]bool{}
+	for _, t := range []map[string]string{base, d} {
+		for p := range t {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			b, n := verOf(base, p), verOf(d, p)
+			switch {
+			case b == n:
+			case b == "":
+				out.Files = append(out.Files, backend.Change{Path: p, Status: "A"})
+			case n == "":
+				out.Files = append(out.Files, backend.Change{Path: p, Status: "D"})
+			default:
+				out.Files = append(out.Files, backend.Change{Path: p, Status: "M"})
+			}
+		}
+	}
+	return out, nil
+}
+
+// Publish is a three-way merge of the draft into trunk with git.publish's
+// guards: expect_head first, then expect_trunk, then conflicts.
+func (r *wtRepo) Publish(_ context.Context, req backend.PublishRequest) (backend.PublishResult, error) {
+	r.runHook(&r.beforePublish)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d := r.drafts[req.Draft]
+	if d == nil {
+		return backend.PublishResult{}, fmt.Errorf("fake: unknown draft %q", req.Draft)
+	}
+	if req.ExpectHead == "" {
+		return backend.PublishResult{}, errors.New("fake: publish needs expect_head")
+	}
+	if req.ExpectHead != r.heads[req.Draft] {
+		return backend.PublishResult{Status: backend.PublishMoved, Head: r.heads[req.Draft]}, nil
+	}
+	if req.ExpectTrunk != "" && req.ExpectTrunk != r.heads[""] {
+		return backend.PublishResult{Status: backend.PublishTrunkMoved, Trunk: r.heads[""]}, nil
+	}
+	base, trunk := r.bases[req.Draft], r.trunk
+	merged := map[string]string{}
+	var conflicts []backend.ConflictFile
+	seen := map[string]bool{}
+	for _, t := range []map[string]string{base, d, trunk} {
+		for p := range t {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			b, dv, tv := verOf(base, p), verOf(d, p), verOf(trunk, p)
+			pick := ""
+			switch {
+			case dv == b:
+				pick = tv
+			case tv == b || tv == dv:
+				pick = dv
+			default:
+				conflicts = append(conflicts, backend.ConflictFile{Path: p, BaseVersion: b, DraftVersion: dv, TrunkVersion: tv})
+				continue
+			}
+			if pick != "" {
+				merged[p] = r.blobs[pick]
+			}
+		}
+	}
+	if len(conflicts) > 0 {
+		sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Path < conflicts[j].Path })
+		return backend.PublishResult{Status: backend.PublishConflict, Trunk: r.heads[""], Files: conflicts}, nil
+	}
+	before := r.heads[""]
+	r.setLocked("", merged)
+	r.published = append(r.published, req.ExpectHead)
+	delete(r.drafts, req.Draft)
+	delete(r.bases, req.Draft)
+	delete(r.creators, req.Draft)
+	delete(r.heads, req.Draft)
+	return backend.PublishResult{Status: backend.PublishPublished, Commit: r.heads[""], TrunkBefore: before, TrunkAfter: r.heads[""]}, nil
+}
+
+func (r *wtRepo) DraftDetails(_ context.Context, draft string) (backend.DraftDetails, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drafts[draft] == nil {
+		return backend.DraftDetails{}, fmt.Errorf("fake: no worktree %q", draft)
+	}
+	return backend.DraftDetails{Creator: r.creators[draft]}, nil
 }
 
 func (r *wtRepo) tree(wt string) map[string]string {
@@ -100,8 +322,9 @@ func (v *wtView) ReadVersion(_ context.Context, version string) ([]byte, error) 
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
-func (v *wtView) Commit(_ context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
+func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
 	r := v.r
+	r.runHook(&r.beforeCommit)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := req.Worktree
@@ -109,15 +332,15 @@ func (v *wtView) Commit(_ context.Context, req backend.CommitRequest) (backend.C
 	if id != "" && base == nil {
 		return backend.CommitResult{}, fmt.Errorf("fake: unknown worktree %q", id)
 	}
+	if id == "" && req.From != "" {
+		if base = r.trees[req.From]; base == nil {
+			return backend.CommitResult{}, fmt.Errorf("fake: unknown trunk commit %q", req.From)
+		}
+	}
 	if req.ExpectHead != "" && req.ExpectHead != r.heads[id] {
 		return backend.CommitResult{Status: backend.StatusMoved, Worktree: id, Head: r.heads[id]}, nil
 	}
-	cur := func(p string) string {
-		if c, ok := base[p]; ok {
-			return backend.BlobVersion([]byte(c))
-		}
-		return ""
-	}
+	cur := func(p string) string { return verOf(base, p) }
 	var stale []backend.StaleFile
 	for _, op := range req.Ops {
 		if op.Base != nil && *op.Base != cur(op.Path) {
@@ -128,18 +351,13 @@ func (v *wtView) Commit(_ context.Context, req backend.CommitRequest) (backend.C
 		return backend.CommitResult{Status: backend.StatusStale, Worktree: id, Head: r.heads[id], Stale: stale}, nil
 	}
 	created := id == ""
-	next := map[string]string{}
-	for p, c := range base {
-		next[p] = c
-	}
+	next := copyTree(base)
 	versions := map[string]string{}
 	for _, op := range req.Ops {
 		switch op.Op {
 		case backend.OpWrite:
 			next[op.Path] = string(op.Content)
-			ver := backend.BlobVersion(op.Content)
-			r.blobs[ver] = string(op.Content)
-			versions[op.Path] = ver
+			versions[op.Path] = backend.BlobVersion(op.Content)
 		case backend.OpRemove:
 			if _, ok := next[op.Path]; !ok {
 				return backend.CommitResult{}, fmt.Errorf("fake: remove of absent %s", op.Path)
@@ -153,11 +371,17 @@ func (v *wtView) Commit(_ context.Context, req backend.CommitRequest) (backend.C
 		if name == "" {
 			name = "ana-" + req.Message
 		}
-		id = strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
+		slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
+		id = slug
+		for n := 2; r.drafts[id] != nil; n++ {
+			id = fmt.Sprintf("%s-%d", slug, n)
+		}
+		r.bases[id] = copyTree(base)
+		if ident, ok := plugin.IdentityFromContext(ctx); ok {
+			r.creators[id] = ident.Email
+		}
 	}
-	r.drafts[id] = next
-	r.seq++
-	r.heads[id] = fmt.Sprintf("%s-%d", id, r.seq)
+	r.setLocked(id, next)
 	r.commitCalls++
 	r.lastReq = req
 	return backend.CommitResult{
@@ -176,8 +400,18 @@ func (v *wtView) ListDrafts(context.Context) ([]backend.Draft, error) {
 func (v *wtView) CreateDraft(context.Context, string) (backend.Draft, error) {
 	return backend.Draft{}, errors.New("fake: unused")
 }
-func (v *wtView) PublishDraft(context.Context, string) error { return errors.New("fake: unused") }
-func (v *wtView) DiscardDraft(context.Context, string) error { return errors.New("fake: unused") }
+func (v *wtView) DiscardDraft(_ context.Context, id string) error {
+	v.r.mu.Lock()
+	defer v.r.mu.Unlock()
+	if v.r.drafts[id] == nil {
+		return fmt.Errorf("fake: unknown draft %q", id)
+	}
+	delete(v.r.drafts, id)
+	delete(v.r.bases, id)
+	delete(v.r.creators, id)
+	delete(v.r.heads, id)
+	return nil
+}
 func (v *wtView) History(context.Context, string, string, int) ([]backend.HistoryEntry, error) {
 	return []backend.HistoryEntry{{Sha: "s1", Date: "2026-01-01", Message: "m"}}, nil
 }
@@ -185,8 +419,9 @@ func (v *wtView) History(context.Context, string, string, int) ([]backend.Histor
 func wtServer(t *testing.T, files map[string]string) (*server, *wtRepo) {
 	t.Helper()
 	r := newWtRepo(files)
-	s := &server{src: r.at("")}
+	s := &server{src: r.at(""), gate: r}
 	s.gitAt = func(wt string) (draftStore, error) { return r.at(wt), nil }
+	s.val = validate.NewEngine(wtVal{r}, validate.WithSchema(validateSchema()))
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}

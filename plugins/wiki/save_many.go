@@ -12,15 +12,22 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 	"example.com/omni-plugin-wiki/internal/urlize"
+	"example.com/omni-plugin-wiki/internal/validate"
 )
 
 // Statuses of wiki.save_many's answer. A refusal the caller can act on is an
 // answer with a status, not an error, because a plugin error carries no data.
 const (
-	statusSaved = "saved"
-	statusStale = "stale"
-	statusMoved = "moved"
+	statusSaved   = "saved"
+	statusStale   = "stale"
+	statusMoved   = "moved"
+	statusInvalid = "invalid"
 )
+
+// maxSaveAttempts bounds a save whose draft moved between validation and
+// commit: when the caller did not pin expect_head, the save re-reads,
+// re-validates and commits once more; a second move answers moved.
+const maxSaveAttempts = 2
 
 // fileSave is one file of a save: a page written (created when its base is
 // "") by body or by source.
@@ -68,6 +75,12 @@ type saveOutcome struct {
 	Versions map[string]string `json:"versions,omitempty"`
 	Stale    []staleEntry      `json:"stale,omitempty"`
 	Head     string            `json:"head,omitempty"`
+	// NewErrors (invalid only) are the errors the change would cause.
+	NewErrors []pathFinding `json:"new_errors,omitempty"`
+	// Diagnostics (saved and invalid) are the findings of every page the
+	// change touches, as wiki.validate's files; Counts totals them.
+	Diagnostics []validate.FileResult `json:"diagnostics,omitempty"`
+	Counts      *validate.Counts      `json:"counts,omitempty"`
 }
 
 // saveMany is wiki.save_many: several page writes (creates and edits) and
@@ -86,10 +99,16 @@ type saveOutcome struct {
 // every file is read from, and committed to, that draft. With no draft the
 // commit starts a new one, named after draft_name or the message.
 //
+// The change is validated before anything is written (see saveFiles): one
+// that causes new errors anywhere, a delete's inbound links included, is
+// refused. Errors already present never block.
+//
 // Answers (always success): {status:"saved", draft, commit, created, pushed,
-// versions}, {status:"stale", draft, stale:[{path, base_version,
-// current_version}]} or {status:"moved", draft, head} (expect_head no longer
-// the draft's head). Malformed requests and git failures are errors.
+// versions, diagnostics, counts}, {status:"invalid", draft, head, new_errors,
+// diagnostics, counts} (nothing written), {status:"stale", draft,
+// stale:[{path, base_version, current_version}]} or {status:"moved", draft,
+// head} (expect_head no longer the draft's head). Malformed requests and git
+// failures are errors.
 //
 // **Requires:** message non-blank; at least one file or delete.
 func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
@@ -148,37 +167,87 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// saveFiles prepares every file's content, then sends one git.commit.
+// saveFiles validates a save and commits it: the state checked is exactly
+// the state written.
+//
+// Order (decision 4, responsibility follows the change):
+//  1. snapshot the draft (trunk for a new draft) at its head;
+//  2. build every file's bytes and validate the change against that
+//     snapshot (scope change: the touched pages plus every page linking into
+//     a changed path, so a delete's inbound links count);
+//  3. refuse with invalid if the change causes any new error;
+//  4. commit through git.commit pinned to the snapshot: expect_head for an
+//     existing draft, from for a new one. A draft that moved in between
+//     answers moved, so nothing unvalidated is written.
+//
+// When the draft moved and the caller did not pin expect_head, the save
+// starts over once from the new head (maxSaveAttempts).
 //
 // **Requires:** job.message is non-blank.
-// **Ensures:** with status "saved" every write and delete is in one commit
-// and the served tree has been reloaded; with "stale" or "moved" nothing was
-// written.
+// **Ensures:** with status "saved" every write and delete is in one commit,
+// that commit's tree was validated, and the served tree has been reloaded;
+// with "invalid", "stale" or "moved" nothing was written.
 // **On error:** a malformed file (empty, both body and source, a front-matter
 // guard, a missing page without base_version "", the same path twice), an
-// unreadable base, a backend without drafts, or any git failure.
+// unreadable base, an unknown draft, a backend without drafts, or any git
+// failure.
+//
+// **invariant:** when s.val is set (the git backend) no commit leaves here
+// without a validation of the same bytes against the commit it is pinned to.
 func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error) {
 	if len(job.files)+len(job.deletes) == 0 {
 		return saveOutcome{}, errors.New("wiki: save: no files to save or delete")
 	}
 	seen := map[string]bool{}
-	var ops []backend.CommitOp
 	for _, f := range job.files {
 		if seen[f.path] {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %s appears more than once", f.path)
 		}
 		seen[f.path] = true
-		content, err := s.fileContent(ctx, job.draft, f)
-		if err != nil {
-			return saveOutcome{}, err
-		}
-		ops = append(ops, backend.CommitOp{Op: backend.OpWrite, Path: f.path, Content: content, Base: f.base})
 	}
 	for _, d := range job.deletes {
 		if seen[d.path] {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %s appears more than once", d.path)
 		}
 		seen[d.path] = true
+	}
+	for attempt := 1; ; attempt++ {
+		out, err := s.saveOnce(ctx, job)
+		if err != nil || out.Status != statusMoved || job.draft == "" || job.expectHead != "" ||
+			attempt >= maxSaveAttempts {
+			return out, err
+		}
+	}
+}
+
+// saveOnce is one validate-then-commit pass of saveFiles.
+func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error) {
+	var snap *validate.Snapshot
+	if s.val != nil {
+		var err error
+		if snap, err = s.val.Snapshot(ctx, job.draft); err != nil {
+			if job.draft == "" {
+				return saveOutcome{}, fmt.Errorf("wiki: save: read the published pages: %w", err)
+			}
+			return saveOutcome{}, fmt.Errorf("wiki: save: read draft %s: %w", job.draft, err)
+		}
+		if job.draft != "" && job.expectHead != "" && snap.Head != job.expectHead {
+			return saveOutcome{Status: statusMoved, Draft: job.draft, Head: snap.Head}, nil
+		}
+	}
+	var ops []backend.CommitOp
+	overlay := map[string]string{}
+	var removed []string
+	for _, f := range job.files {
+		content, err := s.fileContent(ctx, job.draft, f)
+		if err != nil {
+			return saveOutcome{}, err
+		}
+		overlay[f.path] = string(content)
+		ops = append(ops, backend.CommitOp{Op: backend.OpWrite, Path: f.path, Content: content, Base: f.base})
+	}
+	for _, d := range job.deletes {
+		removed = append(removed, d.path)
 		ops = append(ops, backend.CommitOp{Op: backend.OpRemove, Path: d.path, Base: d.base})
 	}
 	req := backend.CommitRequest{
@@ -186,6 +255,21 @@ func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error
 	}
 	if job.draft == "" {
 		req.DraftName, req.ExpectHead = job.draftName, ""
+	}
+	var check validate.Result
+	if snap != nil {
+		check = checkChange(snap, overlay, removed)
+		if check.Counts.NewErrors > 0 {
+			return saveOutcome{
+				Status: statusInvalid, Draft: job.draft, Head: snap.Head,
+				NewErrors: newErrors(check), Diagnostics: check.Files, Counts: &check.Counts,
+			}, nil
+		}
+		if job.draft == "" {
+			req.From = snap.Head
+		} else {
+			req.ExpectHead = snap.Head
+		}
 	}
 	res, err := s.src.Commit(ctx, req)
 	if errors.Is(err, backend.ErrNotSupported) {
@@ -217,10 +301,14 @@ func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error
 	if err := s.reload(); err != nil {
 		log.Printf("wiki: reload after save: %v", err)
 	}
-	return saveOutcome{
+	out := saveOutcome{
 		Status: statusSaved, Draft: draft, Commit: res.Commit, Created: res.Created,
 		Pushed: res.Pushed, Versions: res.Versions,
-	}, nil
+	}
+	if snap != nil {
+		out.Diagnostics, out.Counts = check.Files, &check.Counts
+	}
+	return out, nil
 }
 
 // fileContent builds the bytes one file is written with, enforcing the

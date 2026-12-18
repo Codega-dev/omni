@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/backend"
@@ -75,9 +74,12 @@ var errValidateNeedsGit = errors.New("wiki: validation requires the git backend"
 //
 // Scope "change" (the default) reports the overlay files, the pages with a
 // link into a changed path, and marks as new what the overlay and removals
-// cause against the draft's head. Scope "draft" reports what publishing would
-// produce: the draft's tree against trunk, over the paths the draft changed.
-// Errors already present are findings with new false.
+// cause against the draft's head: exactly the check a save runs. Scope
+// "draft" reports what publishing would produce, exactly the check the
+// publish gate runs: trunk with the draft's own changes (git.changes) and
+// then the overlay, against trunk, over the paths the draft and the overlay
+// change. Errors already present are findings with new
+// false.
 //
 // **Requires:** the git backend; every path a clean repo-relative one.
 // **Ensures:** nothing is written; the cost is one head call per tree plus a
@@ -99,7 +101,6 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	overlay := map[string]string{}
-	seeds := map[string]bool{}
 	for _, f := range req.Files {
 		if err := checkRelPath(f.Path); err != nil {
 			return nil, err
@@ -108,7 +109,6 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, fmt.Errorf("wiki: %s is listed twice", f.Path)
 		}
 		overlay[f.Path] = f.Source
-		seeds[f.Path] = true
 	}
 	for _, p := range req.Removed {
 		if err := checkRelPath(p); err != nil {
@@ -117,7 +117,6 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 		if _, clash := overlay[p]; clash {
 			return nil, fmt.Errorf("wiki: %s is both saved and removed", p)
 		}
-		seeds[p] = true
 	}
 	scope := req.Scope
 	switch scope {
@@ -127,6 +126,22 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	draft := strings.TrimSpace(req.Draft)
 
+	// Trunk has no changes of its own, so scope draft on trunk is scope
+	// change on trunk.
+	if scope == "draft" && draft != "" {
+		if s.gate == nil {
+			return nil, errValidateNeedsGit
+		}
+		chk, err := s.checkDraft(ctx, draft, overlay, req.Removed)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(struct {
+			Head  string `json:"head"`
+			Trunk string `json:"trunk"`
+			validate.Result
+		}{chk.head, chk.trunk, chk.result})
+	}
 	trunk, err := s.val.Snapshot(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("wiki: validate: %w", err)
@@ -137,30 +152,7 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, fmt.Errorf("wiki: validate draft %s: %w", draft, err)
 		}
 	}
-	var before *validate.View
-	if scope == "draft" {
-		before = validate.NewView(trunk, nil, nil)
-		for p, v := range tree.Files() {
-			if trunk.Files()[p] != v {
-				seeds[p] = true
-			}
-		}
-		for p := range trunk.Files() {
-			if _, ok := tree.Files()[p]; !ok {
-				seeds[p] = true
-			}
-		}
-	} else {
-		before = validate.NewView(tree, nil, nil)
-	}
-	after := validate.NewView(tree, overlay, req.Removed)
-	list := make([]string, 0, len(seeds))
-	for p := range seeds {
-		list = append(list, p)
-	}
-	sort.Strings(list)
-
-	res := validate.Validate(before, after, list)
+	res := checkChange(tree, overlay, req.Removed)
 	return json.Marshal(struct {
 		Head  string `json:"head"`
 		Trunk string `json:"trunk"`

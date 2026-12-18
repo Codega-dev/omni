@@ -325,6 +325,44 @@ func NewView(s *Snapshot, overlay map[string]string, removed []string) *View {
 	return v
 }
 
+// DraftView is what publishing a draft would produce when git merges it
+// cleanly: trunk with the draft's own changes taken from the draft's tree,
+// then overlay and removed laid on top as NewView lays them.
+//
+// changed lists the paths the draft added, modified or deleted since its
+// merge base with trunk (git.changes); a path the draft's tree lacks is a
+// delete. Trunk's own later changes to other files stay, as the merge keeps
+// them.
+//
+// **Requires:** trunk and draft are snapshots of the same repository.
+// **Ensures:** the view lies over trunk, so Validate(NewView(trunk), DraftView,
+// changed) marks as new exactly the errors publishing would add. A file both
+// sides changed is taken from the draft; git merges such a file three ways
+// (or reports a conflict), so lines trunk added to it are not checked here.
+func DraftView(trunk, draft *Snapshot, changed []string, overlay map[string]string, removed []string) *View {
+	v := &View{snap: trunk, overlay: map[string]*Parsed{}, removed: map[string]bool{}}
+	for _, p := range changed {
+		if _, ok := draft.files[p]; ok {
+			v.overlay[p] = draft.parsed[p] // nil for a file that is not a page
+		} else {
+			v.removed[p] = true
+		}
+	}
+	for _, r := range removed {
+		delete(v.overlay, r)
+		v.removed[r] = true
+	}
+	for p, src := range overlay {
+		delete(v.removed, p)
+		if strings.HasSuffix(p, ".md") {
+			v.overlay[p] = Parse([]byte(src))
+		} else {
+			v.overlay[p] = nil
+		}
+	}
+	return v
+}
+
 // Snapshot is the tree this view lies over.
 func (v *View) Snapshot() *Snapshot { return v.snap }
 

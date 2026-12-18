@@ -28,9 +28,11 @@ import (
 // under mu); hashes mirrors the search index — slug → sha256(Body) as last
 // successfully written to the search plugin — so a reload retries any index
 // or delete that failed (syncSearch un-records failures under mu).
-// **invariant:** gitAt is nil unless the git backend is configured; every
-// draft handler reports "drafts require the git backend" instead of
-// nil-dereferencing it.
+// **invariant:** gitAt, val and gate are nil unless the git backend is
+// configured, and main sets all three together; every draft handler reports
+// "drafts require the git backend" instead of nil-dereferencing them. Saves
+// are validated whenever val is set, so on the git backend no save skips
+// validation.
 type server struct {
 	src          backend.ContentSource
 	searchClient *searchClient // nil if WIKI_SEARCH_REPO_ID is "-"
@@ -39,9 +41,14 @@ type server struct {
 	// reads and comments. Nil on the server backend.
 	gitAt func(worktree string) (draftStore, error)
 
-	// val answers wiki.validate and wiki.inbound; it indexes links per tree
-	// commit. Nil on the server backend.
+	// val answers wiki.validate and wiki.inbound and validates every save and
+	// publish; it indexes links per tree commit. Nil on the server backend,
+	// which cannot save.
 	val *validate.Engine
+
+	// gate is the git plugin's publish, changes and draft-details surface for
+	// the publish gate and the discard rule. Nil on the server backend.
+	gate draftGate
 
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
@@ -413,6 +420,12 @@ func (s *server) refresh(_ context.Context, _ []byte) ([]byte, error) {
 // changed, the save is refused with a NOT_ALLOWED error (never an answer a
 // client that predates statuses could take for success); callers that send no
 // base_version are never refused for staleness.
+//
+// Like save_many, the save is validated first: one that adds a new error (a
+// broken link, a missing title) is refused with a NOT_ALLOWED error naming
+// the count and the first few, and nothing is written. Errors the page
+// already had never block. A client that reads only errors therefore never
+// marks a refused save as saved.
 func (s *server) save(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug              string  `json:"slug"`
@@ -460,6 +473,9 @@ func (s *server) save(ctx context.Context, body []byte) ([]byte, error) {
 	case statusMoved:
 		return nil, plugin.Refusef(plugin.CodeNotAllowed,
 			"wiki: save %s: the draft changed while saving; reload it and save again", path)
+	case statusInvalid:
+		return nil, plugin.Refusef(plugin.CodeNotAllowed,
+			"wiki: save %s refused: %s; fix them and save again; nothing was saved", path, describeNewErrors(out.NewErrors))
 	}
 	return json.Marshal(struct {
 		Draft   string `json:"draft"`
@@ -515,47 +531,6 @@ func (s *server) draftCreate(ctx context.Context, body []byte) ([]byte, error) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}{d.ID, d.Name})
-}
-
-func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) {
-	var req struct {
-		Draft string `json:"draft"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.Draft) == "" {
-		return nil, fmt.Errorf("wiki: draft is required")
-	}
-	if err := s.src.PublishDraft(ctx, strings.TrimSpace(req.Draft)); err != nil {
-		if errors.Is(err, backend.ErrNotSupported) {
-			return nil, errors.New("wiki: drafts require the git backend")
-		}
-		return nil, fmt.Errorf("wiki: publish draft %s: %w", req.Draft, err)
-	}
-	if err := s.reload(); err != nil {
-		log.Printf("wiki: reload after publish %s: %v", req.Draft, err)
-	}
-	return []byte(`{"ok":true}`), nil
-}
-
-func (s *server) draftDiscard(ctx context.Context, body []byte) ([]byte, error) {
-	var req struct {
-		Draft string `json:"draft"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.Draft) == "" {
-		return nil, fmt.Errorf("wiki: draft is required")
-	}
-	if err := s.src.DiscardDraft(ctx, strings.TrimSpace(req.Draft)); err != nil {
-		if errors.Is(err, backend.ErrNotSupported) {
-			return nil, errors.New("wiki: drafts require the git backend")
-		}
-		return nil, fmt.Errorf("wiki: discard draft %s: %w", req.Draft, err)
-	}
-	return []byte(`{"ok":true}`), nil
 }
 
 // draftPages answers the slugs a draft touches: added, removed, or
