@@ -15,7 +15,9 @@
 //	git.read              { worktree?, path?, version? }      -> { content_b64, version }
 //	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
-//	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit }
+//	git.write             { worktree?, path, content_b64 | file_id, message, author_name?, author_email? } -> { worktree, commit }
+//	git.stat              { worktree?, path }                 -> { exists, size, sha256 }
+//	git.export            { worktree?, path, group_id }       -> { file_id, sha256, size } | { missing: true }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
 //	git.worktrees.delete  { worktree }                        -> { ok }
