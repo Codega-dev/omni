@@ -49,7 +49,21 @@ Environment=LD_LIBRARY_PATH=/usr/lib/omni-search
 # glibc parks freed blocks in per-thread arenas rather than returning them.
 # Measured on the embed loop, capping the arena count held steady RSS to
 # ~460 MB instead of ~780 MB. Two is enough for the thread counts here.
+#
+# The arena cap alone still leaves freed scratch parked inside the two arenas.
+# The two thresholds below make glibc hand it back: blocks of 128 KiB and up
+# (every activation buffer) come from mmap and are unmapped on free, and the
+# heap top is trimmed past 128 KiB. Measured 2026-12-17 on embedserve, 150
+# mixed-length requests three at a time, RSS after the burst:
+#
+#   1.7 GB   no settings (peak 2.1 GB)
+#   627 MB   MALLOC_ARENA_MAX=2 alone (peak 1.1 GB)
+#   223 MB   all three below (peak 535 MB)
+#
+# Unset, a dev plugin reached 2.9 GB in 25 hours across 58 arenas.
 Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+Environment=MALLOC_MMAP_THRESHOLD_=131072
 
 # Soft ceiling on the Go heap only (ONNX Runtime's memory is native and not
 # subject to it). The live plugin settles around 220 MB of Go heap, so this is

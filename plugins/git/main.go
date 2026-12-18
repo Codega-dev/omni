@@ -12,7 +12,9 @@
 //
 // Handlers:
 //
-//	git.read              { worktree?, path }                 -> { content_b64 }
+//	git.read              { worktree?, path?, version? }      -> { content_b64, version }
+//	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
+//	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
 //	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
@@ -22,8 +24,9 @@
 //	git.show              { worktree?, sha, path }      -> { diff }
 //
 // Writing with no worktree branches off the default branch and returns
-// the new worktree id (username-<slug of message>). Conflicts on merge
-// fail with the conflicted files; resolution is out of band for v1.
+// the new worktree id (username-<slug of message>). A merge conflict
+// returns the conflicted files; resolution is out of band for v1. A landed
+// merge also publishes git.changed.
 //
 // Configuration comes from /etc/omni/git-plugin.ini (production) or
 // configs/git-plugin.ini (dev fallback), read directly — never from the
@@ -74,7 +77,7 @@ func main() {
 	// a pull moves the default branch. Declaring it is what lets the wiki
 	// subscribe (with a subscribe grant on channel:git.changed, in its
 	// manifest) and this plugin publish (granted by the fragment approval).
-	p.Schema = "channel git.changed \"Fired after a pull moves a repository's default branch; subscribers re-read\" {\n  access granted\n}\n"
+	p.Schema = "channel git.changed \"Fired after a pull or a publish moves a repository's default branch; subscribers re-read\" {\n  access granted\n}\n"
 	// Declared manifest (permissions.txt beside the binary or module root):
 	// what this plugin needs beyond its own fragment tables. Announced at
 	// registration and recorded on the Plugins row; an operator approves
@@ -145,9 +148,13 @@ func main() {
 	}
 	log.Printf("git plugin: ready on branch %q", repo.DefaultBranch())
 
-	srv := &server{repo: repo, files: pluginFileStore{p: p}}
+	srv := &server{repo: repo, files: pluginFileStore{p: p}, changed: func(ctx context.Context) {
+		publishChanged(ctx, p, repo)
+	}}
 	p.Handle("git.read", srv.read)
 	p.Handle("git.readdir", srv.readdir)
+	p.Handle("git.ls", srv.ls)
+	p.Handle("git.changes", srv.changes)
 	p.Handle("git.write", srv.write)
 	p.Handle("git.remove", srv.remove)
 	p.Handle("git.rename", srv.rename)
@@ -177,23 +184,64 @@ func main() {
 type server struct {
 	repo  *gitrepo.Repo
 	files fileStore
+	// changed, when set, publishes gitChangedEvent; the merge handler calls
+	// it after a publish lands, since the timed pull will not see it.
+	changed func(ctx context.Context)
 }
 
 func (s *server) read(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Worktree string `json:"worktree"`
 		Path     string `json:"path"`
+		Version  string `json:"version"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	content, err := s.repo.Read(req.Worktree, req.Path)
+	var content []byte
+	var err error
+	if req.Version != "" {
+		// A version read ignores worktree and path: it names content.
+		content, err = s.repo.ReadVersion(req.Version)
+	} else {
+		content, err = s.repo.Read(req.Worktree, req.Path)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return jsonResp(map[string]any{
 		"content_b64": base64.StdEncoding.EncodeToString(content),
+		"version":     gitrepo.Version(content),
 	})
+}
+
+func (s *server) ls(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+		Prefix   string `json:"prefix"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := s.repo.Ls(req.Worktree, req.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
+}
+
+func (s *server) changes(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := s.repo.Changes(req.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
 }
 
 func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
@@ -415,6 +463,12 @@ func (s *server) merge(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A publish advances the default branch locally and pushes it, so the
+	// timed pull sees nothing new: announce it here, once, with the same
+	// payload the pull path sends.
+	if res.Merged && s.changed != nil {
+		s.changed(ctx)
+	}
 	return jsonResp(res)
 }
 
@@ -514,10 +568,16 @@ func pullLoop(ctx context.Context, p *plugin.Plugin, repo *gitrepo.Repo, every t
 			if !changed {
 				continue
 			}
-			if err := p.Publish(ctx, gitChangedEvent, map[string]any{"branch": repo.DefaultBranch()}); err != nil {
-				log.Printf("git plugin: publish %s: %v", gitChangedEvent, err)
-			}
+			publishChanged(ctx, p, repo)
 		}
+	}
+}
+
+// publishChanged publishes gitChangedEvent for repo's default branch. Both the
+// pull loop and a landed publish use it, so the payload is identical.
+func publishChanged(ctx context.Context, p *plugin.Plugin, repo *gitrepo.Repo) {
+	if err := p.Publish(ctx, gitChangedEvent, map[string]any{"branch": repo.DefaultBranch()}); err != nil {
+		log.Printf("git plugin: publish %s: %v", gitChangedEvent, err)
 	}
 }
 

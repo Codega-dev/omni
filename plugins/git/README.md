@@ -28,7 +28,9 @@ it never trusts identity from the request body.
 
 | Handler | Request | Response |
 |---|---|---|
-| `git.read` | `{ worktree?, path }` | `{ content_b64 }` |
+| `git.read` | `{ worktree?, path?, version? }` | `{ content_b64, version }` |
+| `git.ls` | `{ worktree?, prefix? }` | `{ head, files: [{path, version, size}] }` |
+| `git.changes` | `{ worktree }` | `{ head, trunk, base, files: [{path, status, version, old_version}] }` |
 | `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit }` |
 | `git.worktrees.list` | `{}` | `{ worktrees: [{id, branch, path}] }` |
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
@@ -37,6 +39,17 @@ it never trusts identity from the request body.
 | `git.log` | `{ worktree?, path, limit? }` | `{ history: [{sha, date, message}] }` (newest first) |
 | `git.show` | `{ worktree?, sha, path }` | `{ diff }` (unified, truncated past 32 KB) |
 
+- **Versions.** A version is the git blob id of a file's exact bytes
+  (`git hash-object`). `git.read` returns it; passing `version` reads that
+  blob back (ignoring `worktree` and `path`), so a client can fetch the base
+  of a three-way merge. An unknown or malformed version is an error.
+  `git.ls` lists every tracked file at a worktree's HEAD in one call.
+  `git.changes` lists a draft's own changes since its merge base with trunk
+  (`A`, `M` or `D`; renames are a `D` plus an `A`).
+- **Partial clone.** The repo is cloned with `--filter=blob:none` (full
+  history, blobs on demand; a remote that refuses the filter gets a full
+  clone). A shallow clone left by an older version is converted in place on
+  startup with a one-time history fetch.
 - **Empty `worktree`** = the default branch. Reads serve it; a **write**
   with no worktree branches off it and returns the new worktree id
   (`<username>-<first 15 slug chars of the commit message>`).
@@ -52,7 +65,14 @@ it never trusts identity from the request body.
 ## v1 cuts
 
 - **Conflicts fail.** A merge conflict aborts (main stays clean) and
-  returns the conflicted files; resolution is out of band.
+  returns the conflicted files; the draft is kept; resolution is out of band.
+- **Publish is all-or-nothing.** A merge first fetches origin and puts the
+  main checkout level with origin's default branch (the checkout never holds
+  local-only work, so a reset loses nothing), then merges and pushes. If the
+  push fails, main is reset to origin, the draft and its worktree are kept
+  (even with `delete_after`), and the call returns an error saying the publish
+  did not land. A merge that lands also publishes `git.changed`, because the
+  timed pull would see nothing new.
 - **Drafts are public** — no per-user scoping yet (identity is still
   recorded as the commit author).
 - **No garbage collection** of stale worktrees yet.

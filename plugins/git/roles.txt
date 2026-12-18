@@ -4,6 +4,8 @@
 [git_reader]
 invoke git.read
 invoke git.readdir
+invoke git.ls
+invoke git.changes
 invoke git.log
 invoke git.show
 invoke git.stat
