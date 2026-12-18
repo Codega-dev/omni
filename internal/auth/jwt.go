@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -64,6 +65,9 @@ func (i *Issuer) Issue(u User) (string, error) {
 // same permission-version binding as a session token, so a grant change ends
 // them alike.
 func (i *Issuer) IssueFor(u User, ttl time.Duration, audience string) (string, error) {
+	if audience == SigningAudience {
+		return "", fmt.Errorf("auth: signing proofs are minted only by IssueSigningProof")
+	}
 	now := time.Now()
 	rc := jwt.RegisteredClaims{
 		Subject:   u.ID,
@@ -114,7 +118,10 @@ func (i *Issuer) IssueDelegated(u User, actorID string, ttl time.Duration) (stri
 	return tok.SignedString(i.secret)
 }
 
-// Verify checks a token's signature and expiry and returns its User.
+// Verify checks a bearer token's signature and expiry and returns its User.
+//
+// **invariant:** a signing proof is never a bearer: a token naming
+// SigningAudience is refused here, whatever audience the route accepts.
 func (i *Issuer) Verify(token string) (User, error) {
 	var c claims
 	_, err := jwt.ParseWithClaims(token, &c, func(t *jwt.Token) (any, error) {
@@ -127,6 +134,9 @@ func (i *Issuer) Verify(token string) (User, error) {
 	})
 	if err != nil {
 		return User{}, fmt.Errorf("auth: invalid token: %w", err)
+	}
+	if slices.Contains(c.Audience, SigningAudience) {
+		return User{}, fmt.Errorf("auth: invalid token: a signing proof is not a credential")
 	}
 	// IssueFor writes a single audience value; read that one back.
 	var aud string

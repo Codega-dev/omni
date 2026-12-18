@@ -168,14 +168,20 @@ func (h *oidcHandler) callbackRedirectURL(name string) string {
 
 // beginPluginFlow dispatches auth.oidc.begin and returns the provider's
 // consent URL. An absent plugin (ErrNoHandler) or UNSUPPORTED answer is
-// returned as-is so the caller can fall back to the legacy table.
-func (h *oidcHandler) beginPluginFlow(ctx context.Context, connection, state, verifier, redirectURL string) (string, error) {
-	body, _ := json.Marshal(map[string]any{
+// returned as-is so the caller can fall back to the legacy table. fresh asks
+// the plugin to make the provider authenticate the person again; a plugin
+// that predates the field ignores it, so the caller checks the URL.
+func (h *oidcHandler) beginPluginFlow(ctx context.Context, connection, state, verifier, redirectURL string, fresh bool) (string, error) {
+	req := map[string]any{
 		"connection":   connection,
 		"state":        state,
 		"verifier":     verifier,
 		"redirect_url": redirectURL,
-	})
+	}
+	if fresh {
+		req["fresh"] = true
+	}
+	body, _ := json.Marshal(req)
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	raw, err := h.dispatch.Dispatch(dctx, "auth.oidc.begin", pluginproto.ServerIdentity(), pluginproto.UnlimitedQuota(), pluginproto.UnlimitedQuota(), body)
@@ -199,6 +205,10 @@ type pluginIdentity struct {
 	Email       string `json:"email"`
 	Verified    bool   `json:"verified"`
 	LinkByEmail bool   `json:"link_by_email"`
+	// AuthTime is the ID token's auth_time (Unix seconds); 0 when the
+	// provider omitted it or the plugin predates the field. Sign-in ignores
+	// it; only a signing flow reads it.
+	AuthTime int64 `json:"auth_time"`
 }
 
 // completePluginFlow dispatches auth.oidc.complete. A verification failure

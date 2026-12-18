@@ -10,6 +10,7 @@
 //	auth.resolve         {provider, subject, email, verified}  -> {user_id, kind}
 //	auth.email.start     {email}                               -> {ok}
 //	auth.email.complete  {email, code}                         -> {user_id, kind}
+//	auth.email.sign.*    a signing code for the signed-in account (handlers.go)
 //	auth.{ad,local,totp,webauthn,saml}.*  (stubs)              -> error: not implemented
 //
 // Implemented drivers: oidc (generic: Google, Entra, Keycloak via

@@ -177,6 +177,17 @@ type Identity struct {
 	// exact; empty stamps NULL (excluded from group sums).
 	BillingGroupID string `json:"billing_group_id,omitempty"`
 	Kind           string `json:"kind,omitempty"` // "human" | "plugin" | "service" | KindServer
+	// AuthTime and AuthMethod say that the caller signed in again for this
+	// one request: the Unix time of that sign-in and how it was done
+	// ("oidc" or "email"). Both are zero on an ordinary request, which says
+	// nothing about how old the caller's session is. Read them through the
+	// SDK's RequireFreshSignIn.
+	//
+	// **invariant:** only the server sets them, and only after it verified
+	// and used up a signing proof belonging to the caller; nothing in the
+	// request body, and no identity a client names, ever reaches them.
+	AuthTime   int64  `json:"auth_time,omitempty"`
+	AuthMethod string `json:"auth_method,omitempty"`
 }
 
 // KindServer marks a request the server itself dispatched, as opposed to
@@ -206,6 +217,9 @@ const (
 	// subject (an identity provider it has no driver for); the caller may
 	// handle it some other way.
 	CodeUnsupported = "UNSUPPORTED"
+	// CodeFreshSignInRequired asks the caller to sign in again and repeat
+	// the request with the signing proof that gives them.
+	CodeFreshSignInRequired = "FRESH_SIGN_IN_REQUIRED"
 )
 
 // Grant is one declared permission: an action on a resource.

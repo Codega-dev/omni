@@ -24,8 +24,8 @@ const (
 )
 
 // VerifiedIdentity is the normalized profile every driver produces —
-// Auth0's "connection" abstraction reduced to the four fields omni links
-// on. Subject is the provider's stable user id (OIDC sub, AD objectGUID,
+// Auth0's "connection" abstraction reduced to the fields omni links on.
+// Subject is the provider's stable user id (OIDC sub, AD objectGUID,
 // lowercased email for the email driver); it is the ONLY safe join key.
 // Email is a one-time linking convenience, never the match key.
 type VerifiedIdentity struct {
@@ -38,6 +38,9 @@ type VerifiedIdentity struct {
 	// inbox); an OIDC provider is only when configured with link_by_email,
 	// because an identity provider can assert any address it likes.
 	LinkByEmail bool
+	// AuthTime is when the provider last authenticated the person (the
+	// verified ID token's auth_time, Unix seconds); 0 when it did not say.
+	AuthTime int64
 }
 
 // Driver is the seam every issuance path implements. Implemented drivers

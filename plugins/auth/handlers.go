@@ -16,8 +16,10 @@ import (
 //	auth.resolve         {provider, subject, email, verified}           -> {user_id, kind}
 //	auth.email.start     {email}                                         -> {ok}
 //	auth.email.complete  {email, code}                                   -> {user_id, kind} (first factor; mint happens server-side)
-//	auth.oidc.begin      {connection, state, verifier, redirect_url}    -> {url}
-//	auth.oidc.complete   {connection, code, verifier, redirect_url}     -> {provider, subject, email, verified, link_by_email}
+//	auth.email.sign.start    {email}                                     -> {ok}
+//	auth.email.sign.complete {email, code}                               -> {email, purpose: "sign"} (proves the inbox; no user resolved)
+//	auth.oidc.begin      {connection, state, verifier, redirect_url, fresh?} -> {url}
+//	auth.oidc.complete   {connection, code, verifier, redirect_url}     -> {provider, subject, email, verified, link_by_email, auth_time?}
 //	auth.scim.request    {connection, method, path, query, ...}         -> {status, etag, body}
 //	ad/local/totp/webauthn/saml.*  (stubs)                               -> error: not implemented
 //
@@ -43,6 +45,8 @@ func (e *engine) registerHandlers(p *plugin.Plugin) {
 	p.Handle("auth.resolve", plugin.RequireServer(e.resolve))
 	p.Handle("auth.email.start", plugin.RequireServer(e.emailStart))
 	p.Handle("auth.email.complete", plugin.RequireServer(e.emailComplete))
+	p.Handle("auth.email.sign.start", plugin.RequireServer(e.emailSignStart))
+	p.Handle("auth.email.sign.complete", plugin.RequireServer(e.emailSignComplete))
 	p.Handle("auth.oidc.begin", plugin.RequireServer(e.oidcBegin))
 	p.Handle("auth.oidc.complete", plugin.RequireServer(e.oidcComplete))
 	// SCIM push provisioning: the server's /scim/v2 route dispatches
@@ -127,6 +131,7 @@ type oidcBeginRequest struct {
 	State       string `json:"state"`
 	Verifier    string `json:"verifier"`
 	RedirectURL string `json:"redirect_url"`
+	Fresh       bool   `json:"fresh"` // make the provider authenticate the person again
 }
 
 // oidcBegin starts the upstream authorization-code flow for one OIDC
@@ -151,7 +156,7 @@ func (e *engine) oidcBegin(_ context.Context, body []byte) ([]byte, error) {
 	if !ok {
 		return nil, plugin.Refusef(plugin.CodeUnsupported, "auth.oidc.begin: connection %q is not an OIDC connection", req.Connection)
 	}
-	u, err := d.AuthCodeURL(req.State, req.Verifier, req.RedirectURL)
+	u, err := d.AuthCodeURL(req.State, req.Verifier, req.RedirectURL, req.Fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -191,13 +196,17 @@ func (e *engine) oidcComplete(ctx context.Context, body []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{
+	out := map[string]any{
 		"provider":      id.Provider,
 		"subject":       id.Subject,
 		"email":         id.Email,
 		"verified":      id.EmailVerified,
 		"link_by_email": id.LinkByEmail,
-	})
+	}
+	if id.AuthTime > 0 {
+		out["auth_time"] = id.AuthTime
+	}
+	return json.Marshal(out)
 }
 
 type emailStartRequest struct {
@@ -242,4 +251,41 @@ func (e *engine) emailComplete(ctx context.Context, body []byte) ([]byte, error)
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"user_id": userID, "kind": kind})
+}
+
+// emailSignStart sends a signing code to the address the server names: the
+// signed-in account's own stored one. It is a handler of its own rather than a
+// field on auth.email.start, so a server asking an older plugin gets "no
+// handler" and never a login code.
+func (e *engine) emailSignStart(ctx context.Context, body []byte) ([]byte, error) {
+	var req emailStartRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("auth.email.sign.start: malformed request: %w", err)
+	}
+	if e.email == nil {
+		return nil, plugin.Refusef(plugin.CodeUnsupported, "auth.email.sign.start: email driver is not enabled")
+	}
+	if err := e.email.StartSign(ctx, req.Email); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"ok": true})
+}
+
+// emailSignComplete checks a signing code and answers the address it proved.
+//
+// **invariant:** it resolves no user, so completing a signing code never links
+// an identity or creates an account.
+func (e *engine) emailSignComplete(_ context.Context, body []byte) ([]byte, error) {
+	var req emailCompleteRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("auth.email.sign.complete: malformed request: %w", err)
+	}
+	if e.email == nil {
+		return nil, plugin.Refusef(plugin.CodeUnsupported, "auth.email.sign.complete: email driver is not enabled")
+	}
+	email, err := e.email.VerifySign(req.Email, req.Code)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"email": email, "purpose": purposeSign})
 }

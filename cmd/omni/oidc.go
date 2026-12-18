@@ -59,6 +59,9 @@ type oidcHandler struct {
 	// plugin is connected. Nil (tests, plugin absent) means the local
 	// findOrLink path below — today's behavior, unchanged.
 	dispatch *engine.PluginRouter
+	// signing finishes callbacks of signing flows (signing.go), which share
+	// the provider's one registered callback URL with sign-in. Nil: none.
+	signing *signingHandler
 }
 
 // oauthState is the sealed state-cookie payload for one in-flight login.
@@ -69,6 +72,19 @@ type oauthState struct {
 	Verifier  string `json:"v"`
 	Redirect  string `json:"r"`
 	TokenType string `json:"t,omitempty"` // "apikey" = long-lived per-user key; "" = session JWT
+
+	// The rest belongs to a signing flow (signing.go); all zero for a login.
+	Purpose    string `json:"p,omitempty"` // signPurpose, or "" = login
+	UserID     string `json:"u,omitempty"` // the account that started the flow
+	Version    int    `json:"n,omitempty"` // its permission version at the start
+	Connection string `json:"c,omitempty"` // the connection the flow was sent to
+	Started    int64  `json:"i,omitempty"` // Unix time of the redirect to the provider
+}
+
+// stateMatches reports whether r returns the state st was sealed with. An
+// empty state never matches: other payloads are sealed with the same key.
+func stateMatches(st oauthState, r *http.Request) bool {
+	return st.State != "" && subtle.ConstantTimeCompare([]byte(st.State), []byte(r.URL.Query().Get("state"))) == 1
 }
 
 // newOIDCHandler builds the SSO handler from server configuration. The
@@ -181,7 +197,7 @@ func (h *oidcHandler) login(w http.ResponseWriter, r *http.Request) {
 	sealed := h.sealState(st)
 	if h.servesPlugin(r.Context(), name) {
 		h.setSignInCookie(w, sealed, int((10 * time.Minute).Seconds()))
-		u, err := h.beginPluginFlow(r.Context(), name, state, verifier, h.callbackRedirectURL(name))
+		u, err := h.beginPluginFlow(r.Context(), name, state, verifier, h.callbackRedirectURL(name), false)
 		if err != nil {
 			if isPluginAbsent(err) {
 				h.legacyLogin(w, r, name, st, sealed)
@@ -231,11 +247,18 @@ func (h *oidcHandler) servesPlugin(ctx context.Context, name string) bool {
 // it. Either way the cookie is verified first — a bad cookie never
 // dispatches — and resolution (resolveIdentity) → mint → audit run
 // unchanged afterwards. A plugin connection wins on collision.
+//
+// **invariant:** a signing flow's state is handled by the signing handler
+// alone and never signs anyone in; a login's state never mints a proof.
 func (h *oidcHandler) callback(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
 	// The state cookie is single-use — clear it however this request ends.
 	h.setSignInCookie(w, "", -1)
 
+	if st, ok := h.signState(r); ok {
+		h.signing.oidcCallback(w, r, name, st)
+		return
+	}
 	if e := r.URL.Query().Get("error"); e != "" {
 		auditAdmin(r.Context(), h.pool, h.log, adminAuditEvent{Action: "login", ResourceType: "users", Result: "denied", Message: "provider error: " + e, Source: "auth", RequestIP: r.RemoteAddr})
 		http.Error(w, "provider error: "+e, http.StatusBadRequest)
@@ -248,7 +271,7 @@ func (h *oidcHandler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, ok := h.openState(cookie.Value)
-	if !ok || subtle.ConstantTimeCompare([]byte(st.State), []byte(r.URL.Query().Get("state"))) != 1 {
+	if !ok || st.Purpose != "" || !stateMatches(st, r) {
 		auditAdmin(r.Context(), h.pool, h.log, adminAuditEvent{Action: "login", ResourceType: "users", Result: "denied", Message: "oauth state mismatch", Source: "auth", RequestIP: r.RemoteAddr})
 		http.Error(w, "oauth state mismatch", http.StatusBadRequest)
 		return
@@ -924,15 +947,18 @@ func (h *oidcHandler) renderToken(w http.ResponseWriter, token string) {
 // logs and Referer headers; the page's JS reads it from location.hash and
 // clears it immediately. This is the security-relevant difference — a token in
 // the query string would be logged by every hop that sees the redirected GET.
-func appendToken(redirect, token string) string {
+func appendToken(redirect, token string) string { return appendResult(redirect, "token", token) }
+
+// appendResult is appendToken for a result named key.
+func appendResult(redirect, key, value string) string {
 	if isLoopbackRedirect(redirect) {
 		sep := "?"
 		if strings.Contains(redirect, "?") {
 			sep = "&"
 		}
-		return redirect + sep + "token=" + url.QueryEscape(token)
+		return redirect + sep + key + "=" + url.QueryEscape(value)
 	}
-	return redirect + "#token=" + url.QueryEscape(token)
+	return redirect + "#" + key + "=" + url.QueryEscape(value)
 }
 
 // isLoopbackRedirect reports whether redirect targets a loopback host.

@@ -58,8 +58,16 @@ func withTokenClient(tools []mcp.Tool) []mcp.Tool {
 
 // mcpHandler is the POST /mcp handler: the request rides in the tool
 // context so the schema tools meet the same bearer gate as the HTTP routes.
+//
+// **invariant:** no fresh sign-in travels over MCP. A request carrying a
+// signing proof is refused rather than run without it, and the relay tools use
+// (PluginHTTPHandler.Call) cannot vouch for one.
 func mcpHandler(srv *mcp.Server) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values(engine.SigningProofHeader)) > 0 {
+			http.Error(w, "a signing proof is not accepted on /mcp: a person signs in their own client", http.StatusBadRequest)
+			return
+		}
 		ctx := context.WithValue(r.Context(), mcpRequestKey{}, r)
 		if r.Body != nil {
 			raw, err := mcp.ReadBody(r.Body)

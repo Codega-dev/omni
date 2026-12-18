@@ -1194,6 +1194,24 @@ func main() {
 	http.Handle("POST /auth/email/complete", obs.HTTPMiddleware("auth-email-complete",
 		authIPRateLimit(authIPLimiter, http.HandlerFunc(emailAuth.emailComplete))))
 
+	// /auth/sign/: the fresh sign-in a signed-in person completes before
+	// signing something, ending in a single-use signing proof (signing.go).
+	// Behind Middleware, which accepts no audience: a delegated, OAuth or app
+	// token cannot start one. The begin step is opened by a browser that
+	// holds no credential; its sealed ticket says who started the flow.
+	signing := &signingHandler{store: pgSigningStore{db: pool}, issuer: issuer, dispatch: eng.PluginRouter(), auditDB: pool, log: obs.Logger, now: time.Now}
+	http.Handle("POST /auth/sign/email/start", obs.HTTPMiddleware("auth-sign-email-start",
+		authenticator.Middleware(authIPRateLimit(authIPLimiter, http.HandlerFunc(signing.emailStart)))))
+	http.Handle("POST /auth/sign/email/complete", obs.HTTPMiddleware("auth-sign-email-complete",
+		authenticator.Middleware(authIPRateLimit(authIPLimiter, http.HandlerFunc(signing.emailComplete)))))
+	if oidcOK {
+		signing.oidc, oidc.signing = oidc, signing
+		http.Handle("POST /auth/sign/oidc/start", obs.HTTPMiddleware("auth-sign-oidc-start",
+			authenticator.Middleware(authIPRateLimit(authIPLimiter, http.HandlerFunc(signing.oidcStart)))))
+		http.Handle("GET /auth/sign/oidc/begin", obs.HTTPMiddleware("auth-sign-oidc-begin",
+			authIPRateLimit(authIPLimiter, http.HandlerFunc(signing.oidcBegin))))
+	}
+
 	// POST|GET|PUT|PATCH|DELETE /scim/v2/*: IdP push provisioning (SCIM
 	// 2.0, RFC 7643/7644). Authenticated like /query, then narrowed to
 	// the connection's own service account (scim:<name>@localhost, minted
@@ -1291,6 +1309,9 @@ func main() {
 	// Each relayed call from a person carries a delegated token for them,
 	// so a handler that opts in (plugin.AsCaller) calls omni as its caller.
 	pluginShim.Delegate = newDelegationMinter(versionLookup(pool), issuer)
+	// A signing proof sent beside the call is checked and used up here; the
+	// plugin sees only the sign-in it stands for.
+	pluginShim.Redeem = signing.redeem
 	http.Handle("/plugin/", obs.HTTPMiddleware("plugin",
 		// A plugin acting for its caller may call another plugin as them.
 		authenticator.MiddlewareFor(auth.DelegatedAudience)(pluginRateLimit(limiter, pluginShim))))
