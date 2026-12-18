@@ -1,7 +1,8 @@
 # Wiki role templates: instantiated per group when the operator enables
 # the module for it (re-enabling syncs a group's roles to this file).
-# Readers browse and follow history; editors save drafts and discard their
-# own; publishers also publish and discard anyone's draft.
+# Readers browse, follow history and see drafts, their details and comments;
+# editors save drafts, assign them and discard their own; publishers also
+# publish and discard anyone's draft.
 #
 # The publisher handlers (wiki.draft.publish, wiki.draft.discard_any,
 # wiki.can_publish) are publisher-only by design. Day-one decision: every
@@ -17,6 +18,8 @@ invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
 invoke wiki.history
+invoke wiki.drafts.list
+invoke wiki.draft.details
 invoke wiki.draft.pages
 invoke wiki.draft.comments
 invoke wiki.draft.comment
@@ -38,6 +41,8 @@ invoke wiki.save
 invoke wiki.save_many
 invoke wiki.page_path
 invoke wiki.drafts.list
+invoke wiki.draft.details
+invoke wiki.draft.assign
 invoke wiki.draft.create
 invoke wiki.draft.discard
 # BEGIN editors-also-publish (day-one decision; delete to narrow)

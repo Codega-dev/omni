@@ -85,6 +85,11 @@ type CommitRequest struct {
 	// (creator, created time, name, no assignee); a Meta put of draft.json
 	// replaces that default.
 	Meta []MetaOp
+	// AllowEmpty, for a new draft only, permits a commit with no ops: the
+	// draft gets one empty commit, so it has a first commit of its own (the
+	// source of its creator and created time) before anything is saved to
+	// it. Without it a commit with no ops is an error.
+	AllowEmpty bool
 }
 
 // StaleFile is one op whose Base no longer matches.
@@ -139,8 +144,8 @@ type CommitResult struct {
 // **invariant:** a draft worktree holds no uncommitted change between calls.
 // Commit restores HEAD on entry if a crashed call left one.
 //
-// **Requires:** a non-blank Message and at least one op; paths stay inside
-// the repo and never name .git.
+// **Requires:** a non-blank Message and at least one op (none with MergeTrunk,
+// or AllowEmpty on a new draft); paths stay inside the repo and never name .git.
 // **Ensures:** on StatusCommitted the commit is on origin's draft branch. On
 // StatusStale or StatusMoved nothing changed, locally or on origin.
 // **On stale bases:** if any op's Base differs from the file's current
@@ -193,7 +198,7 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 		return CommitResult{}, fmt.Errorf("gitrepo: merge_trunk %q is not a commit id", req.MergeTrunk)
 	}
 	var ops []CommitOp
-	if len(req.Ops) > 0 || req.MergeTrunk == "" {
+	if len(req.Ops) > 0 || (req.MergeTrunk == "" && !req.AllowEmpty) {
 		var err error
 		if ops, err = normalizeOps(req.Ops); err != nil {
 			return CommitResult{}, err
@@ -209,6 +214,9 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	}
 	if newDraft && req.MergeTrunk != "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: merge_trunk applies to an existing draft only")
+	}
+	if req.AllowEmpty && !newDraft {
+		return CommitResult{}, fmt.Errorf("gitrepo: allow_empty applies to a new draft only")
 	}
 	if !newDraft && req.From != "" {
 		return CommitResult{}, fmt.Errorf("gitrepo: from applies to a new draft only")
@@ -347,8 +355,13 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 		return fail(err)
 	}
 	if strings.TrimSpace(status) == "" && !merging {
-		if created {
+		if created && !req.AllowEmpty {
 			return fail(fmt.Errorf("gitrepo: nothing to commit: the changes match trunk"))
+		}
+		if created {
+			if _, err := runAuthored(dir, req.AuthorName, req.AuthorEmail, "commit", "-q", "--allow-empty", "-m", req.Message); err != nil {
+				return fail(err)
+			}
 		}
 	} else if _, err := runAuthored(dir, req.AuthorName, req.AuthorEmail, "commit", "-q", "-m", req.Message); err != nil {
 		return fail(err)

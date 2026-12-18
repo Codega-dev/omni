@@ -183,6 +183,9 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 // When the draft moved and the caller did not pin expect_head, the save
 // starts over once from the new head (maxSaveAttempts).
 //
+// A draft that still holds a legacy comments file has it moved into its
+// details first, and removed in this same commit (see saveOnce).
+//
 // **Requires:** job.message is non-blank.
 // **Ensures:** with status "saved" every write and delete is in one commit,
 // that commit's tree was validated, and the served tree has been reloaded;
@@ -213,8 +216,15 @@ func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error
 	}
 	for attempt := 1; ; attempt++ {
 		out, err := s.saveOnce(ctx, job)
-		if err != nil || out.Status != statusMoved || job.draft == "" || job.expectHead != "" ||
-			attempt >= maxSaveAttempts {
+		if err != nil || job.draft == "" || attempt >= maxSaveAttempts {
+			return out, err
+		}
+		// Start over when the draft moved (and the caller did not pin it), or
+		// when the only stale file was the legacy comments file, which the
+		// caller never named (see saveOnce).
+		moved := out.Status == statusMoved && job.expectHead == ""
+		legacyOnly := out.Status == statusStale && len(out.Stale) == 0
+		if !moved && !legacyOnly {
 			return out, err
 		}
 	}
@@ -249,6 +259,20 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	for _, d := range job.deletes {
 		removed = append(removed, d.path)
 		ops = append(ops, backend.CommitOp{Op: backend.OpRemove, Path: d.path, Base: d.base})
+	}
+	// A draft that still holds a legacy comments file: merge its comments
+	// into the draft's details, then remove the file in this very commit,
+	// checked against the version just read. The details are written first,
+	// so a comment is never in neither place.
+	legacy := draftCommentsPath(job.draft)
+	if job.draft != "" && s.gate != nil {
+		version, err := s.mergeLegacyComments(ctx, job.draft)
+		if err != nil {
+			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
+		}
+		if version != "" {
+			ops = append(ops, backend.CommitOp{Op: backend.OpRemove, Path: legacy, Base: &version})
+		}
 	}
 	req := backend.CommitRequest{
 		Worktree: job.draft, ExpectHead: job.expectHead, Message: job.message, Ops: ops,
@@ -287,6 +311,9 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	case backend.StatusStale:
 		out := saveOutcome{Status: statusStale, Draft: draft, Head: res.Head}
 		for _, st := range res.Stale {
+			if st.Path == legacy {
+				continue // not the caller's file: it changed or was removed; saveFiles reads it again
+			}
 			out.Stale = append(out.Stale, staleEntry{Path: st.Path, BaseVersion: st.Base, CurrentVersion: st.Current})
 		}
 		return out, nil

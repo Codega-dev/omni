@@ -21,6 +21,7 @@ func (r *wtRepo) newDraft(id, creator string, changes map[string]*string) {
 	r.drafts[id] = copyTree(r.trunk)
 	r.bases[id] = copyTree(r.trunk)
 	r.creators[id] = creator
+	r.initMetaLocked(id, creator, id)
 	r.heads[id] = id + "-0"
 	r.mu.Unlock()
 	r.land(id, changes)

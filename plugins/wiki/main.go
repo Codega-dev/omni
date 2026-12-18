@@ -22,8 +22,13 @@
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
-//	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
-//	wiki.draft.create   { name }                      -> { id, name }
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, error?}] }
+//	                                                     errors is the publish gate's count of new errors, cached per (head, trunk);
+//	                                                     a draft that fails to check still lists, with error; mine keeps the
+//	                                                     caller's own and assigned drafts
+//	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status}], diagnostics }
+//	wiki.draft.assign   { draft, assignee }           -> { ok: true }; "" unassigns; retries once if the details moved
+//	wiki.draft.create   { name }                      -> { id, name }; the caller is recorded as the draft's creator
 //	wiki.draft.publish  { draft, message?, statuses? } -> { ok: true, status: "published", commit } (publishers only);
 //	                                                     validated at the draft's head against trunk, then git.publish
 //	                                                     pinned to both; with statuses: true refusals are
@@ -33,8 +38,9 @@
 //	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
 //	wiki.can_publish    {}                            -> { publisher: true } (publishers only; a refusal means "not a publisher")
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
-//	wiki.draft.comments { draft }                     -> { comments: [...] }
-//	wiki.draft.comment  { draft, comment }            -> { ok: true }
+//	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
+//	                                                     branch (never trunk); a legacy comments file in the draft is merged in
+//	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
 //	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
@@ -256,6 +262,8 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.validate", s.validate},
 		{"wiki.inbound", s.inbound},
 		{"wiki.drafts.list", s.draftsList},
+		{"wiki.draft.details", s.draftDetails},
+		{"wiki.draft.assign", s.draftAssign},
 		{"wiki.draft.create", s.draftCreate},
 		{"wiki.draft.publish", s.draftPublish},
 		{"wiki.draft.discard", s.draftDiscard},

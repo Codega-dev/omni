@@ -74,6 +74,13 @@ func (treeGate) Publish(context.Context, backend.PublishRequest) (backend.Publis
 func (treeGate) DraftDetails(context.Context, string) (backend.DraftDetails, error) {
 	return backend.DraftDetails{}, nil
 }
+func (treeGate) Drafts(context.Context) ([]backend.DraftRow, error) { return nil, nil }
+func (treeGate) ReadMeta(context.Context, string) (backend.MetaState, error) {
+	return backend.MetaState{}, nil
+}
+func (treeGate) WriteMeta(context.Context, string, *string, []backend.MetaOp) (backend.MetaWriteResult, error) {
+	return backend.MetaWriteResult{}, fmt.Errorf("treeGate writes nothing")
+}
 
 func pg(body string) string { return "---\ntitle: T\n---\n" + body }
 

@@ -77,10 +77,20 @@ func TestRoles_Templates(t *testing.T) {
 			t.Errorf("wiki_publisher lacks %s", h)
 		}
 	}
-	for _, h := range append(slices.Clone(publisherHandlers), "wiki.save", "wiki.save_many", "wiki.draft.discard") {
+	for _, h := range append(slices.Clone(publisherHandlers), "wiki.save", "wiki.save_many", "wiki.draft.discard", "wiki.draft.assign", "wiki.draft.create") {
 		if roles["wiki_reader"][h] {
 			t.Errorf("wiki_reader holds %s", h)
 		}
+	}
+	// Readers see drafts, their details and their comments; editors also
+	// assign them.
+	for _, h := range []string{"wiki.drafts.list", "wiki.draft.details", "wiki.draft.comments", "wiki.draft.comment"} {
+		if !roles["wiki_reader"][h] || !roles["wiki_editor"][h] {
+			t.Errorf("%s is missing from wiki_reader or wiki_editor", h)
+		}
+	}
+	if !roles["wiki_editor"]["wiki.draft.assign"] {
+		t.Error("wiki_editor cannot assign a draft")
 	}
 
 	// The editor's grants outside the day-one block are its narrowed role.

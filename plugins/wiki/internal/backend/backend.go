@@ -139,6 +139,9 @@ type CommitRequest struct {
 	DraftName string
 	Message   string
 	Ops       []CommitOp
+	// AllowEmpty (new draft only) permits no Ops: the draft gets one empty
+	// commit, so it has a creator and created time before anything is saved.
+	AllowEmpty bool
 }
 
 // StaleFile is one op whose Base no longer matches.
@@ -233,6 +236,59 @@ type Changes struct {
 // reads. Creator is "" when the draft has no details.
 type DraftDetails struct {
 	Creator  string `json:"creator"`
+	Created  string `json:"created"`
 	Assignee string `json:"assignee"`
 	Name     string `json:"name"`
+}
+
+// DraftRow is one draft of git.drafts.list: its commit, when it last changed,
+// whether origin has it, and its parsed draft.json.
+type DraftRow struct {
+	ID string `json:"id"`
+	// Head is the draft's commit; Updated its committer date (RFC 3339).
+	Head    string `json:"head"`
+	Updated string `json:"updated"`
+	// Ahead counts the draft's own commits; Pushed is false while the local
+	// branch differs from origin's.
+	Ahead  int  `json:"ahead"`
+	Pushed bool `json:"pushed"`
+	// MetaVersion is the details branch's commit ("" when there is none).
+	MetaVersion string `json:"meta_version"`
+	// Details is the draft's draft.json; the zero value when it has none.
+	Details DraftDetails `json:"details"`
+}
+
+// Details-branch op kinds (git.drafts.meta.write).
+const (
+	MetaPut    = "put"
+	MetaAppend = "append"
+	MetaDelete = "delete"
+)
+
+// MetaOp is one change to a draft's details files. Content is a put's bytes
+// or an append's addition.
+type MetaOp struct {
+	Op      string
+	Name    string
+	Content []byte
+}
+
+// MetaState is a draft's details files as last committed. Version is the
+// details branch's commit, "" when the draft has none.
+type MetaState struct {
+	Version string
+	Files   map[string][]byte
+}
+
+// Details-write statuses.
+const (
+	MetaWritten = "written"
+	MetaStale   = "stale"
+)
+
+// MetaWriteResult is git.drafts.meta.write's answer: MetaWritten, or MetaStale
+// with Version the branch's actual commit (nothing was written).
+type MetaWriteResult struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
 }

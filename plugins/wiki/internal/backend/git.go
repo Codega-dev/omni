@@ -144,7 +144,8 @@ func (g *GitContentSource) ReadVersion(ctx context.Context, version string) ([]b
 // caller's authorship forwarded. A stale, moved or committed answer is
 // returned as data; any other failure is an error.
 //
-// **Requires:** req.Message is non-blank and req.Ops is non-empty.
+// **Requires:** req.Message is non-blank and req.Ops is non-empty (unless
+// req.AllowEmpty on a new draft).
 func (g *GitContentSource) Commit(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	type wireOp struct {
 		Op         string  `json:"op"`
@@ -174,6 +175,9 @@ func (g *GitContentSource) Commit(ctx context.Context, req CommitRequest) (Commi
 	}
 	if req.DraftName != "" {
 		body["draft_name"] = req.DraftName
+	}
+	if req.AllowEmpty {
+		body["allow_empty"] = true
 	}
 	if name, email := authorOf(ctx); name != "" || email != "" {
 		body["author_name"] = name
@@ -259,17 +263,24 @@ func (g *GitContentSource) ListDrafts(ctx context.Context) ([]Draft, error) {
 	return out, nil
 }
 
+// CreateDraft opens an empty draft named name through git.commit with
+// allow_empty, so the git plugin records the caller as its creator exactly as
+// a save does (the author forwarded from ctx) and the draft has a first commit
+// of its own.
+//
+// **Requires:** name is non-blank.
+// **Ensures:** the draft's draft.json names the caller (their email, else
+// their user id) as creator and name as its name.
+// **On error:** a refused name or a git failure; no draft is left behind.
 func (g *GitContentSource) CreateDraft(ctx context.Context, name string) (Draft, error) {
-	var resp struct {
-		Worktree string `json:"worktree"`
-	}
-	if err := g.call(ctx, "git.worktrees.create", map[string]any{"name": name}, &resp); err != nil {
+	res, err := g.Commit(ctx, CommitRequest{Message: name, DraftName: name, AllowEmpty: true})
+	if err != nil {
 		return Draft{}, err
 	}
-	if resp.Worktree == "" {
-		return Draft{}, fmt.Errorf("wikigit: create draft %q returned no worktree", name)
+	if res.Status != StatusCommitted || res.Worktree == "" {
+		return Draft{}, fmt.Errorf("wikigit: create draft %q: the git plugin answered %q", name, res.Status)
 	}
-	return Draft{ID: resp.Worktree, Name: name}, nil
+	return Draft{ID: res.Worktree, Name: name}, nil
 }
 
 // Publish lands a draft on trunk through git.publish, only if the draft is
@@ -332,25 +343,113 @@ func (g *GitContentSource) Changes(ctx context.Context, draft string) (Changes, 
 // **On error:** an unknown draft, a git failure, or a draft.json that is not
 // JSON.
 func (g *GitContentSource) DraftDetails(ctx context.Context, draft string) (DraftDetails, error) {
-	var res struct {
-		Files map[string]string `json:"files"`
-	}
-	if err := g.call(ctx, "git.drafts.meta.read", map[string]any{"worktree": draft}, &res); err != nil {
+	st, err := g.ReadMeta(ctx, draft)
+	if err != nil {
 		return DraftDetails{}, err
 	}
-	enc, ok := res.Files["draft.json"]
+	raw, ok := st.Files["draft.json"]
 	if !ok {
 		return DraftDetails{}, nil
-	}
-	raw, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil {
-		return DraftDetails{}, fmt.Errorf("wikigit: decode details of %q: %w", draft, err)
 	}
 	var d DraftDetails
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return DraftDetails{}, fmt.Errorf("wikigit: details of %q: %w", draft, err)
 	}
 	return d, nil
+}
+
+// ReadMeta reads every file of a draft's details branch
+// (git.drafts.meta.read).
+//
+// **Ensures:** a draft with no details branch yields Version "" and no files.
+// **On error:** an unknown draft, a git failure, or a file that is not base64.
+func (g *GitContentSource) ReadMeta(ctx context.Context, draft string) (MetaState, error) {
+	var res struct {
+		Version string            `json:"version"`
+		Files   map[string]string `json:"files"`
+	}
+	if err := g.call(ctx, "git.drafts.meta.read", map[string]any{"worktree": draft}, &res); err != nil {
+		return MetaState{}, err
+	}
+	st := MetaState{Version: res.Version, Files: make(map[string][]byte, len(res.Files))}
+	for name, enc := range res.Files {
+		raw, err := base64.StdEncoding.DecodeString(enc)
+		if err != nil {
+			return MetaState{}, fmt.Errorf("wikigit: decode details file %s of %q: %w", name, draft, err)
+		}
+		st.Files[name] = raw
+	}
+	return st, nil
+}
+
+// WriteMeta applies ops to a draft's details as one commit
+// (git.drafts.meta.write). base is the Version the caller read ("" = no
+// details yet); nil does not check, which is what an append wants. A stale
+// base is an answer (MetaStale with the current Version), not an error.
+//
+// **Requires:** at least one op.
+// **On error:** an unknown draft, a malformed op or a git failure; nothing
+// was written.
+func (g *GitContentSource) WriteMeta(ctx context.Context, draft string, base *string, ops []MetaOp) (MetaWriteResult, error) {
+	type wireOp struct {
+		Op         string  `json:"op"`
+		Name       string  `json:"name"`
+		ContentB64 *string `json:"content_b64,omitempty"`
+	}
+	wire := make([]wireOp, 0, len(ops))
+	for _, o := range ops {
+		w := wireOp{Op: o.Op, Name: o.Name}
+		if o.Op != MetaDelete {
+			enc := base64.StdEncoding.EncodeToString(o.Content)
+			w.ContentB64 = &enc
+		}
+		wire = append(wire, w)
+	}
+	body := map[string]any{"worktree": draft, "ops": wire}
+	if base != nil {
+		body["base"] = *base
+	}
+	if name, email := authorOf(ctx); name != "" || email != "" {
+		body["author_name"] = name
+		body["author_email"] = email
+	}
+	var res MetaWriteResult
+	if err := g.call(ctx, "git.drafts.meta.write", body, &res); err != nil {
+		return MetaWriteResult{}, err
+	}
+	if res.Status != MetaWritten && res.Status != MetaStale {
+		return MetaWriteResult{}, fmt.Errorf("wikigit: write details of %q: the git plugin answered %q", draft, res.Status)
+	}
+	return res, nil
+}
+
+// Drafts lists every draft with its details (git.drafts.list).
+//
+// **Ensures:** a draft whose draft.json is missing or not JSON has the zero
+// Details.
+// **On error:** a git failure; no partial list.
+func (g *GitContentSource) Drafts(ctx context.Context) ([]DraftRow, error) {
+	var res struct {
+		Drafts []struct {
+			DraftRow
+			Details json.RawMessage `json:"details"`
+		} `json:"drafts"`
+	}
+	if err := g.call(ctx, "git.drafts.list", map[string]any{}, &res); err != nil {
+		return nil, err
+	}
+	out := make([]DraftRow, 0, len(res.Drafts))
+	for _, d := range res.Drafts {
+		row := d.DraftRow
+		if len(d.Details) > 0 {
+			if err := json.Unmarshal(d.Details, &row.Details); err != nil {
+				log.Printf("wikigit: details of %q: %v", row.ID, err)
+				row.Details = DraftDetails{}
+			}
+		}
+		out = append(out, row)
+	}
+	return out, nil
 }
 
 func (g *GitContentSource) DiscardDraft(ctx context.Context, draftID string) error {

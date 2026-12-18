@@ -209,3 +209,34 @@ func TestDraftsHandlers_ListAndDetails(t *testing.T) {
 		t.Errorf("row = %v", row)
 	}
 }
+
+// TestCommitHandler_AllowEmptyRecordsCreator proves git.commit's allow_empty
+// wire field: a new draft with no ops is made, its draft.json names the
+// forwarded author as creator, and the draft is listed with one own commit.
+func TestCommitHandler_AllowEmptyRecordsCreator(t *testing.T) {
+	_, srv, _ := eventFixture(t)
+	if _, err := call(t, srv.commit, map[string]any{"message": "m", "ops": []any{}}); err == nil {
+		t.Fatal("an empty commit without allow_empty succeeded")
+	}
+	c, err := call(t, srv.commit, map[string]any{
+		"message": "Refund rewrite", "draft_name": "Refund rewrite", "allow_empty": true,
+		"author_name": "ana", "author_email": "ana@example.com",
+	})
+	if err != nil || c["status"] != "committed" || c["created"] != true {
+		t.Fatalf("commit = %v %v", c, err)
+	}
+	id, _ := c["worktree"].(string)
+	l, err := call(t, srv.draftsList, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := l["drafts"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("list = %v", l)
+	}
+	row := rows[0].(map[string]any)
+	details, _ := row["details"].(map[string]any)
+	if row["id"] != id || row["ahead"] != float64(1) || details["creator"] != "ana@example.com" || details["name"] != "Refund rewrite" {
+		t.Errorf("row = %v", row)
+	}
+}

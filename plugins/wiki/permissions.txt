@@ -8,10 +8,11 @@ invoke handler:git.commit
 invoke handler:git.write
 invoke handler:git.remove
 invoke handler:git.worktrees.list
-invoke handler:git.worktrees.create
 invoke handler:git.changes
 invoke handler:git.publish
+invoke handler:git.drafts.list
 invoke handler:git.drafts.meta.read
+invoke handler:git.drafts.meta.write
 invoke handler:git.worktrees.delete
 invoke handler:git.log
 invoke handler:git.show

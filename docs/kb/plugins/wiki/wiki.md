@@ -160,6 +160,51 @@ plugin for storage, with the server authenticating the hop.
   written, leaving out links from pages in `paths`.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
+- `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, assignee,
+  created, updated, head, pages, errors, pushed, error? }] }`, sorted by id.
+  `errors` is the number of new errors the publish gate would refuse the draft
+  for: it comes from the same check (scope `draft`) the gate runs, cached per
+  draft by its `(head, trunk)` pair, so the list and the gate cannot disagree
+  and an unchanged draft costs no validation. A trunk move invalidates every
+  row, so the first list after a publish validates every draft once. A draft
+  that cannot be read or checked still has its row, with the reason in
+  `error` and `errors` is `null` (not 0, which means checked and clean); one
+  broken draft never fails the list. `pushed` is false while the
+  draft's newest commit is not yet on origin. `mine` keeps drafts whose
+  creator or assignee is the caller (email, else user id; case-insensitive).
+  Readers can list.
+- `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
+  author, text}]`, oldest first), `comments_text` (the thread as one text
+  block, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
+  `diagnostics` (the files of the scope-`draft` check, as `wiki.validate`
+  answers them). The check runs fresh, never from the cache. When the draft
+  cannot be read or checked, `errors` is `null` and `error` says why.
+- `wiki.draft.assign { draft, assignee }` — `{ ok: true }`; an empty assignee
+  unassigns. It rewrites `draft.json` on the details branch, checked against
+  the details version it read; if the details moved meanwhile it reads again
+  and tries once more, then answers an error.
+- `wiki.draft.create { name }` — `{ id, name }`: an empty draft, made by a
+  `git.commit` with `allow_empty` carrying the caller, so they are recorded as
+  its creator (and can discard it) before anything is saved.
+- `wiki.draft.comments { draft }`, `wiki.draft.comment { draft, comment }` —
+  the thread and one more line on it. Comments live on the draft's **details
+  branch** (`comments.jsonl`), never in the draft, so they cannot reach trunk;
+  a comment is an append made under the git plugin's lock, so two people
+  commenting at once both land. Each comment answers `at`, `author` and `text`
+  (and `datetime` and `comment`, the names older clients read).
+- **Legacy comments.** Comments written before details existed are a file in
+  the draft, `_drafts/<id>/comments.json`. They still show in the thread. The
+  first `wiki.save_many` (or `wiki.save`) on that draft, and a publish, merge
+  them into the details branch and remove the file: a save in its own commit,
+  a publish in a commit of its own before validating. The merge writes the
+  details first, appending only the comments the details lack with the details
+  version as `base`, so it is a compare-and-swap that starts again if anyone
+  wrote in between, and every byte already in `comments.jsonl` is kept (a
+  line that is not a comment too; a missing final newline is added first); the removal checks that
+  the file is the version that was merged, and a file that changed or is
+  already gone makes the save start over. So two people acting at once lose and
+  double nothing. A draft holding only that file publishes; a draft that still
+  adds any other path under `_drafts/` is refused (`NOT_ALLOWED`).
 - `wiki.draft.publish { draft, message?, statuses? }` — publishers only (see
   "Who can publish"). The publish gate validates the draft at its head with
   scope `draft` and refuses when publishing would add any new error. Otherwise
@@ -224,8 +269,9 @@ The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
 group when an operator enables the module for that group, and re-enabling it
 syncs the group's roles to the current file (memberships are never touched).
 
-- `wiki_reader` browses, validates, reads history and comments.
-- `wiki_editor` saves drafts, creates them and discards its own.
+- `wiki_reader` browses, validates, reads history, lists drafts and reads
+  and adds comments.
+- `wiki_editor` saves drafts, creates and assigns them and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
   and answers `wiki.can_publish`.
 
@@ -256,7 +302,14 @@ version being upgraded from:
 | `git.ls` | browsing: the page tree cannot load |
 | `git.commit` | every save |
 | `git.publish`, `git.changes` | `wiki.draft.publish`, and `wiki.validate` with scope `draft` |
-| `git.drafts.meta.read` | `wiki.draft.discard` |
+| `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments` |
+| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, and moving a draft's legacy comments on save and publish |
+| `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
+
+The wiki no longer calls `git.worktrees.create` (drafts are made by
+`git.commit`), so that grant is gone from the manifest. Upgrade the git plugin
+first: `wiki.draft.create` sends `allow_empty`, which an older git plugin
+refuses.
 
 A server whose approved manifest still lists `git.readdir` is missing all of
 them, so the whole wiki is down until the request is approved. Upgrade the git

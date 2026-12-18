@@ -1,0 +1,750 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni/plugin"
+)
+
+// Draft details, listing, assignment and comments (decision 3).
+//
+// A draft's details live on the git plugin's details branch, outside the
+// draft's tree, so none of them can reach trunk on publish:
+//   - draft.json: {schema, id, creator, created, assignee, name}, written by
+//     the git plugin when the draft is made; wiki.draft.assign rewrites it;
+//   - comments.jsonl: one {at, author, text} per line, only ever appended to
+//     (the git plugin's append is made under its lock, so two people
+//     commenting at once never lose one).
+//
+// Comments written before details existed are a JSON array in the draft
+// itself, at _drafts/<id>/comments.json. They are merged into comments.jsonl
+// and removed from the draft (see mergeLegacyComments), so they never reach
+// trunk.
+
+const (
+	// commentsFile and draftFile are the details files the wiki owns.
+	commentsFile = "comments.jsonl"
+	draftFile    = "draft.json"
+	// legacyDraftsDir is where the old comments file lived; no path under it
+	// may reach trunk.
+	legacyDraftsDir = "_drafts/"
+	// maxMetaAttempts bounds every read-modify-write of the details branch
+	// that is retried when a concurrent writer moves it.
+	maxMetaAttempts = 5
+	// maxAssignAttempts is a stale assignment's tries: the first and one retry.
+	maxAssignAttempts = 2
+)
+
+// draftCommentsPath is the legacy comments file inside a draft worktree. It
+// is JSON, never .md, so the tree builder never surfaces it as a page.
+func draftCommentsPath(draft string) string {
+	return legacyDraftsDir + draft + "/comments.json"
+}
+
+// legacyComment is one element of the legacy comments file.
+type legacyComment struct {
+	Datetime string `json:"datetime"`
+	Author   string `json:"author"`
+	Comment  string `json:"comment"`
+}
+
+// commentLine is one comment, as a line of comments.jsonl.
+type commentLine struct {
+	At     string `json:"at"`
+	Author string `json:"author"`
+	Text   string `json:"text"`
+}
+
+// commentOut is a comment as wiki.draft.comments answers it: the new field
+// names, plus the legacy names (datetime, comment) clients that predate the
+// details branch still read.
+type commentOut struct {
+	commentLine
+	Datetime string `json:"datetime"`
+	Comment  string `json:"comment"`
+}
+
+// draftRow is one draft in wiki.drafts.list, and the head of
+// wiki.draft.details.
+//
+// Errors is the count of new errors a scope-draft validation of the draft
+// finds, the number the publish gate would refuse on; 0 means checked and
+// clean. When the draft could not be read or checked, Errors is nil (JSON
+// null, so an unchecked draft never looks clean) and Error says why: one
+// broken draft never fails the list.
+type draftRow struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Creator  string   `json:"creator"`
+	Assignee string   `json:"assignee"`
+	Created  string   `json:"created"`
+	Updated  string   `json:"updated"`
+	Head     string   `json:"head"`
+	Pages    []string `json:"pages"`
+	Errors   *int     `json:"errors"`
+	Pushed   bool     `json:"pushed"`
+	Error    string   `json:"error,omitempty"`
+}
+
+// checkedDraft is a cached error count: the (head, trunk) pair it was
+// computed at and the new errors found.
+type checkedDraft struct {
+	head, trunk string
+	errors      int
+}
+
+// draftsList is wiki.drafts.list.
+//
+// Request: { mine? }. Answer: { drafts: [draftRow] }, sorted by id. With
+// mine, only drafts whose creator or assignee is the caller (their email,
+// else their user id; case-insensitively).
+//
+// Each row's errors comes from checkDraft, the check the publish gate runs,
+// cached per draft by the (head, trunk) pair it was computed at, so the list
+// and the gate cannot disagree and an unchanged draft costs no validation. A
+// trunk move invalidates every row at once.
+//
+// **Requires:** the git backend.
+// **Ensures:** a draft that fails to read or check still has its row, with
+// the reason in error and errors null.
+// **On error:** a malformed request, no git backend, or the draft listing
+// itself failing.
+func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Mine bool `json:"mine"`
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+	}
+	if s.gate == nil {
+		return nil, errDraftsNeedGit
+	}
+	infos, err := s.gate.Drafts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: list drafts: %w", err)
+	}
+	sort.Slice(infos, func(i, j int) bool { return infos[i].ID < infos[j].ID })
+	id, _ := plugin.IdentityFromContext(ctx)
+	rows := make([]draftRow, 0, len(infos))
+	live := make(map[string]bool, len(infos))
+	for _, d := range infos {
+		live[d.ID] = true
+		if req.Mine && !isMine(d.Details, id) {
+			continue
+		}
+		rows = append(rows, s.rowOf(ctx, d))
+	}
+	s.pruneChecks(live)
+	return json.Marshal(struct {
+		Drafts []draftRow `json:"drafts"`
+	}{rows})
+}
+
+// isMine reports whether the caller created or is assigned the draft.
+func isMine(d backend.DraftDetails, id plugin.Identity) bool {
+	return isCreator(d.Creator, id) || isCreator(d.Assignee, id)
+}
+
+// baseRow is the part of a row that git.drafts.list answers.
+func baseRow(d backend.DraftRow) draftRow {
+	name := d.Details.Name
+	if name == "" {
+		name = d.ID
+	}
+	return draftRow{
+		ID: d.ID, Name: name, Creator: d.Details.Creator, Assignee: d.Details.Assignee,
+		Created: d.Details.Created, Updated: d.Updated, Head: d.Head, Pages: []string{}, Pushed: d.Pushed,
+	}
+}
+
+// rowOf builds a draft's row: its changed pages and error count. A failure is
+// recorded on the row, never returned.
+func (s *server) rowOf(ctx context.Context, d backend.DraftRow) draftRow {
+	row := baseRow(d)
+	ch, err := s.gate.Changes(ctx, d.ID)
+	if err != nil {
+		row.Error = fmt.Sprintf("changes: %v", err)
+		return row
+	}
+	row.Head, row.Pages = ch.Head, pagesOf(ch)
+	n, err := s.draftErrors(ctx, d.ID, ch)
+	if err != nil {
+		row.Error = fmt.Sprintf("check: %v", err)
+		return row
+	}
+	row.Head, row.Errors = n.head, &n.errors
+	return row
+}
+
+// pagesOf is the paths a draft changes, leaving out the legacy comments file,
+// which is not a page and is moved out of the draft on its next save.
+func pagesOf(ch backend.Changes) []string {
+	out := make([]string, 0, len(ch.Files))
+	for _, f := range visibleChanges(ch) {
+		out = append(out, f.Path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// visibleChanges is ch's changes without anything under _drafts/.
+func visibleChanges(ch backend.Changes) []backend.Change {
+	out := make([]backend.Change, 0, len(ch.Files))
+	for _, f := range ch.Files {
+		if !strings.HasPrefix(f.Path, legacyDraftsDir) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// draftErrors is draft's count of new errors at the commits in ch: the cached
+// count when it was computed at the same (head, trunk), else the result of
+// checkDraft, the check the publish gate runs.
+//
+// **Ensures:** the returned head and trunk are the commits the count
+// describes.
+// **On error:** whatever checkDraft reports.
+func (s *server) draftErrors(ctx context.Context, draft string, ch backend.Changes) (checkedDraft, error) {
+	s.checkMu.Lock()
+	c, ok := s.checks[draft]
+	s.checkMu.Unlock()
+	if ok && c.head == ch.Head && c.trunk == ch.Trunk {
+		return c, nil
+	}
+	chk, err := s.checkDraft(ctx, draft, nil, nil)
+	if err != nil {
+		return checkedDraft{}, err
+	}
+	return s.storeCheck(draft, chk), nil
+}
+
+// storeCheck caches chk's error count under its (head, trunk).
+func (s *server) storeCheck(draft string, chk draftCheck) checkedDraft {
+	c := checkedDraft{head: chk.head, trunk: chk.trunk, errors: chk.result.Counts.NewErrors}
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	if s.checks == nil {
+		s.checks = map[string]checkedDraft{}
+	}
+	s.checks[draft] = c
+	return c
+}
+
+// pruneChecks drops cached counts of drafts that no longer exist.
+func (s *server) pruneChecks(live map[string]bool) {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	for id := range s.checks {
+		if !live[id] {
+			delete(s.checks, id)
+		}
+	}
+}
+
+// draftDetailsOut is wiki.draft.details' answer: the row plus what a draft's
+// page shows.
+//
+// CommentsText is the thread as one text block ("author (at): text" per
+// line), for views that show it in a single label.
+type draftDetailsOut struct {
+	draftRow
+	Comments     []commentLine         `json:"comments"`
+	CommentsText string                `json:"comments_text"`
+	Changes      []backend.Change      `json:"changes"`
+	Diagnostics  []validate.FileResult `json:"diagnostics"`
+}
+
+// draftDetails is wiki.draft.details.
+//
+// Request: { draft }. Answer: the draft's row (see draftsList), plus
+// comments, comments_text, changes ([{path, status}], A, M or D) and
+// diagnostics (the files of the scope-draft validation, as wiki.validate
+// answers them). The check is run now, never from the cache, because the
+// diagnostics are wanted; its count then warms the cache for the list.
+//
+// **Requires:** draft non-blank and existing; the git backend.
+// **Ensures:** a draft that fails to read or check still answers, with the
+// reason in error, errors null, empty changes and diagnostics, and its
+// comments.
+// **On error:** an unknown draft, or the comments failing to read.
+func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) {
+	draft, err := draftArg(body)
+	if err != nil {
+		return nil, err
+	}
+	if s.gate == nil {
+		return nil, errDraftsNeedGit
+	}
+	infos, err := s.gate.Drafts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: draft %s: %w", draft, err)
+	}
+	var info *backend.DraftRow
+	for i := range infos {
+		if infos[i].ID == draft {
+			info = &infos[i]
+		}
+	}
+	if info == nil {
+		return nil, fmt.Errorf("wiki: unknown draft %q", draft)
+	}
+	out := draftDetailsOut{draftRow: baseRow(*info), Changes: []backend.Change{}, Diagnostics: []validate.FileResult{}}
+	if ch, err := s.gate.Changes(ctx, draft); err != nil {
+		out.Error = fmt.Sprintf("changes: %v", err)
+	} else {
+		out.Head, out.Pages, out.Changes = ch.Head, pagesOf(ch), visibleChanges(ch)
+		if chk, err := s.checkDraft(ctx, draft, nil, nil); err != nil {
+			out.Error = fmt.Sprintf("check: %v", err)
+		} else {
+			c := s.storeCheck(draft, chk)
+			out.Head, out.Errors = c.head, &c.errors
+			if chk.result.Files != nil {
+				out.Diagnostics = chk.result.Files
+			}
+		}
+	}
+	if out.Comments, err = s.readComments(ctx, draft); err != nil {
+		return nil, err
+	}
+	out.CommentsText = commentsText(out.Comments)
+	return json.Marshal(out)
+}
+
+// commentsText renders a thread as one line per comment.
+func commentsText(cs []commentLine) string {
+	var b strings.Builder
+	for _, c := range cs {
+		fmt.Fprintf(&b, "%s (%s): %s\n", c.Author, c.At, c.Text)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// draftAssign is wiki.draft.assign.
+//
+// Request: { draft, assignee } (an email, or "" to unassign). Answer: { ok:
+// true }. It is a compare-and-swap put of draft.json against the details
+// version it read, so a concurrent change to the details is never overwritten
+// blind; a stale put reads again and tries once more (maxAssignAttempts), then
+// is an error. Every other field of draft.json, known or not, is kept.
+//
+// **Requires:** draft existing; assignee without a line break, at most 254
+// bytes; the git backend.
+// **On error:** a malformed request, an unknown draft, details that moved
+// twice, or a draft.json that is not JSON.
+func (s *server) draftAssign(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Draft    string `json:"draft"`
+		Assignee string `json:"assignee"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	draft := strings.TrimSpace(req.Draft)
+	if draft == "" {
+		return nil, errors.New("wiki: draft is required")
+	}
+	assignee := strings.TrimSpace(req.Assignee)
+	if len(assignee) > 254 || strings.ContainsAny(assignee, "\r\n") {
+		return nil, errors.New("wiki: assignee must be one line of at most 254 bytes")
+	}
+	if s.gate == nil {
+		return nil, errDraftsNeedGit
+	}
+	for attempt := 1; attempt <= maxAssignAttempts; attempt++ {
+		st, err := s.gate.ReadMeta(ctx, draft)
+		if err != nil {
+			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
+		}
+		doc := map[string]any{}
+		if raw, ok := st.Files[draftFile]; ok {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, fmt.Errorf("wiki: assign draft %s: %s is not JSON: %w", draft, draftFile, err)
+			}
+		} else {
+			doc["schema"], doc["id"] = 1, draft
+		}
+		doc["assignee"] = assignee
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+		base := st.Version
+		res, err := s.gate.WriteMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaPut, Name: draftFile, Content: raw}})
+		if err != nil {
+			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
+		}
+		if res.Status == backend.MetaWritten {
+			return []byte(`{"ok":true}`), nil
+		}
+	}
+	return nil, fmt.Errorf("wiki: assign draft %s: its details changed twice while assigning; try again", draft)
+}
+
+// draftCreate is wiki.draft.create.
+//
+// Request: { name }. Answer: { id, name }. The draft is made by an empty
+// git.commit that carries the caller, so its draft.json records them as
+// creator and the draft has a first commit of its own: they can discard it,
+// and it shows in the list under their name, before anything is saved to it.
+//
+// **Requires:** name non-blank; the git backend.
+// **On error:** a malformed request, no git backend, or a refused name.
+func (s *server) draftCreate(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		return nil, fmt.Errorf("wiki: draft name is required")
+	}
+	d, err := s.src.CreateDraft(ctx, strings.TrimSpace(req.Name))
+	if errors.Is(err, backend.ErrNotSupported) {
+		return nil, errors.New("wiki: drafts require the git backend")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("wiki: create draft: %w", err)
+	}
+	return json.Marshal(struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}{d.ID, d.Name})
+}
+
+// draftPages answers the slugs a draft touches: added, removed, or
+// content-changed versus the served (default-branch) tree.
+func (s *server) draftPages(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Draft string `json:"draft"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Draft) == "" {
+		return nil, fmt.Errorf("wiki: draft is required")
+	}
+	worktree, err := s.buildWorktreePages(ctx, strings.TrimSpace(req.Draft))
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	base := s.pages
+	s.mu.RUnlock()
+	var touched []string
+	for slug, p := range worktree {
+		b, ok := base[slug]
+		if !ok || string(b.Body) != string(p.Body) {
+			touched = append(touched, slug)
+		}
+	}
+	for slug := range base {
+		if _, ok := worktree[slug]; !ok {
+			touched = append(touched, slug)
+		}
+	}
+	return json.Marshal(struct {
+		Pages []string `json:"pages"`
+	}{touched})
+}
+
+// --- comments ----------------------------------------------------------------
+
+// draftComments is wiki.draft.comments.
+//
+// Request: { draft }. Answer: { comments: [{at, author, text, datetime,
+// comment}] } oldest first (datetime and comment repeat at and text, for
+// clients that predate the details branch). The thread is the details
+// branch's comments.jsonl plus any comment still in a legacy file in the
+// draft, each shown once.
+//
+// **Requires:** draft non-blank and existing; the git backend.
+// **On error:** a malformed request, an unknown draft, or an unreadable or
+// malformed legacy file.
+func (s *server) draftComments(ctx context.Context, body []byte) ([]byte, error) {
+	draft, err := draftArg(body)
+	if err != nil {
+		return nil, err
+	}
+	if s.gate == nil {
+		return nil, errDraftsNeedGit
+	}
+	comments, err := s.readComments(ctx, draft)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]commentOut, 0, len(comments))
+	for _, c := range comments {
+		out = append(out, commentOut{commentLine: c, Datetime: c.At, Comment: c.Text})
+	}
+	return json.Marshal(struct {
+		Comments []commentOut `json:"comments"`
+	}{out})
+}
+
+// draftComment is wiki.draft.comment: one human line on a draft.
+//
+// Request: { draft, comment }. Answer: { ok: true }. The comment is an append
+// to comments.jsonl on the draft's details branch, made by the git plugin
+// under its lock with no base, so two people commenting at once both land.
+//
+// **Requires:** draft and comment non-blank; the git backend.
+// **On error:** a malformed request, an unknown draft, or a git failure; the
+// comment was then not saved.
+func (s *server) draftComment(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Draft   string `json:"draft"`
+		Comment string `json:"comment"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	draft := strings.TrimSpace(req.Draft)
+	if draft == "" {
+		return nil, fmt.Errorf("wiki: draft is required")
+	}
+	if strings.TrimSpace(req.Comment) == "" {
+		return nil, fmt.Errorf("wiki: comment is required")
+	}
+	if s.gate == nil {
+		return nil, errDraftsNeedGit
+	}
+	line, err := encodeComments([]commentLine{{
+		At: time.Now().UTC().Format(time.RFC3339), Author: commentAuthor(ctx), Text: req.Comment,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.gate.WriteMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaAppend, Name: commentsFile, Content: line}})
+	if err != nil {
+		return nil, fmt.Errorf("wiki: write comment: %w", err)
+	}
+	if res.Status != backend.MetaWritten {
+		return nil, fmt.Errorf("wiki: write comment: the git plugin answered %q", res.Status)
+	}
+	return []byte(`{"ok":true}`), nil
+}
+
+// readComments is a draft's whole thread: comments.jsonl plus the legacy
+// file's comments not already in it, oldest first.
+func (s *server) readComments(ctx context.Context, draft string) ([]commentLine, error) {
+	st, err := s.gate.ReadMeta(ctx, draft)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: comments of draft %s: %w", draft, err)
+	}
+	lines := parseComments(st.Files[commentsFile])
+	legacy, _, err := s.readLegacyComments(ctx, draft)
+	if err != nil {
+		return nil, err
+	}
+	lines = append(lines, missingComments(lines, legacy)...)
+	sortComments(lines)
+	return lines, nil
+}
+
+// parseComments reads comments.jsonl. A line that is not a comment is logged
+// and skipped, so one bad line never hides the thread.
+func parseComments(raw []byte) []commentLine {
+	out := []commentLine{}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	for sc.Scan() {
+		text := bytes.TrimSpace(sc.Bytes())
+		if len(text) == 0 {
+			continue
+		}
+		var c commentLine
+		if err := json.Unmarshal(text, &c); err != nil {
+			log.Printf("wiki: skipping a bad line of %s: %v", commentsFile, err)
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// encodeComments is comments as comments.jsonl lines, each ending in a
+// newline.
+func encodeComments(cs []commentLine) ([]byte, error) {
+	var b bytes.Buffer
+	for _, c := range cs {
+		line, err := json.Marshal(c)
+		if err != nil {
+			return nil, fmt.Errorf("wiki: encode comment: %w", err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	return b.Bytes(), nil
+}
+
+// sortComments orders a thread oldest first; equal times keep their order.
+func sortComments(cs []commentLine) {
+	sort.SliceStable(cs, func(i, j int) bool { return cs[i].At < cs[j].At })
+}
+
+// missingComments is the comments of legacy that have is lacking, counting
+// duplicates: two identical legacy lines need two in have, so a comment
+// repeated within one second is never merged into one.
+func missingComments(have, legacy []commentLine) []commentLine {
+	count := map[commentLine]int{}
+	for _, c := range have {
+		count[c]++
+	}
+	var out []commentLine
+	for _, c := range legacy {
+		if count[c] > 0 {
+			count[c]--
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// --- the legacy comments file ------------------------------------------------
+
+// readLegacyComments reads the comments file inside the draft, if it has one.
+// version is the file's version (its blob id) for a compare-and-swap remove;
+// "" when the draft has no such file.
+//
+// **On error:** a legacy file that is not a JSON array of comments. A file
+// that cannot be read is taken as absent: the draft has none.
+func (s *server) readLegacyComments(ctx context.Context, draft string) (comments []commentLine, version string, err error) {
+	if s.gitAt == nil {
+		return nil, "", nil
+	}
+	store, err := s.gitAt(draft)
+	if err != nil {
+		return nil, "", err
+	}
+	raw, err := store.Read(ctx, draftCommentsPath(draft))
+	if err != nil {
+		return nil, "", nil
+	}
+	var old []legacyComment
+	if err := json.Unmarshal(raw, &old); err != nil {
+		return nil, "", fmt.Errorf("wiki: the legacy comments file of draft %s is not JSON: %w", draft, err)
+	}
+	for _, c := range old {
+		comments = append(comments, commentLine{At: c.Datetime, Author: c.Author, Text: c.Comment})
+	}
+	return comments, backend.BlobVersion(raw), nil
+}
+
+// mergeLegacyComments copies the draft's legacy comments into comments.jsonl
+// on its details branch, and returns the legacy file's version ("" when the
+// draft has none), so the caller can remove it in a commit that checks the
+// file did not change.
+//
+// Nothing is lost when two people act at once, because of how the merge is
+// ordered and made:
+//   - the details branch is written before the file is removed, so a comment
+//     is always in at least one place;
+//   - only the missing comments are appended to comments.jsonl, with the
+//     details version just read as base, so it is a compare-and-swap: a
+//     comment appended in between makes the write stale and the merge starts
+//     again from the new file. Every byte already there is kept, including a
+//     line that is not a comment, which a re-encode would destroy; a file
+//     with no final newline first gets one, so the first appended comment is
+//     not glued to its last line (readers sort by time);
+//   - a comment already in comments.jsonl (counted, see missingComments) is
+//     not added again, so two merges at once, or a merge repeated after a
+//     refused save, add each comment once.
+//
+// **Ensures:** every comment of the legacy file is in comments.jsonl exactly
+// as many times as in the file, and no existing byte of it changed.
+// **On error:** a malformed legacy file, a git failure, or details that kept
+// moving for maxMetaAttempts tries; the legacy file is untouched.
+func (s *server) mergeLegacyComments(ctx context.Context, draft string) (string, error) {
+	legacy, version, err := s.readLegacyComments(ctx, draft)
+	if err != nil || version == "" {
+		return "", err
+	}
+	for range maxMetaAttempts {
+		st, err := s.gate.ReadMeta(ctx, draft)
+		if err != nil {
+			return "", fmt.Errorf("wiki: read the details of draft %s: %w", draft, err)
+		}
+		existing := st.Files[commentsFile]
+		extra := missingComments(parseComments(existing), legacy)
+		if len(extra) == 0 {
+			return version, nil
+		}
+		content, err := encodeComments(extra)
+		if err != nil {
+			return "", err
+		}
+		if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+			content = append([]byte{'\n'}, content...)
+		}
+		base := st.Version
+		res, err := s.gate.WriteMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaAppend, Name: commentsFile, Content: content}})
+		if err != nil {
+			return "", fmt.Errorf("wiki: move the comments of draft %s to its details: %w", draft, err)
+		}
+		if res.Status == backend.MetaWritten {
+			return version, nil
+		}
+	}
+	return "", fmt.Errorf("wiki: the details of draft %s kept changing while its comments were moved; try again", draft)
+}
+
+// moveLegacyComments merges a draft's legacy comments into its details and
+// removes the file from the draft in a commit of its own. It is what publish
+// does first, so the file never reaches trunk. A draft with no such file is
+// left alone.
+//
+// The remove checks the file's version, so a file that changed since it was
+// read is merged again; a file another request already removed is simply gone.
+//
+// **Ensures:** on success the draft holds no legacy comments file and its
+// details hold every comment the file had.
+// **On error:** the errors of mergeLegacyComments, a refused commit, or a
+// file that kept changing for maxMetaAttempts tries.
+func (s *server) moveLegacyComments(ctx context.Context, draft string) error {
+	for range maxMetaAttempts {
+		version, err := s.mergeLegacyComments(ctx, draft)
+		if err != nil || version == "" {
+			return err
+		}
+		res, err := s.src.Commit(ctx, backend.CommitRequest{
+			Worktree: draft,
+			Message:  "Move the draft's comments to its details",
+			Ops:      []backend.CommitOp{{Op: backend.OpRemove, Path: draftCommentsPath(draft), Base: &version}},
+		})
+		if err != nil {
+			return fmt.Errorf("wiki: remove the comments file of draft %s: %w", draft, err)
+		}
+		switch res.Status {
+		case backend.StatusCommitted:
+			return nil
+		case backend.StatusStale, backend.StatusMoved:
+			continue // changed or already removed: read it again
+		default:
+			return fmt.Errorf("wiki: remove the comments file of draft %s: the git plugin answered %q", draft, res.Status)
+		}
+	}
+	return fmt.Errorf("wiki: the comments file of draft %s kept changing while it was moved; try again", draft)
+}
+
+// checkCache is the per-draft error counts of the drafts list.
+type checkCache struct {
+	checkMu sync.Mutex
+	checks  map[string]checkedDraft
+}

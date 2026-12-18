@@ -23,7 +23,7 @@ rejected. Commit authorship comes from the server-vouched identity
 - `git.changes { worktree }` — `{ head, trunk, base, files: [{path, status,
   version, old_version}] }`: a draft's own changes since its merge base with
   trunk (`A`, `M`, `D`).
-- `git.commit { worktree?, from?, expect_head?, draft_name?, message, ops }` —
+- `git.commit { worktree?, from?, expect_head?, allow_empty?, draft_name?, message, ops }` —
   several writes and removes as one commit and one push, under the repo lock.
   Each op may carry the `base` version its caller read (`""` = must not
   exist). If any base differs, nothing is written and the answer is
@@ -40,7 +40,10 @@ rejected. Commit authorship comes from the server-vouched identity
   file must be covered by a write or remove op else `{status: "conflict",
   head, trunk, files}` lists the unresolved ones (nothing written), and a
   commit not on trunk answers `{status: "trunk_moved", trunk}`. The details
-  branch is untouched.
+  branch is untouched. `allow_empty` (new draft only) permits no `ops`: the
+  draft gets one empty commit, so a draft made before anything is saved to it
+  still has a first commit and a recorded creator (the wiki's
+  `wiki.draft.create`).
 - `git.write { worktree?, path, content_b64, message }`, `git.remove
   { worktree, path }`, `git.rename { worktree, oldPath, newPath }` — single-op
   commits on the same path, so all three push. With no worktree, a commit or

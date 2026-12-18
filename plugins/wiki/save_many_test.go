@@ -39,10 +39,27 @@ type wtRepo struct {
 	creators map[string]string
 	// published is the expect_head of every landed publish.
 	published []string
-	// beforeCommit and beforePublish run outside the lock before a Commit
-	// or Publish is applied, to land a competing change; each runs while it
-	// returns true, then disarms.
-	beforeCommit, beforePublish func() bool
+	// beforeCommit, beforePublish and beforeMetaWrite run outside the lock
+	// before a Commit, Publish or WriteMeta is applied, to land a competing
+	// change; each runs while it returns true, then disarms.
+	beforeCommit, beforePublish, beforeMetaWrite func() bool
+
+	// meta is each draft's details branch; metaSeq numbers its commits.
+	meta    map[string]*fakeMeta
+	metaSeq int
+	// updated is each draft's "updated" time, when a test sets one.
+	updated map[string]string
+	// changesErr makes Changes fail for a draft.
+	changesErr map[string]error
+	// changesCalls counts Changes calls per draft.
+	changesCalls map[string]int
+}
+
+// fakeMeta is a draft's details branch: files and the version (commit) of
+// the last write.
+type fakeMeta struct {
+	version string
+	files   map[string][]byte
 }
 
 func newWtRepo(files map[string]string) *wtRepo {
@@ -50,7 +67,8 @@ func newWtRepo(files map[string]string) *wtRepo {
 		trunk: map[string]string{}, drafts: map[string]map[string]string{},
 		heads: map[string]string{"": "trunk-0"}, blobs: map[string]string{},
 		bases: map[string]map[string]string{}, trees: map[string]map[string]string{},
-		creators: map[string]string{},
+		creators: map[string]string{}, meta: map[string]*fakeMeta{}, updated: map[string]string{},
+		changesErr: map[string]error{}, changesCalls: map[string]int{},
 	}
 	for p, c := range files {
 		r.trunk[p] = c
@@ -167,6 +185,10 @@ func verOf(t map[string]string, p string) string {
 func (r *wtRepo) Changes(_ context.Context, draft string) (backend.Changes, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.changesCalls[draft]++
+	if err := r.changesErr[draft]; err != nil {
+		return backend.Changes{}, err
+	}
 	d := r.drafts[draft]
 	if d == nil {
 		return backend.Changes{}, fmt.Errorf("fake: no worktree %q", draft)
@@ -251,6 +273,7 @@ func (r *wtRepo) Publish(_ context.Context, req backend.PublishRequest) (backend
 	delete(r.bases, req.Draft)
 	delete(r.creators, req.Draft)
 	delete(r.heads, req.Draft)
+	delete(r.meta, req.Draft)
 	return backend.PublishResult{Status: backend.PublishPublished, Commit: r.heads[""], TrunkBefore: before, TrunkAfter: r.heads[""]}, nil
 }
 
@@ -260,7 +283,92 @@ func (r *wtRepo) DraftDetails(_ context.Context, draft string) (backend.DraftDet
 	if r.drafts[draft] == nil {
 		return backend.DraftDetails{}, fmt.Errorf("fake: no worktree %q", draft)
 	}
-	return backend.DraftDetails{Creator: r.creators[draft]}, nil
+	return r.detailsLocked(draft), nil
+}
+
+// detailsLocked parses a draft's draft.json. Callers hold mu.
+func (r *wtRepo) detailsLocked(draft string) backend.DraftDetails {
+	var d backend.DraftDetails
+	if m := r.meta[draft]; m != nil {
+		_ = json.Unmarshal(m.files["draft.json"], &d)
+	}
+	return d
+}
+
+// initMetaLocked gives a new draft its first details record, as the git
+// plugin does. Callers hold mu.
+func (r *wtRepo) initMetaLocked(id, creator, name string) {
+	raw, _ := json.Marshal(backend.DraftDetails{Creator: creator, Created: "2026-12-17T09:00:00Z", Name: name})
+	r.metaSeq++
+	r.meta[id] = &fakeMeta{version: fmt.Sprintf("meta-%d", r.metaSeq), files: map[string][]byte{"draft.json": raw}}
+}
+
+// Drafts lists every draft with its details, as git.drafts.list does.
+func (r *wtRepo) Drafts(context.Context) ([]backend.DraftRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []backend.DraftRow
+	for id := range r.drafts {
+		row := backend.DraftRow{ID: id, Head: r.heads[id], Updated: r.updated[id], Ahead: 1, Pushed: true, Details: r.detailsLocked(id)}
+		if m := r.meta[id]; m != nil {
+			row.MetaVersion = m.version
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// ReadMeta returns a draft's details files and version.
+func (r *wtRepo) ReadMeta(_ context.Context, draft string) (backend.MetaState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drafts[draft] == nil {
+		return backend.MetaState{}, fmt.Errorf("fake: no worktree %q", draft)
+	}
+	st := backend.MetaState{Files: map[string][]byte{}}
+	if m := r.meta[draft]; m != nil {
+		st.Version = m.version
+		for n, b := range m.files {
+			st.Files[n] = append([]byte(nil), b...)
+		}
+	}
+	return st, nil
+}
+
+// WriteMeta applies details ops as one commit under the lock, with the git
+// plugin's rules: a base that is not the current version is stale, an append
+// needs no base.
+func (r *wtRepo) WriteMeta(_ context.Context, draft string, base *string, ops []backend.MetaOp) (backend.MetaWriteResult, error) {
+	r.runHook(&r.beforeMetaWrite)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drafts[draft] == nil {
+		return backend.MetaWriteResult{}, fmt.Errorf("fake: no worktree %q", draft)
+	}
+	m := r.meta[draft]
+	if m == nil {
+		m = &fakeMeta{files: map[string][]byte{}}
+	}
+	if base != nil && *base != m.version {
+		return backend.MetaWriteResult{Status: backend.MetaStale, Version: m.version}, nil
+	}
+	files := map[string][]byte{}
+	for n, b := range m.files {
+		files[n] = b
+	}
+	for _, op := range ops {
+		switch op.Op {
+		case backend.MetaPut:
+			files[op.Name] = append([]byte(nil), op.Content...)
+		case backend.MetaAppend:
+			files[op.Name] = append(append([]byte(nil), files[op.Name]...), op.Content...)
+		case backend.MetaDelete:
+			delete(files, op.Name)
+		}
+	}
+	r.metaSeq++
+	r.meta[draft] = &fakeMeta{version: fmt.Sprintf("meta-%d", r.metaSeq), files: files}
+	return backend.MetaWriteResult{Status: backend.MetaWritten, Version: r.meta[draft].version}, nil
 }
 
 func (r *wtRepo) tree(wt string) map[string]string {
@@ -379,7 +487,11 @@ func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend
 		r.bases[id] = copyTree(base)
 		if ident, ok := plugin.IdentityFromContext(ctx); ok {
 			r.creators[id] = ident.Email
+			if r.creators[id] == "" {
+				r.creators[id] = ident.UserID
+			}
 		}
+		r.initMetaLocked(id, r.creators[id], req.Message)
 	}
 	r.setLocked(id, next)
 	r.commitCalls++
@@ -397,8 +509,12 @@ func (v *wtView) Delete(context.Context, string) error { return errors.New("fake
 func (v *wtView) ListDrafts(context.Context) ([]backend.Draft, error) {
 	return nil, nil
 }
-func (v *wtView) CreateDraft(context.Context, string) (backend.Draft, error) {
-	return backend.Draft{}, errors.New("fake: unused")
+func (v *wtView) CreateDraft(ctx context.Context, name string) (backend.Draft, error) {
+	res, err := v.Commit(ctx, backend.CommitRequest{Message: name, DraftName: name, AllowEmpty: true})
+	if err != nil {
+		return backend.Draft{}, err
+	}
+	return backend.Draft{ID: res.Worktree, Name: name}, nil
 }
 func (v *wtView) DiscardDraft(_ context.Context, id string) error {
 	v.r.mu.Lock()
@@ -410,6 +526,7 @@ func (v *wtView) DiscardDraft(_ context.Context, id string) error {
 	delete(v.r.bases, id)
 	delete(v.r.creators, id)
 	delete(v.r.heads, id)
+	delete(v.r.meta, id)
 	return nil
 }
 func (v *wtView) History(context.Context, string, string, int) ([]backend.HistoryEntry, error) {

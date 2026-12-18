@@ -398,3 +398,67 @@ func TestMeta_OrphanDetailsReserveTheId(t *testing.T) {
 		t.Errorf("id = %s, want %s-2", id2, id)
 	}
 }
+
+// TestMeta_AllowEmptyDraftRecordsCreator proves a draft made with no ops and
+// AllowEmpty has one empty commit of its own, a draft.json naming its creator
+// and the message as its name, and that AllowEmpty on an existing draft is
+// refused.
+func TestMeta_AllowEmptyDraftRecordsCreator(t *testing.T) {
+	r, origin := commitFixture(t)
+	res, err := r.Commit(CommitRequest{
+		Message: "Refund rewrite", DraftName: "Refund rewrite", AllowEmpty: true,
+		AuthorName: "ana", AuthorEmail: "ana@example.com",
+	})
+	if err != nil || res.Status != StatusCommitted || !res.Created {
+		t.Fatalf("empty create = %+v, %v", res, err)
+	}
+	id := res.Worktree
+	if n := pushCount(t, origin); n != 1 {
+		t.Errorf("an empty draft took %d pushes, want 1", n)
+	}
+	d := readDraftJSON(t, r, id)
+	if d.Creator != "ana@example.com" || d.Name != "Refund rewrite" || d.ID != id {
+		t.Errorf("draft.json = %+v", d)
+	}
+	infos, err := r.Drafts()
+	if err != nil || len(infos) != 1 || infos[0].Ahead != 1 {
+		t.Errorf("drafts = %+v, %v; want one draft with one own commit", infos, err)
+	}
+	if _, err := r.Commit(CommitRequest{Worktree: id, Message: "m", AllowEmpty: true}); err == nil {
+		t.Error("allow_empty on an existing draft succeeded")
+	}
+	if _, err := r.Commit(CommitRequest{Message: "m"}); err == nil {
+		t.Error("an empty commit without allow_empty succeeded")
+	}
+}
+
+// TestMeta_AppendHonoursBaseAndDoesNotAddNewlines proves an append with a base
+// is a compare-and-swap (stale when the branch moved, accepted when it did not,
+// and "" matches a draft whose details branch is gone), and that append adds
+// exactly the bytes given: a file with no final newline is not repaired.
+func TestMeta_AppendHonoursBaseAndDoesNotAddNewlines(t *testing.T) {
+	r, _ := commitFixture(t)
+	id := mustDraft(t, r, "notes.md", "one\n", "Add notes")
+	st, _ := r.ReadMeta(id)
+	app := func(base *string, s string) MetaWriteResult {
+		res, err := r.WriteMeta(id, base, []MetaOp{{Op: MetaAppend, Name: "c.jsonl", Content: []byte(s)}}, "a", "a@x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := app(&st.Version, "no newline"); res.Status != StatusWritten {
+		t.Fatalf("append with the current base = %+v", res)
+	}
+	if res := app(&st.Version, "x"); res.Status != StatusStale {
+		t.Errorf("append with an old base = %+v, want stale", res)
+	}
+	now, _ := r.ReadMeta(id)
+	if res := app(&now.Version, "\nnext\n"); res.Status != StatusWritten {
+		t.Fatalf("second append = %+v", res)
+	}
+	got, _ := r.ReadMeta(id)
+	if string(got.Files["c.jsonl"]) != "no newline\nnext\n" {
+		t.Errorf("c.jsonl = %q", got.Files["c.jsonl"])
+	}
+}

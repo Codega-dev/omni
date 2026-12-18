@@ -28,6 +28,10 @@ type gitStub struct {
 	publishReply  string
 	publishStatus int
 	publishes     []map[string]any
+	// metaWrites captures git.drafts.meta.write bodies; metaReply, when set,
+	// replaces the canned written answer.
+	metaWrites []map[string]any
+	metaReply  string
 }
 
 func (s *gitStub) handler() http.Handler {
@@ -123,15 +127,24 @@ func (s *gitStub) handler() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"worktrees": out})
 	})
-	mux.HandleFunc("/plugin/git.worktrees.create", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Name string `json:"name"`
-		}
+	mux.HandleFunc("/plugin/git.drafts.list", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"drafts":[` +
+			`{"id":"wt-x","branch":"garnish-draft/wt-x","head":"h1","updated":"2026-12-17T10:00:00Z","ahead":2,"pushed":true,"meta_version":"m1",` +
+			`"details":{"schema":1,"id":"wt-x","creator":"ana@example.com","created":"2026-12-17T09:00:00Z","assignee":"ben@example.com","name":"Fix it"}},` +
+			`{"id":"wt-old","branch":"garnish-draft/wt-old","head":"h0","updated":"2026-12-01T10:00:00Z","ahead":1,"pushed":false,"meta_version":""},` +
+			`{"id":"wt-bad","head":"h2","updated":"","ahead":1,"pushed":true,"meta_version":"m2","details":"not an object"}]}`))
+	})
+	mux.HandleFunc("/plugin/git.drafts.meta.write", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		s.mu.Lock()
-		s.wts = append(s.wts, "wt-"+req.Name)
+		s.metaWrites = append(s.metaWrites, req)
+		reply := s.metaReply
 		s.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"worktree": "wt-" + req.Name})
+		if reply == "" {
+			reply = `{"status":"written","version":"m3"}`
+		}
+		w.Write([]byte(reply))
 	})
 	mux.HandleFunc("/plugin/git.worktrees.delete", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true}`))
@@ -235,26 +248,102 @@ func TestGit_WriteForwardsIdentity(t *testing.T) {
 // TestGit_DraftLifecycle proves list/create/publish/discard round-trip
 // through the worktrees ops with branch names surfaced.
 func TestGit_DraftLifecycle(t *testing.T) {
-	stub := &gitStub{}
+	stub := &gitStub{wts: []string{"ada-my-draft"}}
 	src := testGitSource(t, stub)
-	ctx := context.Background()
+	ctx := plugin.WithIdentity(context.Background(), plugin.Identity{UserID: "u-1", Email: "ana@example.com"})
 
 	d, err := src.CreateDraft(ctx, "my-draft")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.ID != "wt-my-draft" || d.Name != "my-draft" {
+	if d.ID != "ada-save-it" || d.Name != "my-draft" {
 		t.Errorf("draft = %+v", d)
+	}
+	// A draft is made by an empty git.commit that carries the caller, so the
+	// git plugin records them as the creator exactly as it does for a save.
+	if len(stub.commits) != 1 {
+		t.Fatalf("commits = %d, want 1", len(stub.commits))
+	}
+	c := stub.commits[0]
+	if c["allow_empty"] != true || c["draft_name"] != "my-draft" || c["message"] != "my-draft" ||
+		c["author_email"] != "ana@example.com" || c["worktree"] != "" {
+		t.Errorf("create request = %v", c)
+	}
+	if ops, _ := c["ops"].([]any); len(ops) != 0 {
+		t.Errorf("create sent ops: %v", ops)
 	}
 	drafts, err := src.ListDrafts(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drafts) != 1 || drafts[0].ID != "wt-my-draft" {
+	if len(drafts) != 1 || drafts[0].ID != "ada-my-draft" {
 		t.Errorf("drafts = %+v", drafts)
 	}
 	if err := src.DiscardDraft(ctx, d.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestGit_DraftsAndMeta proves git.drafts.list rows decode with their
+// details (a bad details value is a row with none, not a failure), and the
+// details read and write round-trip: bytes survive base64, base is sent only
+// when given, a delete sends no content, and stale is data.
+func TestGit_DraftsAndMeta(t *testing.T) {
+	stub := &gitStub{}
+	src := testGitSource(t, stub)
+	ctx := plugin.WithIdentity(context.Background(), plugin.Identity{UserID: "u-1", Email: "ana@example.com"})
+
+	rows, err := src.Drafts(ctx)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("drafts = %+v, %v", rows, err)
+	}
+	x := rows[0]
+	if x.ID != "wt-x" || x.Head != "h1" || x.Ahead != 2 || !x.Pushed || x.MetaVersion != "m1" ||
+		x.Details != (DraftDetails{Creator: "ana@example.com", Created: "2026-12-17T09:00:00Z", Assignee: "ben@example.com", Name: "Fix it"}) {
+		t.Errorf("row = %+v", x)
+	}
+	if rows[1].Details != (DraftDetails{}) || rows[1].Pushed || rows[2].Details != (DraftDetails{}) {
+		t.Errorf("rows without usable details = %+v %+v", rows[1], rows[2])
+	}
+
+	st, err := src.ReadMeta(ctx, "wt-x")
+	if err != nil || st.Version != "m1" || !strings.Contains(string(st.Files["draft.json"]), `"creator":"ana@example.com"`) {
+		t.Errorf("meta = %+v, %v", st, err)
+	}
+
+	base := "m1"
+	res, err := src.WriteMeta(ctx, "wt-x", &base, []MetaOp{
+		{Op: MetaPut, Name: "draft.json", Content: []byte("{}")},
+		{Op: MetaAppend, Name: "comments.jsonl", Content: []byte("line\n")},
+		{Op: MetaDelete, Name: "old"},
+	})
+	if err != nil || res.Status != MetaWritten || res.Version != "m3" {
+		t.Fatalf("write = %+v, %v", res, err)
+	}
+	w := stub.metaWrites[0]
+	ops := w["ops"].([]any)
+	o0, o1, o2 := ops[0].(map[string]any), ops[1].(map[string]any), ops[2].(map[string]any)
+	if w["worktree"] != "wt-x" || w["base"] != "m1" || w["author_email"] != "ana@example.com" ||
+		o0["content_b64"] != base64.StdEncoding.EncodeToString([]byte("{}")) ||
+		o1["content_b64"] != base64.StdEncoding.EncodeToString([]byte("line\n")) || o2["op"] != "delete" {
+		t.Errorf("request = %v", w)
+	}
+	if _, ok := o2["content_b64"]; ok {
+		t.Error("a delete sent content")
+	}
+
+	// An append has no base; a stale answer is data.
+	stub.metaReply = `{"status":"stale","version":"m9"}`
+	res, err = src.WriteMeta(ctx, "wt-x", nil, []MetaOp{{Op: MetaAppend, Name: "comments.jsonl", Content: []byte("z\n")}})
+	if err != nil || res.Status != MetaStale || res.Version != "m9" {
+		t.Errorf("stale write = %+v, %v", res, err)
+	}
+	if _, ok := stub.metaWrites[1]["base"]; ok {
+		t.Error("an append with no base sent one")
+	}
+	stub.metaReply = `{"status":"weird","version":""}`
+	if _, err := src.WriteMeta(ctx, "wt-x", nil, []MetaOp{{Op: MetaDelete, Name: "a"}}); err == nil {
+		t.Error("an unknown status was accepted")
 	}
 }
 

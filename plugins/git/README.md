@@ -31,7 +31,7 @@ it never trusts identity from the request body.
 | `git.read` | `{ worktree?, path?, version? }` | `{ content_b64, version }` |
 | `git.ls` | `{ worktree?, prefix? }` | `{ head, files: [{path, version, size}] }` |
 | `git.changes` | `{ worktree }` | `{ head, trunk, base, files: [{path, status, version, old_version}] }` |
-| `git.commit` | `{ worktree?, from?, expect_head?, merge_trunk?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }`, `{ status: "moved", worktree, head }`, `{ status: "conflict", worktree, head, trunk, files }` or `{ status: "trunk_moved", worktree, head, trunk }` |
+| `git.commit` | `{ worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }`, `{ status: "moved", worktree, head }`, `{ status: "conflict", worktree, head, trunk, files }` or `{ status: "trunk_moved", worktree, head, trunk }` |
 | `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit, version }` |
 | `git.remove` | `{ worktree, path }` | `{ ok: true }` |
 | `git.rename` | `{ worktree, oldPath, newPath }` | `{ ok: true }` |

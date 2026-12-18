@@ -278,13 +278,16 @@ func TestSave_ServerBackendUnsupported(t *testing.T) {
 // TestDrafts_Lifecycle proves create → list → discard_any removes a draft
 // without merging. Publishing is the gate's (publish_gate_test.go).
 func TestDrafts_Lifecycle(t *testing.T) {
-	fs := newFakeSource(map[string]string{"a.md": "1"})
-	s := &server{src: fs}
+	s, _ := wtServer(t, map[string]string{"a.md": page("A", "")})
+	ctx := asAna()
 
-	out := callHandler(t, s.draftCreate, map[string]any{"name": "my-draft"})
 	var created struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+	}
+	out, err := s.draftCreate(ctx, []byte(`{"name":"my-draft"}`))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := json.Unmarshal(out, &created); err != nil {
 		t.Fatal(err)
@@ -292,34 +295,24 @@ func TestDrafts_Lifecycle(t *testing.T) {
 	if created.ID == "" || created.Name != "my-draft" {
 		t.Errorf("created = %+v", created)
 	}
-
-	out = callHandler(t, s.draftsList, map[string]any{})
-	var listed struct {
-		Drafts []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"drafts"`
-	}
-	if err := json.Unmarshal(out, &listed); err != nil {
+	first := created.ID
+	out, err = s.draftCreate(ctx, []byte(`{"name":"doomed"}`))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Drafts) != 1 || listed.Drafts[0].ID != created.ID {
-		t.Errorf("listed = %+v, want the created draft", listed.Drafts)
-	}
-
-	out = callHandler(t, s.draftCreate, map[string]any{"name": "doomed"})
-	created.ID = ""
 	if err := json.Unmarshal(out, &created); err != nil {
 		t.Fatal(err)
 	}
-	callHandler(t, s.draftDiscardAny, map[string]any{"draft": created.ID})
-	out = callHandler(t, s.draftsList, map[string]any{})
-	listed.Drafts = nil
-	if err := json.Unmarshal(out, &listed); err != nil {
-		t.Fatal(err)
+
+	listed := listDrafts(t, s, ctx, nil)
+	if len(listed) != 2 || ids(listed) != "doomed,my-draft" || listed[1].ID != first || listed[1].Name != "my-draft" ||
+		listed[1].Creator != "ana@example.com" {
+		t.Errorf("listed = %+v, want the two created drafts", listed)
 	}
-	if len(listed.Drafts) != 1 || listed.Drafts[0].ID != "wt-my-draft" {
-		t.Errorf("after discard drafts = %+v, want only wt-my-draft", listed.Drafts)
+	callHandler(t, s.draftDiscardAny, map[string]any{"draft": created.ID})
+	listed = listDrafts(t, s, ctx, nil)
+	if len(listed) != 1 || listed[0].ID != first {
+		t.Errorf("after discard drafts = %+v, want only %s", listed, first)
 	}
 }
 
@@ -368,37 +361,44 @@ func TestDraftPages_TouchedSlugs(t *testing.T) {
 }
 
 // TestDraftComments_RoundTrip proves comment threads append with authors
-// and read back in order; a missing file is an empty thread.
+// and read back in order; a draft with none has an empty thread.
 func TestDraftComments_RoundTrip(t *testing.T) {
-	s := &server{src: newFakeSource(nil)}
-	wt := newFakeSource(nil)
-	s.gitAt = func(worktree string) (draftStore, error) { return wt, nil }
+	s, r := wtServer(t, map[string]string{"a.md": page("A", "")})
+	r.newDraft("ana-x", "ana@example.com", map[string]*string{"b.md": str(page("B", ""))})
 
-	out := callHandler(t, s.draftComments, map[string]any{"draft": "wt-x"})
 	var listed struct {
-		Comments []draftComment `json:"comments"`
+		Comments []commentOut `json:"comments"`
 	}
+	out := callHandler(t, s.draftComments, map[string]any{"draft": "ana-x"})
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Comments) != 0 {
+	if listed.Comments == nil || len(listed.Comments) != 0 {
 		t.Errorf("fresh thread = %+v, want empty", listed.Comments)
 	}
 
-	callHandler(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "first"})
-	callHandler(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "second"})
-	out = callHandler(t, s.draftComments, map[string]any{"draft": "wt-x"})
+	callHandler(t, s.draftComment, map[string]any{"draft": "ana-x", "comment": "first"})
+	callHandler(t, s.draftComment, map[string]any{"draft": "ana-x", "comment": "second"})
+	out = callHandler(t, s.draftComments, map[string]any{"draft": "ana-x"})
 	listed.Comments = nil
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Comments) != 2 || listed.Comments[0].Comment != "first" || listed.Comments[1].Comment != "second" {
+	if len(listed.Comments) != 2 || listed.Comments[0].Text != "first" || listed.Comments[1].Text != "second" {
 		t.Errorf("thread = %+v, want two comments in order", listed.Comments)
 	}
-	if listed.Comments[0].Author == "" || listed.Comments[0].Datetime == "" {
-		t.Errorf("comment missing author/datetime: %+v", listed.Comments[0])
+	c := listed.Comments[0]
+	if c.Author == "" || c.At == "" || c.Datetime != c.At || c.Comment != c.Text {
+		t.Errorf("comment fields = %+v", c)
 	}
-	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "  "}); err == nil {
+	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "ana-x", "comment": "  "}); err == nil {
 		t.Error("empty comment succeeded")
+	}
+	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "nobody", "comment": "hi"}); err == nil {
+		t.Error("a comment on an unknown draft succeeded")
+	}
+	// The comments are on the details branch, never in the draft's tree.
+	if _, ok := r.drafts["ana-x"]["_drafts/ana-x/comments.json"]; ok {
+		t.Error("a comment was written into the draft")
 	}
 }

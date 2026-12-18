@@ -37,6 +37,9 @@ type draftGate interface {
 	Changes(ctx context.Context, draft string) (backend.Changes, error)
 	Publish(ctx context.Context, req backend.PublishRequest) (backend.PublishResult, error)
 	DraftDetails(ctx context.Context, draft string) (backend.DraftDetails, error)
+	Drafts(ctx context.Context) ([]backend.DraftRow, error)
+	ReadMeta(ctx context.Context, draft string) (backend.MetaState, error)
+	WriteMeta(ctx context.Context, draft string, base *string, ops []backend.MetaOp) (backend.MetaWriteResult, error)
 }
 
 const (
@@ -61,6 +64,9 @@ var errDraftsNeedGit = errors.New("wiki: drafts require the git backend")
 type draftCheck struct {
 	head, trunk string
 	result      validate.Result
+	// legacy are the paths under _drafts/ the draft adds or changes. Nothing
+	// there may reach trunk (see moveLegacyComments).
+	legacy []string
 }
 
 // checkDraft validates what publishing draft would produce (trunk plus the
@@ -91,9 +97,13 @@ func (s *server) checkDraft(ctx context.Context, draft string, overlay map[strin
 		}
 		seeds := map[string]bool{}
 		changed := make([]string, 0, len(ch.Files))
+		var legacy []string
 		for _, f := range ch.Files {
 			changed = append(changed, f.Path)
 			seeds[f.Path] = true
+			if f.Status != "D" && strings.HasPrefix(f.Path, legacyDraftsDir) {
+				legacy = append(legacy, f.Path)
+			}
 		}
 		for p := range overlay {
 			seeds[p] = true
@@ -108,7 +118,7 @@ func (s *server) checkDraft(ctx context.Context, draft string, overlay map[strin
 		sort.Strings(list)
 		after := validate.DraftView(trunk, tree, changed, overlay, removed)
 		res := validate.Validate(validate.NewView(trunk, nil, nil), after, list)
-		return draftCheck{head: ch.Head, trunk: ch.Trunk, result: res}, nil
+		return draftCheck{head: ch.Head, trunk: ch.Trunk, result: res, legacy: legacy}, nil
 	}
 	return draftCheck{}, fmt.Errorf("wiki: draft %s or the published pages kept changing while being checked; try again", draft)
 }
@@ -187,11 +197,24 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 }
 
 // publishGate validates and publishes; see draftPublish.
+//
+// A draft's legacy comments file is moved into its details first (see
+// moveLegacyComments), so a draft holding only that file still publishes and
+// the file never reaches trunk. A draft that still adds or changes any other
+// path under _drafts/ is refused (NOT_ALLOWED, with or without statuses).
 func (s *server) publishGate(ctx context.Context, draft, message string) (publishOutcome, error) {
+	if err := s.moveLegacyComments(ctx, draft); err != nil {
+		return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
+	}
 	for attempt := 1; ; attempt++ {
 		chk, err := s.checkDraft(ctx, draft, nil, nil)
 		if err != nil {
 			return publishOutcome{}, err
+		}
+		if len(chk.legacy) > 0 {
+			return publishOutcome{}, plugin.Refusef(plugin.CodeNotAllowed,
+				"wiki: publish %s refused: the draft holds %s, and nothing under %s may reach the published pages; "+
+					"a publisher can discard the draft", draft, strings.Join(chk.legacy, ", "), legacyDraftsDir)
 		}
 		if chk.result.Counts.NewErrors > 0 {
 			return publishOutcome{
