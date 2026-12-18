@@ -181,6 +181,9 @@ func linkOffset(l ast.Node, src []byte) int {
 		return first
 	}
 	for p := l.Parent(); p != nil; p = p.Parent() {
+		if p.Type() == ast.TypeInline {
+			continue // only a block has lines; Lines panics on an inline node
+		}
 		if lines := p.Lines(); lines != nil && lines.Len() > 0 {
 			return lines.At(0).Start
 		}
