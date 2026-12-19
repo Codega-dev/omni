@@ -31,11 +31,18 @@ it never trusts identity from the request body.
 | `git.read` | `{ worktree?, path?, version? }` | `{ content_b64, version }` |
 | `git.ls` | `{ worktree?, prefix? }` | `{ head, files: [{path, version, size}] }` |
 | `git.changes` | `{ worktree }` | `{ head, trunk, base, files: [{path, status, version, old_version}] }` |
-| `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit }` |
+| `git.commit` | `{ worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }`, `{ status: "moved", worktree, head }`, `{ status: "conflict", worktree, head, trunk, files }` or `{ status: "trunk_moved", worktree, head, trunk }` |
+| `git.write` | `{ worktree?, path, content_b64, message, author_name?, author_email? }` | `{ worktree, commit, version }` |
+| `git.remove` | `{ worktree, path }` | `{ ok: true }` |
+| `git.rename` | `{ worktree, oldPath, newPath }` | `{ ok: true }` |
+| `git.drafts.list` | `{}` | `{ drafts: [{id, branch, head, updated, ahead, pushed, meta_version, details?}] }` |
+| `git.drafts.meta.read` | `{ worktree }` | `{ version, files: {name: content_b64} }` |
+| `git.drafts.meta.write` | `{ worktree, base?, ops: [{op: "put"\|"append"\|"delete", name, content_b64?}] }` | `{ status: "written"\|"stale", version }` |
 | `git.worktrees.list` | `{}` | `{ worktrees: [{id, branch, path}] }` |
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
 | `git.worktrees.delete` | `{ worktree }` | `{ ok: true }` |
 | `git.worktrees.merge` | `{ worktree, delete_after?, author_name?, author_email? }` | `{ merged, commit }` or `{ conflict: true, files }` |
+| `git.publish` | `{ worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }` | `{ status: "published", commit, trunk_before, trunk_after }`, `{ status: "moved", head }`, `{ status: "trunk_moved", trunk }` or `{ status: "conflict", trunk, files: [{path, base_version, draft_version, trunk_version}] }` |
 | `git.log` | `{ worktree?, path, limit? }` | `{ history: [{sha, date, message}] }` (newest first) |
 | `git.show` | `{ worktree?, sha, path }` | `{ diff }` (unified, truncated past 32 KB) |
 
@@ -50,9 +57,64 @@ it never trusts identity from the request body.
   history, blobs on demand; a remote that refuses the filter gets a full
   clone). A shallow clone left by an older version is converted in place on
   startup with a one-time history fetch.
-- **Empty `worktree`** = the default branch. Reads serve it; a **write**
-  with no worktree branches off it and returns the new worktree id
-  (`<username>-<first 15 slug chars of the commit message>`).
+- **`git.commit`** applies several ops (`{op: "write", path, content_b64,
+  base?}`, `{op: "remove", path, base?}`) as **one commit and one push**,
+  under the repo lock. A `base` is the version the caller read (`""` = the
+  file must not exist); if any base differs, nothing is written and the
+  answer is `status: "stale"` with `stale: [{path, base, current}]`. An
+  absent base is not checked. `expect_head` (existing draft) answers
+  `status: "moved"` when the draft's HEAD differs; `from` (new draft)
+  branches off exactly that trunk commit. A path appears in one op only;
+  a remove of a folder removes everything under it. `rename` ops are refused
+  as `UNSUPPORTED` for now. Stale and moved are answers, not errors, because a
+  plugin error carries no data. `merge_trunk` (existing drafts only) is a full
+  trunk commit id, normally the `trunk` a `git.publish` conflict named: the
+  commit becomes a merge of the draft head and that commit (second parent),
+  `ops` may be empty, and files git merges cleanly arrive unchanged. Every
+  conflicted file must be covered by a `write` or `remove` op (bases are
+  checked against the draft head), else the answer is `{status: "conflict",
+  worktree, head, trunk, files: [{path, base_version, draft_version,
+  trunk_version}]}` listing the unresolved files, with nothing written. A
+  commit that is not on trunk answers `{status: "trunk_moved", trunk}`. The
+  details branch is untouched; the answer's `merged` is true when the merge
+  commit was made. `meta` (new drafts only) adds details ops to
+  the draft's first details record.
+- **Draft details.** Each draft has a details branch,
+  `<prefix>-meta/<id>` (`garnish-draft-meta/<id>`): an orphan branch that
+  shares no history with trunk, is never checked out and is never merged, so
+  publish cannot carry its files to trunk. Its files are opaque to git (the
+  wiki defines them: `draft.json` with creator, created time, assignee and
+  name; `comments.jsonl`; `review/...`). A new draft always gets a
+  `draft.json` with the creator (the commit author's email) and created time,
+  pushed together with the draft in one atomic push. `git.drafts.meta.write`
+  makes one plumbing commit per call, under the repo lock, and pushes it,
+  rolling back if the push fails. `put` with `base` (the `version` read; `""`
+  = no details yet) is a compare-and-swap: a mismatch answers `stale` with the
+  current version. `append` adds bytes to the end of a file under the lock, so
+  concurrent comments never need `base` and never lose each other. Details are
+  deleted with the draft: by `git.worktrees.delete`, and by a landed
+  `git.worktrees.merge` with `delete_after`, locally and on origin. A conflict
+  or failed push keeps them. `git.drafts.list` shows each draft's `ahead` (its
+  own commits), `pushed` (false while the local branch differs from origin),
+  `meta_version` and `details` (its `draft.json`).
+- **Restore.** On startup (`Open`) the plugin fetches every
+  `<prefix>/*` and `<prefix>-meta/*` branch from origin, gives each draft a
+  worktree and each details branch a local branch, and fast-forwards any that
+  are behind. A branch that is ahead of origin is pushed, never reset; one that
+  has diverged, or whose origin branch is gone, is kept and logged. It is
+  idempotent, so a lost disk loses nothing that reached origin.
+- **All-or-nothing.** If an op, the commit or the push fails, a new draft is
+  deleted and an existing one is reset to its old HEAD, and the call returns
+  an error: the clone never keeps a commit origin lacks. `git.write`,
+  `git.remove` and `git.rename` are single-op commits on the same path, so
+  all of them push.
+- **Empty `worktree`** = the default branch. Reads serve it; a commit or
+  write with no worktree branches off it and returns the new draft id:
+  `<user>-<slug of the message's first line>` (cut at a dash to 60
+  characters), or the slug of `draft_name`. A taken id (a local draft or a
+  draft branch on origin) is never reused: `-2`, `-3` and so on are
+  appended. Empty names and `main`, `master`, `HEAD` or the default branch
+  are refused.
 - **Authorship** comes from the verified identity envelope; `author_name` /
   `author_email` let a trusted calling plugin (the wiki) forward its end
   user instead. Never accepted from end-user bodies.
@@ -73,6 +135,23 @@ it never trusts identity from the request body.
   (even with `delete_after`), and the call returns an error saying the publish
   did not land. A merge that lands also publishes `git.changed`, because the
   timed pull would see nothing new.
+- **Guarded publish.** `git.publish` is the same merge with two checks and
+  richer answers, all under the repo lock. `expect_head` (required) is checked
+  first: a draft that is no longer at the validated commit answers `moved`
+  and nothing is touched. `expect_trunk` (optional) is checked after the
+  fetch: a different origin trunk answers `trunk_moved`. A conflict lists, per
+  file, the merge-base, draft and trunk versions (empty when a side lacks the
+  file), each readable through `git.read {version}`. A landed publish fires
+  `git.changed` once and, unless `delete_after` is false, deletes the draft and
+  its details (locally and on origin). A push failure is an error, main is
+  reset and the draft and details are kept. `git.worktrees.merge` runs the
+  same code with neither check.
+- **Roles.** `git_reader` browses; `git_writer` and `git_publisher` are both
+  `invoke git.*` today, so existing writers keep `git.worktrees.merge` and
+  `git.worktrees.delete` and gain `git.publish`. Follow-up: narrowing
+  `git_writer` (removing publish, merge and delete) is a later, deliberate
+  change, made once operators have assigned `git_publisher`. The wiki plugin
+  reaches git with its own plugin grants, not these roles.
 - **Drafts are public** — no per-user scoping yet (identity is still
   recorded as the commit author).
 - **No garbage collection** of stale worktrees yet.
@@ -133,10 +212,17 @@ curl -s -X POST http://localhost:8080/plugin/git.write \
   -H "Authorization: Bearer <user-key>" \
   -d '{"path":"handbook/finance/refunds.md","content_b64":"<base64>","message":"Clarify refund window"}'
 
+# several files in one commit, refused as stale if refunds.md changed since it was read
+curl -s -X POST http://localhost:8080/plugin/git.commit \
+  -H "Authorization: Bearer <user-key>" \
+  -d '{"worktree":"ada-clarify-refund-window","message":"Link the refund pages","ops":[
+        {"op":"write","path":"handbook/finance/refunds.md","content_b64":"<base64>","base":"<version read>"},
+        {"op":"remove","path":"handbook/finance/old-refunds.md"}]}'
+
 # merge the draft back
 curl -s -X POST http://localhost:8080/plugin/git.worktrees.merge \
   -H "Authorization: Bearer <user-key>" \
-  -d '{"worktree":"ada-clarify-refund","delete_after":true}'
+  -d '{"worktree":"ada-clarify-refund-window","delete_after":true}'
 ```
 
 The garnish client wraps these in a typed `gitops` package so the editor

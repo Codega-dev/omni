@@ -6,42 +6,580 @@ store or through the [git](../git/git.md) plugin over HTTP, derives the sidebar
 hierarchy from YAML front matter and directory structure, and serves page
 content on demand.
 
-No database tables are used — all state is in-memory: fully built on
-startup, then reloaded incrementally on backend change events (and on
-`wiki.refresh`), re-downloading only the files that actually changed. This
+Pages are kept in memory: fully built on startup, then reloaded incrementally
+on backend change events (and on `wiki.refresh`), re-downloading only the files
+that actually changed. The plugin owns one table, `WikiSignatures`, for
+[electronic signatures](#electronic-signatures); until an operator applies it,
+signing is unavailable and everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin
 owns presentation (tree derivation, page serving) and reaches another
 plugin for storage, with the server authenticating the hop.
 
 ## Handlers
 
-- `wiki.tree {}` — the sidebar node list.
-- `wiki.page { slug, draft? }` — `title`, `path`, and three views of the file:
-  `body` (the page without front matter), `source` (the whole file exactly as
-  stored: BOM, front matter, line endings) and `front_matter` (the raw block,
-  `---` delimiters included, or `""`).
-- `wiki.save { slug, body | source, remove_front_matter?, draft?, message? }` —
-  send exactly one of `body` or `source`; both or neither is an error.
+- `wiki.tree { draft?, include_hidden? }` — the sidebar node list. A page
+  whose front matter says `hidden: true` (or `bookHidden: true`) is left out,
+  and a hidden folder page leaves out its folder; the pages stay readable
+  through `wiki.page` and by link. A folder with no page of its own and nothing
+  visible in it is left out. With `draft` set, or `include_hidden: true`, the
+  editor view is served: hidden pages stay in, marked `hidden: true`, so an
+  editor sees them dimmed. Folder nodes carry `collapsed: true` unless their
+  page says `bookCollapseSection: false`. Only a YAML boolean counts for these
+  keys: `"true"` in quotes does not, and neither does `Hidden: true` (keys are
+  matched exactly). `weight` wins over its alias `order`. The front matter is
+  read with a real YAML parse; when the block is not valid YAML a line reader
+  takes the same keys from plain `key: value` lines. Reading never changes the
+  file: front matter is written back byte for byte.
+- `wiki.meta_schema {}` — the front-matter keys the wiki acts on, as
+  `{ fields, groups_in_use }`. `fields` is glimmer's `MetaSchema` JSON (`key`,
+  `aliases`, `label`, `help`, `context_help`, `placeholder`, `type`, `required`,
+  `read_only`, `yaml_only`, `applies_to`, `group`, `default_on`, `invert`,
+  `wide`, `summary`, `standard`, `export`). Core keys: `title` (required),
+  `description`, `weight` (alias `order`), `hidden` (alias `bookHidden`),
+  `bookCollapseSection` (folder pages only), `owner`. Feature groups, which a
+  host shows only where the feature is in use: `document-control`
+  (`signatures` alias `approvers`, `signed` read only and `export: internal`,
+  `hide_signatures`, `version`) and `manifests` (`partial`,
+  `always_searchable`). Every other key is undefined and passes through
+  untouched. `groups_in_use` lists the groups for which at least one page of
+  the default branch uses one of the group's keys or aliases, spelled exactly;
+  the answer does not vary by draft.
+- `wiki.page { slug | path, draft?, version? }` — `title`, `path`, and three
+  views of the file: `body` (the page without front matter), `source` (the
+  whole file exactly as stored: BOM, front matter, line endings) and
+  `front_matter` (the raw block, `---` delimiters included, or `""`). It also
+  answers `version` (the git blob id of `source`'s bytes: send it back as
+  `base_version` on a save) and `head` (the commit it was read at), plus `owner`, `doc_version` (the page's
+  own `version` key, as written) and `hidden`. A page is
+  named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
+  `draft` set the file is read from that draft, so a page that exists only in
+  the draft is found. With `version` it serves that exact blob (the base of a
+  three-way merge); `path` or `slug` then only label the answer.
+- `wiki.save_many { draft?, draft_name?, message, expect_head?, files, deletes? }`
+  — one atomic save of several pages through `git.commit`: one lock, one
+  commit, one push, or nothing. Each `files` entry is `{ path | slug, body |
+  source, remove_front_matter?, base_version? }` and each `deletes` entry is
+  `{ path | slug, base_version? }`. `base_version` is the `version` the editor
+  read: `""` means the page must not exist (a create), and a missing one is not
+  checked (a page that does not exist is then refused). `message` is required.
+  With no `draft` the commit starts a new draft named after `draft_name`, else
+  the message; with `draft` it lands in that draft, optionally only if the draft
+  is still at `expect_head`. Every save is validated first (see "Enforcement"
+  below). The answer is always a success with a `status`: `saved` (`draft`,
+  `commit`, `created`, `pushed`, `versions` mapping each touched path to its
+  new version, `""` for a delete, plus `diagnostics` and `counts`: the findings
+  left in the pages the change touched), `invalid` (`head`, `new_errors`: the
+  errors the change would cause, each with its `path`, plus `diagnostics` and
+  `counts`; nothing written), `stale` (`stale: [{path, base_version,
+  current_version}]`, nothing written) or `moved` (`head`, nothing written). A
+  plugin error cannot carry data, so refusals the caller can act on are
+  statuses. Malformed requests, the same path twice, and the front-matter
+  guards below are errors.
+- `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
+  — the single-file form, answering `{ draft, version, commit }`. Send exactly
+  one of `body` or `source`; both or neither is an error.
   `body` is the page without front matter, as `wiki.page` returns it: the
-  server re-attaches the current file's front matter byte for byte (from the
-  draft's worktree when `draft` is set, else the default branch). `source` is
-  the whole file; if the current file has front matter and `source` has none
+  server re-attaches the front matter of the file at `base_version` when sent,
+  else of the current file (from the draft's worktree when `draft` is set,
+  else the default branch), byte for byte. `source` is
+  the whole file; if that file has front matter and `source` has none
   the save is refused unless `remove_front_matter` is `true`. The content must
-  A `body` that itself starts with a front-matter block is refused when the
-  file already has front matter (send it as `source`); the content must
-  be non-empty. A body that opens with `---` in a file with no front matter is
-  written as is and may read back as front matter (known ambiguity).
-- `wiki.draft.publish { draft }` — merge the draft into the default branch and
-  push it. A conflict is an error that names the conflicted files; a push that
-  did not land is an error too. Either way the draft is kept and the published
-  pages unchanged. On success the answer is `{ "ok": true }`, the plugin
-  reloads, and the git plugin's `git.changed` triggers a second, harmless
-  reload.
+  be non-empty. A `body` that itself starts with a front-matter block is
+  refused when the file already has front matter (send it as `source`). A body
+  that opens with `---` in a file with no front matter is written as is and may
+  read back as front matter (known ambiguity). A page that does not exist is
+  refused unless `base_version` is `""`. A save that sends `base_version` for a
+  file that changed is an error (`NOT_ALLOWED`), never an answer a client that
+  predates statuses could take for success; callers that send none are never
+  refused for staleness. A save that would add a new error is refused the same
+  way: a `NOT_ALLOWED` error naming the count and the first few errors, with
+  nothing written, so a client that reads only errors never marks it saved.
+- `wiki.page_path { folder?, title, folder_page?, draft? }` — `{ path, slug }`,
+  the file a new page gets: the title's slug plus `.md` in `folder`, or with
+  `folder_page` the folder `<folder>/<slug>/_index.md`. The slug lower-cases the
+  title, turns white space and `_` into one `-`, drops every other character
+  Hugo disallows (`&` is dropped, not spelled `and`), keeps Unicode letters,
+  digits and marks, and is `untitled` when nothing is left. A name already used
+  in the draft or on the default branch (case-insensitively, as a page or a
+  folder) gets `-2`, `-3`, and so on. Nothing is written.
+- `wiki.validate { draft?, files?: [{path, source}], removed?: [path], scope? }`
+  — the findings of the pages a change touches: `{ head, trunk, files:
+  [{path, findings}], counts: {errors, warnings, new_errors} }`. `draft` ""
+  is trunk; `files` overlay unsaved page texts (whole source, front matter
+  included) and `removed` lists pending deletes. A finding has the editor host
+  validator's shape, `{severity, message, anchor: {kind, key, target,
+  occurrence}, fixes: [{label, replace}]}`, with `occurrence` 0-based among a
+  page's links (or images, counted apart) with the same target (document
+  order, table cells in row order; zero is omitted), plus `code`, `line`,
+  `column` and `new`. A page's findings list its front matter first, then its
+  links and images in document order. Rules:
+  - `broken_link` (error: the target names no page or file; relative,
+    root-relative, slug, `_index`/`index` folder and percent-encoded forms
+    resolve; external schemes and code are skipped), `broken_anchor` (error: no
+    heading id on the target page, ids as goldmark's auto ids and `{#id}`
+    attributes give) and `empty_link` (warning).
+  - `broken_image` (error, anchor kind `image`): an image address that names no
+    file of the draft or trunk. It is a file path: relative to the page's own
+    folder (a folder page's too), or from the root when it starts with `/`;
+    `/images/x` also leads to `static/images/x`; query, fragment and percent
+    encoding are ignored. `icon:` and every other scheme, `data:`, `http(s):`,
+    `//host`, `#anchor` and empty addresses are left alone. Fixes (at most
+    three): a case-only correction, `/images/...` for a shared image the page
+    reached by the wrong path, then files of the same name, nearest first.
+    Adding or removing an image re-checks the pages that use it.
+  - Front matter, when the plugin holds a schema (it does: the same fields
+    `wiki.meta_schema` serves). Anchor kind `key` with the schema's defined
+    key, or `file` (no key) for invalid YAML. Only defined keys are checked;
+    an unknown key is never reported. `frontmatter_yaml` (error, whole file:
+    not one block-style mapping of unique plain keys, the parser's message is
+    in the text; the page gets no other front-matter finding),
+    `frontmatter_required` (error: a missing, null or blank `title`, also on a
+    page with no front matter), `frontmatter_type` and `frontmatter_choice`
+    (errors: a value of the wrong type, or outside a choice field's list),
+    `frontmatter_case` (warning: `Order`, `Description`; fix `replace` is the
+    lower-case key, offered only when that key is not already present) and
+    `frontmatter_bare_scalar` (warning: a number, boolean or date written bare
+    in a text field, `version: 1.10` reads as 1.1; fix `replace` is the value as
+    written, double-quoted). A field with `applies_to` ["folder"] is checked on
+    `_index.md` and `index.md` only. The evaluator agrees with the editor's meta
+    validator on every row of `plugins/wiki/testdata/schema_cases.json`.
+
+  - `signed_changed` (error, anchor key `signed`, always new): an overlay page
+    whose `signed:` key is not the one the page has (see
+    [Electronic signatures](#the-signed-block)). It is a rule about a change, so it
+    is reported for overlay files only. A missing signature is never a finding: it
+    is a status of the draft, not an error in the text.
+
+  Fixes are offered only when unambiguous. `new` is true on the errors the
+  change causes: the same (path, code, key, target) counted before and after,
+  the extra ones, latest first, are new; so errors already in a page are not
+  new, and the inbound links and images a delete breaks are, in the pages that
+  hold them. Warnings are never new. Scope `change` (default) reports the
+  overlay files and the pages linking to, or showing, any changed path, against
+  the draft's head: the check every save runs. Scope `draft` reports what
+  publishing would produce, the check the publish gate runs: trunk with the
+  draft's own changes since it was cut (`git.changes`) and then the overlay,
+  against trunk, over the paths the draft and the overlay change. Pages trunk
+  gained after the draft was cut stay in, so they are not read as the draft
+  deleting them. A file both sides changed is checked as the draft has it.
+  Needs the git backend.
+- `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
+  occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
+  written, leaving out links from pages in `paths`.
+- `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
+  draft when `draft` is set.
+- `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, assignee,
+  created, updated, head, pages, errors, pushed, signatures, error? }] }`, sorted by id.
+  `errors` is the number of new errors the publish gate would refuse the draft
+  for: it comes from the same check (scope `draft`) the gate runs, cached per
+  draft by its `(head, trunk)` pair, so the list and the gate cannot disagree
+  and an unchanged draft costs no validation. A trunk move invalidates every
+  row, so the first list after a publish validates every draft once. A draft
+  that cannot be read or checked still has its row, with the reason in
+  `error` and `errors` is `null` (not 0, which means checked and clean); one
+  broken draft never fails the list. `pushed` is false while the
+  draft's newest commit is not yet on origin. `mine` keeps drafts whose
+  creator or assignee is the caller (email, else user id; case-insensitive).
+  Readers can list. `signatures` is `{ needed, waiting, people, any_of? }`: whether a
+  page needs signatures, whether the draft waits for any, how many different people
+  still have to sign (0 while waiting when who must sign cannot be read, or only
+  `any_of` is short), and how many pages wait for one signature from a published
+  page's signers, any of whom will do; `null` when it could not be read. Who must sign what is cached with `errors`, and each
+  draft's request by the version of its details. Who has signed is read every time,
+  in one query for all the drafts listed.
+- `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
+  author, text}]`, oldest first), `comments_text` (the thread as one text
+  block, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
+  `diagnostics` (the files of the scope-`draft` check, as `wiki.validate`
+  answers them). The check runs fresh, never from the cache. When the draft
+  cannot be read or checked, `errors` is `null` and `error` says why.
+- `wiki.draft.assign { draft, assignee }` — `{ ok: true }`; an empty assignee
+  unassigns. It rewrites `draft.json` on the details branch, checked against
+  the details version it read; if the details moved meanwhile it reads again
+  and tries once more, then answers an error.
+- `wiki.draft.create { name }` — `{ id, name }`: an empty draft, made by a
+  `git.commit` with `allow_empty` carrying the caller, so they are recorded as
+  its creator (and can discard it) before anything is saved.
+- `wiki.draft.comments { draft }`, `wiki.draft.comment { draft, comment }` —
+  the thread and one more line on it. Comments live on the draft's **details
+  branch** (`comments.jsonl`), never in the draft, so they cannot reach trunk;
+  a comment is an append made under the git plugin's lock, so two people
+  commenting at once both land. Each comment answers `at`, `author` and `text`
+  (and `datetime` and `comment`, the names older clients read).
+- **Legacy comments.** Comments written before details existed are a file in
+  the draft, `_drafts/<id>/comments.json`. They still show in the thread. The
+  first `wiki.save_many` (or `wiki.save`) on that draft, and a publish, merge
+  them into the details branch and remove the file: a save in its own commit,
+  a publish in a commit of its own before validating. The merge writes the
+  details first, appending only the comments the details lack with the details
+  version as `base`, so it is a compare-and-swap that starts again if anyone
+  wrote in between, and every byte already in `comments.jsonl` is kept (a
+  line that is not a comment too; a missing final newline is added first); the removal checks that
+  the file is the version that was merged, and a file that changed or is
+  already gone makes the save start over. So two people acting at once lose and
+  double nothing. A draft holding only that file publishes; a draft that still
+  adds any other path under `_drafts/` is refused (`NOT_ALLOWED`).
+- `wiki.draft.publish { draft, message?, statuses?, minor_correction? }` —
+  publishers only (see "Who can publish"). The publish gate validates the draft at
+  its head with scope `draft` and refuses when publishing would add any new error,
+  then when a page lacks signatures it needs (see
+  [Publishing signed pages](#publishing-signed-pages)). Otherwise it calls `git.publish` pinned to the draft and trunk commits it validated
+  (`expect_head`, `expect_trunk`), so no later save or publish slips in;
+  when trunk moved in between it validates again, three passes in all. A
+  landed publish answers `{ ok: true, status: "published", draft, commit }`,
+  the plugin reloads, and the git plugin's `git.changed` triggers a second,
+  harmless reload; the draft and its details are deleted. With `statuses:
+  true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
+  `counts`), `unsigned` (`unsigned: [{path, reason, message, missing,
+  any_of?, correction?}]`; `any_of` are people of whom one still has to sign), `moved` (`head`: a save landed after validation; review it and
+  publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
+  [{path, base_version, draft_version, trunk_version}]`, each version readable
+  with `wiki.page {version}`, so a client resolves the conflict in the draft
+  without another round trip). Without `statuses` each refusal is an error
+  naming what to fix (an invalid or unsigned draft is `NOT_ALLOWED`). A push that
+  did not land is an error. On every refusal the draft is kept and the published
+  pages unchanged; the gate may have merged the published changes into the draft,
+  or written `signed:` keys there.
+- `wiki.draft.discard { draft }` — `{ ok: true }`: discard a draft the caller
+  created (the `creator` the git plugin recorded in the draft's details,
+  matched to the caller's email, case-insensitively). Another person's draft,
+  or one with no recorded creator, is `NOT_ALLOWED`. Asking for confirmation is
+  the client's job.
+- `wiki.draft.discard_any { draft }` — publishers only: discard anyone's draft.
+- `wiki.can_publish {}` — publishers only: `{ publisher: true }`. The caller's
+  identity carries no roles, so a client probes this handler once; the
+  server's refusal means "not a publisher" (hide Publish, offer only discard
+  of one's own drafts).
+- `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
+  requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
+  pages, minor_correction }`. Each page is `{ path, change (A | M | D | image), requirement (required |
+  unknown | none), why?, signers, any_of?, fingerprint, problem?, signed, missing,
+  missing_any_of?, stale, satisfied, can_sign, minor_correction? }`. `signers` must
+  all sign, and `missing` are those who have not. `any_of` are the published page's
+  signers when one of them has to sign as well (see
+  [Losing a signer](#losing-a-signer-or-a-page)), and `missing_any_of` repeats them
+  until one has; nobody is in both lists. `signed` are the signatures that count and `stale` the
+  ones that no longer do, each `{ id, email, name, title, meaning, at,
+  fingerprint, reason? }` with `reason` one of `page_changed`, `withdrawn` or
+  `no_longer_required`. `can_sign` is about the caller; `last_title` is the title
+  they last signed with, to prefill the next one. `minor_correction`, for the
+  draft and for each page short of signatures, is `{ possible, why?, reasons?:
+  [{ code, message }] }`: whether `wiki.draft.publish { minor_correction: true }`
+  would accept it, and if not why. Pages that need nobody are left out.
+- `wiki.signatures.request { draft }` — editors: open the draft for signing and
+  email the people it waits for. `{ draft, requested: true, requested_by,
+  requested_at, missing, any_of?: [{ path, any_of }], emails: [{ email, status: sent
+  | failed | recent, error? }] }`. The whole of an `any_of` group is emailed, and
+  told that one signature is enough.
+- `wiki.signatures.unrequest { draft }` — editors: `{ draft, requested: false }`.
+  Nobody can sign until signatures are asked for again; the ones given stay.
+- `wiki.signatures.history { path }` — `{ available, message?, rows, truncated }`:
+  everything recorded about a page in every draft, newest first, at most 500
+  rows. A renamed page has its earlier rows under its old path, and a deleted one
+  keeps them: `deletion: true` marks the rows about deleting it. `recorded: false`
+  marks a row left by a failure part way through a batch; it never counted.
+- `wiki.sign { draft, title, pages: [{ path, fingerprint }] }` — the caller
+  approves those pages, or the deletion of those the draft deletes. Needs a [fresh sign-in](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+  `{ status: "signed", draft, head, moved?, pages: [{ path, fingerprint, id, at,
+  already?, counts }] }`, or with nothing recorded `{ status, draft, head, pages:
+  [{ path, fingerprint, reason, message }] }` listing the pages that failed.
+  `reason` is `changed` (with the fingerprint the page has now), `not_required`,
+  `not_requested` or `undetermined`; `status` is `changed` when any page changed,
+  else the first page's reason.
+- `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
+  page, already? }`: the caller takes back their own signature.
 - `wiki.refresh {}` — rebuild from the backend now.
 
 There is no API key to manage: the plugin runs on the server's host and
 takes an ephemeral key from the loopback-only `/plugin/bootstrap`
 endpoint at startup.
+
+## Enforcement
+
+The wiki writes pages only through `wiki.save_many` and `wiki.save`, and
+publishes only through `wiki.draft.publish`, so every writer that uses the wiki
+(the editor, MCP, agents) is held to the same rule: a change that causes a new error anywhere is refused, and
+errors already present are reported but never block. The responsibility
+follows the change.
+
+- **Saves** validate with scope `change`: the touched pages, plus every page
+  with a link or image into a changed path. A delete that leaves inbound links
+  is refused unless the same save removes them. The commit is pinned to the
+  snapshot that was validated: `expect_head` for an existing draft, `from` for
+  a new one. If the draft moved in between, a caller that pinned `expect_head`
+  gets `moved`; otherwise the save starts over once from the new head and is
+  validated again, then answers `moved` if the draft moved again.
+- **Publish** validates with scope `draft` and passes the two validated
+  commits to `git.publish`, which refuses if either moved (see above). When the
+  draft and trunk have both changed a file, the gate first has git merge trunk into
+  the draft and validates the result, so what is checked is what gets published.
+- What stays open: the format rules the editor runs (hidden HTML, unknown
+  icons, paragraph-ending `\`) are not enforced on the server; `wiki.validate` with
+  scope `draft`, and the drafts list, check a file both sides changed as the draft
+  has it, until a publish merges the two; and a caller holding the git plugin's own
+  `git.publish` or `git.worktrees.merge` (its `git_writer` role) can land a draft
+  without this gate, **signatures included**. Narrow that role before relying on
+  signatures.
+
+## Electronic signatures
+
+A page whose front matter names signers (`signatures:`, alias `approvers:`) has to
+be approved by each of them when a draft changes it, and cannot lose them, or be
+deleted, without one of them. The rules are
+`plugins/wiki/internal/sign`; the handlers are `sign_state.go`,
+`sign_handlers.go` and `sign_request.go`; the publish gate's part is
+`sign_gate.go` and `publish_record.go`.
+
+**What needs signing.** The pages a draft adds or changes, and the pages showing
+an image it adds, changes or removes: a signature covers the images, so a new
+picture under an approved page needs approval again. Where
+`WIKI_LANGUAGE_FOLDERS` lists the wiki's language folders, only pages in the
+first one are signed; the rest are translations. A page whose text and images are
+the published ones again needs nobody.
+
+One function, `sign.WhoMustSign`, decides who has to sign a change, from the
+published and the draft copy of the page. The published copy is trunk's as it is
+now, read at the same commit as everything else, never as it was when the draft
+began.
+
+**What a signature covers.** The page's exact bytes without its `signed:` key, and
+the version of each repository image it shows, as one fingerprint (`v1:...`).
+Saving the page, or swapping an image, gives a new fingerprint, and the old
+signatures stop counting without anything being updated. A signature on a deletion
+has a fingerprint of its own (`deletion-v1:...`), over the page's path, the
+published page's exact bytes (`signed:` included) and the images it shows. A change
+to the published page ends it, and it never counts as a signature on a page, nor the
+other way round.
+
+**Signing.** The client shows the page, then sends back the fingerprint
+`wiki.signatures.state` answered with a [signing proof](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+The proof says who and when; the handler checks what. It reads every page from
+one snapshot of the draft, and each must need this caller's signature and have
+exactly the fingerprint sent, or nothing is recorded for any page. For a page with
+`change: "D"` the client shows the published page, and says that it goes. A proof is used
+up even by a refusal, so check the state before asking for the sign-in. The name
+and address are the account's (an account with no name is refused), the title is
+the request's, and the meaning is always `approved`. Being named, on the draft's
+copy of the page or in its `any_of`, is the only thing that lets a person sign it: no
+role does, so readers hold `wiki.sign` and publishers cannot sign for anyone.
+
+**Asking.** Nobody can sign until an editor asks. Asking is refused while the
+draft has new errors (fixing one clears every signature), when no page needs a
+signature, or when a page's signers cannot be read. Who asked and when is stored
+in `signatures.json` on the draft's details branch with compare-and-swap, so it
+makes no commit on the draft; the emails go out after that through `comms.send`,
+one per person, to everyone still to sign except the person asking. A failed email
+is reported and tried again at the next ask. Asking again emails only people still
+missing, and nobody more than once in ten minutes.
+
+### Losing a signer or a page
+
+| The draft | Who has to sign |
+|---|---|
+| Adds signers, or only spells or orders the list differently, or moves it between `signatures:` and `approvers:` | Everyone on the draft's list |
+| Removes or replaces some of the published signers | Everyone on the draft's list. A published signer who stays is among them, so nothing more is asked |
+| Replaces all of them | Everyone on the draft's list, and any one of the published signers |
+| Drops the list, or empties it | Any one of the published signers |
+| Deletes the page | Any one of the published signers |
+| Moves or renames it, also out of the signed languages | Any one of the published signers for the old path; everyone on the new page's list for the new one |
+
+- The person who approved it is on the published page's `signed:` block with the
+  others, though its list no longer names them. A deletion leaves no block; its rows
+  are in the history of the old path.
+- **invariant:** a published page loses a signer, or goes, only with the signature of
+  someone it names, made for exactly that change. `minor_correction` cannot do
+  either.
+- **A published list that cannot be read** names nobody who could be asked. A draft
+  that gives the page a list that can be read is published on the signatures of the
+  people on it. One that drops the list or deletes the page is `undetermined` until
+  then. It is no way to shed a signer: the gate publishes no page whose list it cannot
+  read, nor one whose list would become unreadable with `signed:` in place, so such a
+  page was there before signatures or was pushed past the wiki.
+- A draft that removes a page's whole front matter leaves nowhere for `signed:`, so
+  the page cannot be signed. Keep the block, without the list.
+- When trunk has changed the text of a page the draft deletes, git cannot merge the
+  two and the publish answers `conflict`. Save the published text to the draft to
+  keep the page, and delete it in another draft.
+- A page that no longer names signers keeps the `signed:` block of its last approval
+  when it is edited later. The block's fingerprint says it is about the older text.
+
+**When every signer of a page has left.** Nobody can then replace the list or delete
+the page through the wiki, and no role changes that, publishers and `system_admin`
+included. An operator can change the page past the wiki: with a commit pushed to the
+repository's main branch, or by landing a draft with the git plugin's own
+`git.publish`, which needs `git_writer`, `git_publisher` or `system_admin`. Neither
+looks at signatures, and neither leaves a row in `WikiSignatures`: the only record is the git
+commit, so say in its message who decided it. Put a list with people who are still
+there on the page, and the wiki's rules apply again from then on. Better not to get
+there: name two signers, and replace a person before their account goes.
+
+### The signed block
+
+A published page lists its signatures under `signed:` in its front matter: `email`,
+`name`, `title`, `signed_at`, `meaning` and `fingerprint` per person. It can name
+someone the page's list does not: the former signer who approved that. Only the
+publish gate writes that key.
+
+- A save that changes, reformats, removes or adds it is refused (`signed_changed`).
+  The key the published page has is always accepted, so a page can be put back to
+  what is published.
+- A page copied or renamed is a new page and may not bring the block along. The
+  people on it approved the other page; the client takes the key out and the new
+  page is signed itself. The old approval stays in the old path's records and
+  history.
+- What a draft holds is never trusted, since the git plugin can write to it too. The
+  gate sets the key of every page the draft brings: from the recorded signatures, or
+  back to what trunk has when the page needs nobody.
+
+### Publishing signed pages
+
+People sign the draft's copy of a page, and what reaches trunk is git's merge of the
+two. If trunk changed the page, or an image on it, after the draft branched, those
+differ, and a clean merge could put text nobody signed under their names. So the gate
+lets git merge trunk into the draft first, and looks at the result. A page whose
+signatures no longer match is refused with the reason `published_changed`. The draft
+then holds both changes, ready to be read and signed again. A deletion that was
+signed before trunk changed the page is refused with the same reason, before any
+merge.
+
+`reason` is `missing` (people still have to sign), `published_changed`,
+`undetermined` (who must sign, or what the page shows, cannot be read) or
+`unavailable` (no `WikiSignatures` table; a draft no page of which needs signatures
+still publishes).
+
+The steps of a publish, each followed by a fresh look at everything:
+
+| Step | If it stops after this |
+|---|---|
+| 1. Merge trunk into the draft (only when trunk is ahead) | The draft holds trunk's changes; nothing is published |
+| 2. Write every `signed:` key in one commit to the draft | The keys are there; the next publish finds them right, or writes them again |
+| 3. Note in the draft's details (`publish.json`) what is to be recorded | Nothing is published; the next publish replaces the note |
+| 4. `git.publish`, pinned to the draft and trunk commits just looked at, keeping the draft | The page is published, signed. Publishing again sees that it landed, and goes on with 5 |
+| 5. Record a `published` row per signature, a deletion's included | Publishing again finds the rows and goes on with 6 |
+| 6. Delete the draft | Done |
+
+The git plugin lets its writers change a draft's details, so a note is believed only
+as far as it can be checked: it can record a correction, or the publishing of a
+signature that is in the records, and never a signature.
+
+To finish a publish that stopped, publish the draft again. When step 5 fails the
+publish stands, and the answer is `published` with `unrecorded: true` and a
+`message`; the draft is kept until its record is finished, and discarding it is
+refused until then. `trunk_commit` on rows recorded later is trunk's commit at that
+moment, which contains the publish; `draft_commit` is always the exact commit that
+was published. A draft with nothing to record skips steps 3, 5 and 6: `git.publish`
+deletes it.
+
+A signature withdrawn in the moment between the last look and `git.publish` is
+published all the same; both rows are in the record.
+
+**Minor correction.** `minor_correction: true` publishes the pages still short of
+signatures with the `signed:` block and version the published page has. Every such
+page must be published, still in the draft, and signed by everyone it names, with its
+version and signers unchanged in the draft, or the publish is refused with the reasons per page in
+`correction`. Pages that are fully signed use their new signatures. A page that was
+signed in the draft and lost that to a change on trunk is refused once, so that its
+signatures are not dropped unseen. The merge commit names the pages, and each has a
+`corrected` row with the publisher and the trunk commit.
+
+**Checking a published page.** After a minor correction the `fingerprint` in
+`signed:` does not match the page, by design. A check that finds a mismatch must look
+for a `corrected` row for the page whose `fingerprint` is the page's own before
+calling it tampering. An entry without a fingerprint is older than fingerprints.
+
+### The record: `WikiSignatures`
+
+Declared in `plugins/wiki/wiki.dsl` and proposed as the plugin's schema fragment.
+Each row is an event: `kind` is `signed`, `withdrawn`, `published` or `corrected`.
+The person on a `published` or `corrected` row is the publisher; `refers_to` on a
+`published` row is the signature it published. Rows about deleting a page are under its
+path, with a `deletion-v1:` fingerprint.
+
+- **invariant:** the plugin only inserts. It has no code that updates or deletes a
+  row (`TestSignaturesAreInsertOnly`). Who has signed is worked out from the rows
+  each time, never stored.
+- **invariant:** a person's latest row for a page decides. `seq` counts their rows
+  for the page, so two rows in one instant, or a clock that went back, stay in
+  order; `(request_id, page_path, email, seq)` is unique.
+- **invariant:** a row counts only when its whole batch exists. The generated bulk
+  create adds rows one at a time, so each row carries `batch_id` and `batch_size`,
+  and a failure part way leaves rows that no state counts.
+- **invariant:** sending the same request twice records one signature. Pages the
+  caller has already signed as they are now are answered with `already: true`; one
+  person's requests take turns in the plugin, and between two processes the unique
+  constraint refuses the second.
+- **invariant:** rows belong to a request (`request_id`, made by the first ask and
+  kept until the draft is gone), not to a draft name, which can be used again.
+- A save that lands while a signature is being recorded leaves a true row for the
+  page that was signed. The answer then has `moved: true` and says which
+  signatures still count.
+
+The table is readable and writable by the plugin and by `system_admin`, whose
+changes through the API are in the [audit trail](../../audit-trail.md). Until an operator
+applies the fragment, `wiki.signatures.state` answers `available: false` with what
+each page needs, and signing, withdrawing and asking are refused with the reason.
+
+## Who can publish
+
+The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
+group when an operator enables the module for that group, and re-enabling it
+syncs the group's roles to the current file (memberships are never touched).
+
+- `wiki_reader` browses, validates, reads history, lists drafts, reads
+  and adds comments, and signs the pages that name them (`wiki.sign`,
+  `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
+- `wiki_editor` saves drafts, creates and assigns them, asks for signatures
+  (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
+- `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
+  and answers `wiki.can_publish`.
+
+**Day one, every editor also publishes.** `wiki_editor` carries the three
+publisher handlers in a block marked `editors-also-publish`, so publishing
+never stops when this version ships, before anyone holds `wiki_publisher`:
+
+- A group not yet re-synced keeps the grants its roles were given when the
+  module was enabled, which include `wiki.draft.publish`. Its editors keep
+  publishing; the new handlers (`wiki.can_publish`, `wiki.draft.discard_any`)
+  and the `wiki_publisher` role appear only after the next re-sync.
+- A re-synced group gets `wiki_publisher`, and its editors keep every
+  publisher handler through the marked block.
+
+To make publishing publisher-only later: give the chosen people
+`wiki_publisher` in each group, delete the marked block from `roles.txt`, ship
+it, and re-enable the module for each group. Doing it in the other order
+leaves a group where nobody can publish.
+
+**Approve the plugin's own grants as part of the deploy.** Roles do not cover
+this: when the plugin announces a grant it does not hold, the server marks it
+`needs-permissions` and files an access request, and every call that needs the
+missing grant fails until an operator approves it. What fails depends on the
+version being upgraded from:
+
+| New grant | Fails until approved |
+|---|---|
+| `git.ls` | browsing: the page tree cannot load |
+| `git.commit` | every save |
+| `git.publish`, `git.changes` | `wiki.draft.publish`, and `wiki.validate` with scope `draft` |
+| `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments` |
+| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, and moving a draft's legacy comments on save and publish |
+| `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
+| `read users` | `wiki.sign` (the signer's name and address come from their account) |
+| `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
+
+The `WikiSignatures` fragment is approved separately (`POST /schema/apply`, see
+[Plugin-owned schema](../../plugin-schema.md)), which also grants the plugin its own
+table. Until then the plugin reports `needs-schema`. The signature handlers reach
+a group's readers and editors when the module is next enabled for it.
+
+The wiki no longer calls `git.worktrees.create` (drafts are made by
+`git.commit`), so that grant is gone from the manifest. Upgrade the git plugin
+first: `wiki.draft.create` sends `allow_empty`, which an older git plugin
+refuses.
+
+A server whose approved manifest still lists `git.readdir` is missing all of
+them, so the whole wiki is down until the request is approved. Upgrade the git
+plugin first (it must already serve these handlers), then the wiki plugin, and
+approve its request straight away.
 
 ## Permissions manifest
 

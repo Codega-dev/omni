@@ -5,6 +5,8 @@
 # (user_id scopes every lookup). Rows older than 24h are treated as
 # misses; operators prune them with: DELETE FROM idempotencykeys WHERE
 # created_at < now() - interval '7 days'.
+# The server also records each used signing proof here (operation
+# signing.proof): the primary key is what makes a proof single use.
 
 table IdempotencyKeys {
   key        text  pk                                          "Compound: user_id + NUL + operation + NUL + client key (client key max 128 chars)"

@@ -112,3 +112,30 @@ func viewsTestDir(t *testing.T) string {
 	t.Chdir(root)
 	return dir
 }
+
+// TestShippedDraftsView_BindsTheDetailsFields proves the served drafts view
+// binds every field of wiki.draft.details it shows, and that each bound
+// target is a widget the view builds, so a renamed column or widget cannot
+// leave a blank label unnoticed.
+func TestShippedDraftsView_BindsTheDetailsFields(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("pages", "drafts.glimmer.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reasons := plugin.ValidateGoSource("drafts.glimmer.go", raw); len(reasons) > 0 {
+		t.Fatalf("drafts.glimmer.go: %s", strings.Join(reasons, "; "))
+	}
+	src := string(raw)
+	for column, target := range map[string]string{
+		"name": "wiki-drafts-name", "creator": "wiki-drafts-creator", "assignee": "wiki-drafts-assignee",
+		"created": "wiki-drafts-created", "updated": "wiki-drafts-updated", "pages": "wiki-drafts-pages",
+		"errors": "wiki-drafts-errors", "error": "wiki-drafts-check-error", "comments_text": "wiki-drafts-comments",
+	} {
+		if !strings.Contains(src, `{"Target": "`+target+`", "Column": "`+column+`"}`) {
+			t.Errorf("the view does not bind %s to %s", column, target)
+		}
+		if !strings.Contains(src, `inputs.NewLabel("`+target+`"`) {
+			t.Errorf("the view builds no label %s", target)
+		}
+	}
+}

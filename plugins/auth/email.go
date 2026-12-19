@@ -40,12 +40,19 @@ const (
 	sweepInterval = time.Minute
 )
 
+// What a code is for. A code verifies only under the purpose it was issued
+// for; the budgets are per address, shared by all purposes.
+const (
+	purposeLogin = "login"
+	purposeSign  = "sign" // confirms a signed-in person, never signs anyone in
+)
+
 // challenge is one outstanding OTP: only the SHA-256 hash persists (in
 // the plugin's own store today, the AuthChallenges table once the
 // fragment is approved). Plaintext codes live only in the send call.
 type challenge struct {
 	hash     string
-	purpose  string // "login" | "second_factor"
+	purpose  string // purposeLogin | purposeSign | "second_factor"
 	attempts int
 	expires  time.Time
 }
@@ -298,11 +305,24 @@ func (d *emailDriver) Describe() Connection {
 // endpoint is neither a one-SMTP-per-call spam oracle nor an unbounded
 // guessing loop.
 func (d *emailDriver) Start(ctx context.Context, email string) error {
+	return d.send(ctx, email, purposeLogin, "Your omni sign-in code",
+		"Your omni sign-in code is %s. It expires in %s. If you didn't ask for it, ignore this message.")
+}
+
+// StartSign issues a signing challenge under the same budgets as Start.
+func (d *emailDriver) StartSign(ctx context.Context, email string) error {
+	return d.send(ctx, email, purposeSign, "Your omni signing code",
+		"Your omni signing code is %s. It expires in %s. Enter it only to sign something yourself. If you didn't ask for it, someone may be using your account: don't share the code, and sign out everywhere.")
+}
+
+// send issues a code for purpose and mails it. format takes the code and its
+// lifetime.
+func (d *emailDriver) send(ctx context.Context, email, purpose, subject, format string) error {
 	email = normalizeEmail(email)
 	if email == "" || !strings.Contains(email, "@") {
 		return fmt.Errorf("email: malformed address")
 	}
-	code, err := d.store.issue(email, "login", d.cfg.Length, d.cfg.TTL, d.resendInterval)
+	code, err := d.store.issue(email, purpose, d.cfg.Length, d.cfg.TTL, d.resendInterval)
 	if err != nil {
 		return err
 	}
@@ -310,9 +330,8 @@ func (d *emailDriver) Start(ctx context.Context, email string) error {
 		return fmt.Errorf("email: no sender configured (comms not reachable)")
 	}
 	if err := d.sender(ctx, email,
-		"Your omni sign-in code",
-		fmt.Sprintf("Your omni sign-in code is %s. It expires in %s. If you didn't ask for it, ignore this message.",
-			code, formatTTL(d.cfg.TTL))); err != nil {
+		subject,
+		fmt.Sprintf(format, code, formatTTL(d.cfg.TTL))); err != nil {
 		return fmt.Errorf("email: send: %w", err)
 	}
 	return nil
@@ -323,8 +342,20 @@ func (d *emailDriver) Start(ctx context.Context, email string) error {
 // provider namespace ("email").
 func (d *emailDriver) Verify(_ context.Context, email, credential string) (VerifiedIdentity, error) {
 	email = normalizeEmail(email)
-	if !d.store.verify(email, "login", credential) {
+	if !d.store.verify(email, purposeLogin, credential) {
 		return VerifiedIdentity{}, fmt.Errorf("email: invalid or expired code")
 	}
 	return VerifiedIdentity{Provider: "email", Subject: email, Email: email, EmailVerified: true, LinkByEmail: true}, nil
+}
+
+// VerifySign checks a signing code and returns the address it proved.
+//
+// **invariant:** a login code never verifies here and a signing code never
+// verifies in Verify: the store keys every code by its purpose.
+func (d *emailDriver) VerifySign(email, code string) (string, error) {
+	email = normalizeEmail(email)
+	if !d.store.verify(email, purposeSign, code) {
+		return "", plugin.Refusef(plugin.CodeNotAllowed, "email: invalid or expired code")
+	}
+	return email, nil
 }

@@ -28,10 +28,20 @@ func (f *flakySource) List(ctx context.Context) ([]backend.FileMeta, error) {
 	if f.failsLeft > 0 {
 		f.failsLeft--
 		f.mu.Unlock()
-		return nil, errors.New("flaky: no plugin registered for git.readdir")
+		return nil, errors.New("flaky: no plugin registered for git.ls")
 	}
 	f.mu.Unlock()
 	return f.inner.List(ctx)
+}
+
+func (f *flakySource) Head(ctx context.Context) (string, error) { return f.inner.Head(ctx) }
+
+func (f *flakySource) ReadVersion(ctx context.Context, v string) ([]byte, error) {
+	return f.inner.ReadVersion(ctx, v)
+}
+
+func (f *flakySource) Commit(ctx context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
+	return f.inner.Commit(ctx, req)
 }
 
 func (f *flakySource) Read(ctx context.Context, path string) ([]byte, error) {
@@ -101,7 +111,7 @@ func TestStartup_WaitsThenLoads(t *testing.T) {
 	if !strings.Contains(err.Error(), "waiting for initial load") {
 		t.Fatalf("tree error = %q, want it to name the waiting state", err)
 	}
-	if !strings.Contains(err.Error(), "git.readdir") {
+	if !strings.Contains(err.Error(), "git.ls") {
 		t.Fatalf("tree error = %q, want it to name the load failure", err)
 	}
 

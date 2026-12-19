@@ -1,0 +1,60 @@
+// This file is compiled into the git plugin by the wiki plugin's end-to-end
+// tests (publish_e2e_test.go), with go build -overlay, and by nothing else. It
+// serves the plugin's real handlers over HTTP without an omni server: POST
+// /plugin/<handler>, answering as the server's proxy does.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+
+	"example.com/omni-plugin-git/gitrepo"
+	"example.com/omni/plugin"
+)
+
+func init() {
+	url, dir := os.Getenv("GITSERVE_URL"), os.Getenv("GITSERVE_DIR")
+	if url == "" || dir == "" {
+		log.Fatal("gitserve: GITSERVE_URL and GITSERVE_DIR are required")
+	}
+	repo, err := gitrepo.Open(gitrepo.Config{URL: url, Dir: dir})
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := &server{repo: repo}
+	handlers := map[string]plugin.HandleFunc{
+		"git.read": s.read, "git.ls": s.ls, "git.changes": s.changes, "git.commit": s.commit,
+		"git.drafts.list": s.draftsList, "git.drafts.meta.read": s.metaRead, "git.drafts.meta.write": s.metaWrite,
+		"git.worktrees.delete": s.del, "git.publish": s.publish,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() { // end with the test that started this
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}()
+	fmt.Println(ln.Addr())
+	log.Fatal(http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := handlers[strings.TrimPrefix(r.URL.Path, "/plugin/")]
+		body, err := io.ReadAll(r.Body)
+		if h == nil || err != nil {
+			http.Error(w, "gitserve: no such handler", http.StatusNotFound)
+			return
+		}
+		out, err := h(r.Context(), body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "HANDLER_ERROR", "message": err.Error()})
+			return
+		}
+		_, _ = w.Write(out)
+	})))
+}

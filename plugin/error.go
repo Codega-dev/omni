@@ -9,9 +9,10 @@ import (
 // Codes a handler can attach to an error with CodedError, so the caller
 // sees a decision instead of a fault. See pluginproto for their meaning.
 const (
-	CodeNotAllowed  = pluginproto.CodeNotAllowed
-	CodeRateLimited = pluginproto.CodeRateLimited
-	CodeUnsupported = pluginproto.CodeUnsupported
+	CodeNotAllowed          = pluginproto.CodeNotAllowed
+	CodeRateLimited         = pluginproto.CodeRateLimited
+	CodeUnsupported         = pluginproto.CodeUnsupported
+	CodeFreshSignInRequired = pluginproto.CodeFreshSignInRequired
 )
 
 // CodedError is a handler error that reaches the caller with Code as its

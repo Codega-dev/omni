@@ -1,0 +1,177 @@
+package validate
+
+import (
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+)
+
+// schemeRE matches a URL scheme such as https:, mailto: or icon:.
+var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+// external reports a target that names no file of the wiki: another site, a
+// mail address, a data URI or any other scheme.
+func external(t string) bool {
+	return strings.HasPrefix(t, "//") || schemeRE.MatchString(t)
+}
+
+// splitTarget cuts a link target into its path as written (query removed)
+// and its anchor, "#" excluded. hasAnchor tells "p" from "p#".
+func splitTarget(t string) (pathPart, anchor string, hasAnchor bool) {
+	pathPart = t
+	if i := strings.IndexByte(t, '#'); i >= 0 {
+		pathPart, anchor, hasAnchor = t[:i], t[i+1:], true
+	}
+	if i := strings.IndexByte(pathPart, '?'); i >= 0 {
+		pathPart = pathPart[:i]
+	}
+	return
+}
+
+// fileSet is what link resolution needs to know about a tree.
+type fileSet interface {
+	has(p string) bool
+	// foldMatches lists the existing paths equal to p ignoring case.
+	foldMatches(p string) []string
+	// byName lists the existing non-page files whose base name, lowercased,
+	// is name.
+	byName(name string) []string
+}
+
+// resolution is where a link target leads.
+type resolution struct {
+	// File is the path of the file the target names ("" when none).
+	File string
+	// Fixes are unambiguous replacements for the whole target when File is "".
+	Fixes []Fix
+}
+
+// suffixes are the forms a page link may take: the file itself, a page
+// without its extension, and a folder page.
+var suffixes = []string{"", ".md", "/_index.md", "/index.md"}
+
+// join resolves the path part of a link written in file from, to a clean
+// repo-relative path. ok is false when it escapes the repo.
+func join(from, written string) (string, bool) {
+	var p string
+	if strings.HasPrefix(written, "/") {
+		p = path.Clean(written)
+		p = strings.TrimPrefix(p, "/")
+	} else {
+		p = path.Join(path.Dir(from), written)
+	}
+	if p == ".." || strings.HasPrefix(p, "../") {
+		return "", false
+	}
+	return p, true
+}
+
+// candidates lists the files a clean path may stand for, in order.
+func candidates(p string) []string {
+	if p == "." || p == "" {
+		return []string{"_index.md", "index.md"}
+	}
+	out := make([]string, len(suffixes))
+	for i, s := range suffixes {
+		out[i] = p + s
+	}
+	return out
+}
+
+// resolve finds the file the link target (in file from) names.
+//
+// **Requires:** target has a non-empty path part and is not external.
+// **Ensures:** an exact match wins; otherwise File is "" and Fixes lists the
+// unambiguous repairs: a unique case-only correction, or a leading "/" on a
+// multi-segment relative path that only resolves from the root.
+func resolve(fs fileSet, from, target string) resolution {
+	written, anchor, hasAnchor := splitTarget(target)
+	suffix := ""
+	if hasAnchor {
+		suffix = "#" + anchor
+	}
+	decoded := written
+	if d, err := url.PathUnescape(written); err == nil {
+		decoded = d
+	}
+	p, ok := join(from, decoded)
+	if !ok {
+		return resolution{}
+	}
+	for _, c := range candidates(p) {
+		if fs.has(c) {
+			return resolution{File: c}
+		}
+	}
+	var res resolution
+	// A relative path of several segments that resolves from the root only.
+	if !strings.HasPrefix(written, "/") && strings.Contains(strings.Trim(written, "/"), "/") {
+		if rp, ok := join("", "/"+decoded); ok {
+			for _, c := range candidates(rp) {
+				if fs.has(c) {
+					res.Fixes = append(res.Fixes, Fix{Label: "Change to /" + strings.TrimPrefix(written, "/"), Replace: "/" + written + suffix})
+					break
+				}
+			}
+		}
+	}
+	// A path that differs only in letter case.
+	if len(res.Fixes) == 0 && !strings.Contains(written, "%") {
+		if fix, ok := caseFixIn(fs, p, written, suffixes); ok {
+			res.Fixes = append(res.Fixes, Fix{Label: "Change to " + fix, Replace: fix + suffix})
+		}
+	}
+	return res
+}
+
+// caseFixIn returns written with its segments' case corrected, when exactly
+// one existing file matches p plus one of sfxs ignoring case.
+func caseFixIn(fs fileSet, p, written string, sfxs []string) (string, bool) {
+	var match, sfx string
+	for _, s := range sfxs {
+		c := p + s
+		if p == "." || p == "" {
+			continue
+		}
+		ms := fs.foldMatches(c)
+		if len(ms) == 1 {
+			if match != "" {
+				return "", false
+			}
+			match, sfx = ms[0], s
+		} else if len(ms) > 1 {
+			return "", false
+		}
+	}
+	if match == "" {
+		return "", false
+	}
+	actual := strings.Split(strings.TrimSuffix(match, sfx), "/")
+	// Written segments that name something: dots and empties name nothing.
+	var idx []int
+	segs := strings.Split(written, "/")
+	for i, s := range segs {
+		if s != "" && s != "." && s != ".." {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) > len(actual) {
+		return "", false
+	}
+	tail := actual[len(actual)-len(idx):]
+	changed := false
+	for k, i := range idx {
+		if !strings.EqualFold(segs[i], tail[k]) {
+			return "", false
+		}
+		if segs[i] != tail[k] {
+			segs[i] = tail[k]
+			changed = true
+		}
+	}
+	if !changed {
+		return "", false
+	}
+	return strings.Join(segs, "/"), true
+}

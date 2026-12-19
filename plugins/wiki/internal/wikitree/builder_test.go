@@ -1,6 +1,7 @@
 package wikitree
 
 import (
+	"strings"
 	"testing"
 
 	"example.com/omni-plugin-wiki/internal/frontmatter"
@@ -125,5 +126,89 @@ func TestBuildTree_H1FallbackTitle(t *testing.T) {
 	nodes := BuildTree(pages)
 	if nodes[0].Title != "About Us" {
 		t.Errorf("H1 fallback: got %q", nodes[0].Title)
+	}
+}
+
+func metaPage(slug string, m frontmatter.Meta) *Page {
+	return &Page{Slug: slug, Path: slug + ".md", Meta: m, Body: []byte("b")}
+}
+
+func slugsOf(nodes []*PageNode) []string {
+	var out []string
+	for _, n := range nodes {
+		out = append(out, n.Slug)
+		out = append(out, slugsOf(n.Children)...)
+	}
+	return out
+}
+
+func TestBuildTree_HiddenLeftOutButKeptForEditors(t *testing.T) {
+	pages := map[string]*Page{
+		"a":         metaPage("a", frontmatter.Meta{Title: "A"}),
+		"secret":    metaPage("secret", frontmatter.Meta{Title: "Secret", Hidden: true}),
+		"g/_index":  metaPage("g/_index", frontmatter.Meta{Title: "G"}),
+		"g/inner":   metaPage("g/inner", frontmatter.Meta{Title: "Inner"}),
+		"g/private": metaPage("g/private", frontmatter.Meta{Title: "Private", Hidden: true}),
+	}
+	got := slugsOf(BuildTree(pages))
+	if strings.Join(got, " ") != "a g/_index g/inner" {
+		t.Errorf("served tree = %v", got)
+	}
+	var hidden []string
+	var walk func([]*PageNode)
+	walk = func(ns []*PageNode) {
+		for _, n := range ns {
+			if n.Hidden {
+				hidden = append(hidden, n.Slug)
+			}
+			walk(n.Children)
+		}
+	}
+	editor := BuildTreeFor(pages, true)
+	walk(editor)
+	if len(slugsOf(editor)) != 5 || strings.Join(hidden, " ") != "g/private secret" && strings.Join(hidden, " ") != "secret g/private" {
+		t.Errorf("editor tree = %v, hidden = %v", slugsOf(editor), hidden)
+	}
+}
+
+func TestBuildTree_HiddenFolderPageHidesTheFolder(t *testing.T) {
+	pages := map[string]*Page{
+		"h/_index": metaPage("h/_index", frontmatter.Meta{Title: "H", Hidden: true}),
+		"h/x":      metaPage("h/x", frontmatter.Meta{Title: "X"}),
+		"only/y":   metaPage("only/y", frontmatter.Meta{Title: "Y", Hidden: true}),
+	}
+	if got := BuildTree(pages); len(got) != 0 {
+		t.Errorf("served tree = %v, want empty (hidden folder, and a folder with nothing visible)", slugsOf(got))
+	}
+	ed := BuildTreeFor(pages, true)
+	if len(ed) != 2 {
+		t.Fatalf("editor tree = %v", slugsOf(ed))
+	}
+	if !ed[0].Hidden || ed[0].Slug != "h/_index" {
+		t.Errorf("hidden folder not marked: %+v", ed[0])
+	}
+}
+
+func TestBuildTree_CollapsedOnFolders(t *testing.T) {
+	pages := map[string]*Page{
+		"open/_index":   metaPage("open/_index", frontmatter.Meta{Title: "Open", Expanded: true}),
+		"open/a":        metaPage("open/a", frontmatter.Meta{Title: "A"}),
+		"closed/_index": metaPage("closed/_index", frontmatter.Meta{Title: "Closed"}),
+		"closed/b":      metaPage("closed/b", frontmatter.Meta{Title: "B"}),
+		"noindex/c":     metaPage("noindex/c", frontmatter.Meta{Title: "C"}),
+		"leaf":          metaPage("leaf", frontmatter.Meta{Title: "Leaf"}),
+	}
+	by := map[string]*PageNode{}
+	for _, n := range BuildTree(pages) {
+		by[n.Title] = n
+	}
+	if by["Open"].Collapsed {
+		t.Error("bookCollapseSection: false folder must start open")
+	}
+	if !by["Closed"].Collapsed || !by["Noindex"].Collapsed {
+		t.Error("folders default to collapsed, with or without a folder page")
+	}
+	if by["Leaf"].Collapsed || by["Closed"].Children[0].Collapsed {
+		t.Error("pages are never collapsed")
 	}
 }

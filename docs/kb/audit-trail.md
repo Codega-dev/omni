@@ -35,6 +35,8 @@ mutate).
 | Read of an `@audited` table | `action=read`, no snapshots |
 | Permission denial | `action=deny`, `result=denied`, reason in `message` |
 | Login success / failure (SSO) | `action=login`, `result=ok` / `denied`, with IP |
+| Fresh sign-in completed / refused | `action=signing.proof.mint`, `result=ok` / `denied`, with the proof's id, never the proof |
+| Signing proof used / refused on a plugin call | `action=signing.proof.use`, `result=ok` / `denied` |
 | API-key issuance | `action=apikey.issue` |
 | `/plugins/kill`, `/schema/apply` | `action=plugin.kill` / `schema.apply` |
 | Plugin config announcement | `action=plugin.config` |

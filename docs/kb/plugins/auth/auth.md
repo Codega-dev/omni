@@ -67,18 +67,26 @@ One closed `ConnectionType` enum — the login page, the
   issuance gate: link → same-email link → gated auto-create (deny
   overrides across the group `ltree`, same contract as the server's
   `findOrLink`). Answers `{ user_id, kind }`. Never mints.
-- `auth.oidc.begin { connection, state, verifier, redirect_url }` —
+- `auth.oidc.begin { connection, state, verifier, redirect_url, fresh? }` —
   answers `{ url }`, the provider's consent URL for the server's thin
   `/auth` router to redirect to. The redirect URL is the server's own
   callback (it owns `OAUTH_REDIRECT_BASE`); the plugin never derives it.
+  `fresh: true` (signing) adds `prompt=login` and `max_age=0`.
 - `auth.oidc.complete { connection, code, verifier, redirect_url }` —
-  answers `{ provider, subject, email, verified, link_by_email }`: a
+  answers `{ provider, subject, email, verified, link_by_email,
+  auth_time? }`: a
   verified identity, never a user. A verification failure is an error,
-  never a partial identity. Resolution (`auth.resolve`) and minting stay
-  server-side.
+  never a partial identity. `auth_time` is the verified ID token's claim,
+  left out when the provider omits it; sign-in ignores it. Resolution
+  (`auth.resolve`) and minting stay server-side.
 - `auth.email.start { email }` / `auth.email.complete { email, code }`
   — challenge lifecycle; complete answers `{ user_id, kind }`.
   Malformed input fails 1:1 (never a 500 for a caller error).
+- `auth.email.sign.start { email }` / `auth.email.sign.complete { email,
+  code }` — the same challenge store under the purpose `sign`, for a person
+  already signed in. The server supplies the account's own stored address;
+  complete answers `{ email, purpose: "sign" }` and resolves no user, so it
+  never links or creates one.
 - `auth.scim.request { connection, method, path, query, content_type,
   if_match, body }` — SCIM 2.0 push provisioning (RFC 7643/7644),
   dispatched by the server's `/scim/v2` route with the server's own
@@ -133,13 +141,25 @@ fails the login rather than asking a second resolver. Email-budget
 refusals carry `RATE_LIMITED` and become a 429. State cookies, PKCE,
 redirect policy, and the HMAC secret never leave the server.
 
+`POST /auth/sign/email/start|complete` and `POST /auth/sign/oidc/start` run
+the fresh sign-in behind a signing proof (see [Auth & identity](../../auth-and-identity.md)
+"Fresh sign-in: the signing proof"). An auth plugin older than this feature
+cannot produce one. It has no `auth.email.sign.*` handlers, so the server
+answers `SIGNING_UNAVAILABLE` and sends no code. It ignores `fresh`, so its
+URL lacks `prompt=login` and the server refuses before redirecting; it also
+reports no `auth_time`, which the callback requires.
+
+- **invariant:** a code verifies only for the purpose it was issued for. A
+  login code never proves a signature, and a signing code never signs
+  anyone in.
+
 `auth.resolve` and `auth.email.*` answer only the server: the server's
 plugin proxy refuses `auth.*` to clients (404), and the handlers
 themselves require the server's own dispatch identity
 (`plugin.RequireServer`). `auth.resolve` also refuses the `email`
 provider, since an email identity is proven only by a code.
 
-Brute-force budget per address, enforced in `challengeStore`
+Brute-force budget per address, shared by login and signing codes, enforced in `challengeStore`
 (`plugins/auth/email.go`) and not operator-tunable:
 
 | Bound | Value |

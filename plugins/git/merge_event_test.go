@@ -122,3 +122,103 @@ func TestMerge_PublishesGitChangedOnlyWhenLanded(t *testing.T) {
 		t.Errorf("events after rejected push = %d, want 0", n)
 	}
 }
+
+func callPublish(srv *server, req map[string]any) (map[string]any, error) {
+	body, _ := json.Marshal(req)
+	out, err := srv.publish(context.Background(), body)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	_ = json.Unmarshal(out, &m)
+	return m, nil
+}
+
+func headOf(t *testing.T, dir string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TestPublish_EventFiresOnlyWhenLanded proves git.publish fires git.changed
+// once for a landed publish and never for moved, trunk_moved, conflict, a
+// missing expect_head or a rejected push, and that the old merge handler
+// still answers its original shape.
+func TestPublish_EventFiresOnlyWhenLanded(t *testing.T) {
+	origin, srv, fired := eventFixture(t)
+	wtPath := func(wt string) string {
+		ws, err := srv.repo.Worktrees()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range ws {
+			if w.ID == wt {
+				return w.Path
+			}
+		}
+		return ""
+	}
+	draftHead := func(wt string) string { return headOf(t, wtPath(wt)) }
+
+	// Missing expect_head is an error and fires nothing.
+	a, _ := srv.repo.Write("", "a.md", []byte("a\n"), "ann", "ann@x", "Add a")
+	if _, err := callPublish(srv, map[string]any{"worktree": a.Worktree}); err == nil {
+		t.Fatal("publish without expect_head succeeded")
+	}
+	// moved: no event.
+	if res, err := callPublish(srv, map[string]any{"worktree": a.Worktree, "expect_head": "0000000000000000000000000000000000000000"}); err != nil || res["status"] != "moved" {
+		t.Fatalf("moved = %v err=%v", res, err)
+	}
+	// trunk_moved: no event.
+	if res, err := callPublish(srv, map[string]any{"worktree": a.Worktree, "expect_head": draftHead(a.Worktree), "expect_trunk": "0000000000000000000000000000000000000000"}); err != nil || res["status"] != "trunk_moved" {
+		t.Fatalf("trunk_moved = %v err=%v", res, err)
+	}
+	if n := fired.Load(); n != 0 {
+		t.Fatalf("events after refusals = %d, want 0", n)
+	}
+	// Landed: one event, draft deleted by default.
+	res, err := callPublish(srv, map[string]any{"worktree": a.Worktree, "expect_head": draftHead(a.Worktree), "message": "Publish: Add a"})
+	if err != nil || res["status"] != "published" {
+		t.Fatalf("publish = %v err=%v", res, err)
+	}
+	if n := fired.Load(); n != 1 {
+		t.Fatalf("events after publish = %d, want 1", n)
+	}
+	if wtPath(a.Worktree) != "" {
+		t.Error("draft kept after publish")
+	}
+
+	// Conflict: no event.
+	x, _ := srv.repo.Write("", "README.md", []byte("X\n"), "ann", "ann@x", "Edit X")
+	y, _ := srv.repo.Write("", "README.md", []byte("Y\n"), "bob", "bob@x", "Edit Y")
+	if _, err := callMerge(srv, x.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	fired.Store(0)
+	res, err = callPublish(srv, map[string]any{"worktree": y.Worktree, "expect_head": draftHead(y.Worktree)})
+	if err != nil || res["status"] != "conflict" {
+		t.Fatalf("conflict = %v err=%v", res, err)
+	}
+	if n := fired.Load(); n != 0 {
+		t.Errorf("events after conflict = %d, want 0", n)
+	}
+
+	// Rejected push: error, no event.
+	c, _ := srv.repo.Write("", "c.md", []byte("c\n"), "cy", "cy@x", "Add c")
+	hook := "#!/bin/sh\nwhile read old new ref; do\n  if [ \"$ref\" = refs/heads/main ]; then exit 1; fi\ndone\n"
+	if err := os.MkdirAll(filepath.Join(origin, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(origin, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := callPublish(srv, map[string]any{"worktree": c.Worktree, "expect_head": draftHead(c.Worktree)}); err == nil || !strings.Contains(err.Error(), "did not land") {
+		t.Fatalf("rejected push err = %v", err)
+	}
+	if n := fired.Load(); n != 0 {
+		t.Errorf("events after rejected push = %d, want 0", n)
+	}
+}

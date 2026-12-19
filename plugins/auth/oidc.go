@@ -181,8 +181,10 @@ func (d *oidcDriver) Describe() Connection {
 // eventual exchange to pkceVerifier with an S256 challenge. redirectURL
 // is the server-supplied callback URL for this flow (the server owns
 // OAUTH_REDIRECT_BASE); it rides a per-call copy so concurrent logins
-// never race on shared config.
-func (d *oidcDriver) AuthCodeURL(state, pkceVerifier, redirectURL string) (string, error) {
+// never race on shared config. fresh asks the provider to authenticate the
+// person again whatever session it holds (prompt=login, max_age=0); whether it
+// did is known only from the ID token's auth_time.
+func (d *oidcDriver) AuthCodeURL(state, pkceVerifier, redirectURL string, fresh bool) (string, error) {
 	if !d.ready {
 		return "", fmt.Errorf("%s: %s", d.name, d.problem)
 	}
@@ -191,7 +193,11 @@ func (d *oidcDriver) AuthCodeURL(state, pkceVerifier, redirectURL string) (strin
 	}
 	cfg := d.oauthCfg
 	cfg.RedirectURL = redirectURL
-	return cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(pkceVerifier)), nil
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(pkceVerifier)}
+	if fresh {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	}
+	return cfg.AuthCodeURL(state, opts...), nil
 }
 
 // Exchange swaps code for tokens, verifies the ID token, and returns the
@@ -265,7 +271,11 @@ func (d *oidcDriver) identityFromClaims(tokenSubject string, claims map[string]a
 			return VerifiedIdentity{}, fmt.Errorf("%s: email not verified with provider", d.name)
 		}
 	}
+	// A missing or non-numeric auth_time stays 0: reported as unknown, never
+	// guessed. Sign-in does not need it.
+	authTime, _ := claims["auth_time"].(float64)
 	return VerifiedIdentity{
+		AuthTime:      int64(authTime),
 		Provider:      d.name,
 		Subject:       subject,
 		Email:         email,

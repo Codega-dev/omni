@@ -110,6 +110,7 @@ is the bytes the handler returned.
 | `p.Handle(name, fn)` | Register a reverse-RPC handler (`POST /plugin/<name>`) |
 | `p.Tool(name, desc, schema, fn)` | `Handle` plus an advertisement the omni MCP endpoint lists as a tool (opt-in) |
 | `p.ToolReadOnly(name, desc, schema, fn)` | `p.Tool` marked read-only (touches nothing) |
+| `plugin.RequireFreshSignIn(ctx, maxAge)` | The caller's identity if they signed in again for this call, else a `FRESH_SIGN_IN_REQUIRED` refusal |
 | `p.HandlerMode` | `ModeLoadBalance` (default) or `ModeExclusive` (sole owner) |
 | `p.OnEvent(field, filter, handler)` | Subscribe to an engine subscription field |
 | `p.Query / p.Mutate(ctx, q, vars, &out)` | Typed-decoded GraphQL query / mutation |
@@ -274,6 +275,8 @@ type Identity struct {
     GroupIDs []string // the caller's group memberships
     BillingGroupID string // the group whose quota gates this caller ("" = none)
     Kind     string   // "human" | "plugin" | "service" (Users.kind; see Auth & identity "Service accounts")
+    AuthTime   int64  // when the caller signed in again for this call, Unix seconds; 0 = they did not
+    AuthMethod string // how: "oidc" | "email"; "" = they did not
 }
 
 CallerToken string // a delegated token for Identity, minted for this one request;
@@ -311,6 +314,32 @@ context**, never from the client-supplied body. The shape mirrors a JWT claim se
 typed invariant on `pluginproto.Identity`: trust the envelope, re-check nothing, and
 never trust the body. The git example does exactly this — it derives the commit
 author from `IdentityFromContext`, not from a field the client sent.
+
+### Requiring a fresh sign-in
+
+A handler that records something in a person's name can require that they signed in again for this
+very call:
+
+```go
+p.Handle("docs.approve", func(ctx context.Context, body []byte) ([]byte, error) {
+    id, err := plugin.RequireFreshSignIn(ctx, 5*time.Minute)
+    if err != nil {
+        return nil, err // FRESH_SIGN_IN_REQUIRED
+    }
+    // id.UserID signed in at time.Unix(id.AuthTime, 0), by id.AuthMethod.
+})
+```
+
+- **What the client does.** On `FRESH_SIGN_IN_REQUIRED` it runs the fresh sign-in and repeats the
+  call with the signing proof in the `X-Omni-Signing-Proof` header ([Auth & identity](auth-and-identity.md)
+  "Fresh sign-in: the signing proof").
+- **What the plugin sees.** Only `AuthTime` and `AuthMethod`. The server checks the proof and uses it
+  up before the handler runs, and never relays it. A proof buys one call, so a handler that signs
+  several things takes them in one request. If that call fails, the person signs in again.
+- **Where it works.** `POST /plugin/<handler>` from a person's own client. A call over MCP, from
+  another plugin (`AsCaller` included) or from the server never carries a fresh sign-in.
+- **Older servers** leave the fields empty, so the handler refuses.
+- **Tests.** `plugin.WithIdentity` fabricates the fields for a handler under test.
 
 ### Acting as the caller
 
@@ -367,7 +396,8 @@ Two registration modes (`p.HandlerMode`):
   `ModeExclusive`.
 
 HTTP status mapping the caller sees: no plugin registered → **503**; handler timed
-out → **504**; the plugin returned an error → **502**; other → **500**.
+out → **504**; the plugin returned an error → **502**; a signing proof was refused → **403**
+(**503** when it could not be checked); other → **500**.
 
 ### Approval before work
 

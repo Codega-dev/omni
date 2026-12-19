@@ -16,7 +16,9 @@ import (
 )
 
 // Drafts is the wiki plugin's draft dialog: heading plus a push-only
-// detail scope (the host pushes the draft row) with publish / discard.
+// detail scope (the host pushes the draft's details: the wiki.draft.details
+// answer, or a wiki.drafts.list row) with its creator, assignee, times,
+// pages, error count and comments, and publish / discard.
 type Drafts struct{}
 
 // Build lays out this widget's initial child tree. Garnish reads and
@@ -30,8 +32,42 @@ func (drafts *Drafts) Build() {
 	wiki_drafts_detail.SetLayout(layout.NewVerticalLayout(theme.Active().Tokens.Space(1)))
 	wiki_drafts_name := inputs.NewLabel("wiki-drafts-name", "")
 	wiki_drafts_detail.AddChild(wiki_drafts_name)
+	wiki_drafts_people := inputs.NewContainer("wiki-drafts-people")
+	wiki_drafts_people.SetLayout(layout.NewHorizontalLayout(theme.Active().Tokens.Space(1)))
+	wiki_drafts_creator_caption := inputs.NewLabel("wiki-drafts-creator-caption", "Created by")
+	wiki_drafts_people.AddChild(wiki_drafts_creator_caption)
+	wiki_drafts_creator := inputs.NewLabel("wiki-drafts-creator", "")
+	wiki_drafts_people.AddChild(wiki_drafts_creator)
+	wiki_drafts_assignee_caption := inputs.NewLabel("wiki-drafts-assignee-caption", "Assigned to")
+	wiki_drafts_people.AddChild(wiki_drafts_assignee_caption)
+	wiki_drafts_assignee := inputs.NewLabel("wiki-drafts-assignee", "")
+	wiki_drafts_people.AddChild(wiki_drafts_assignee)
+	wiki_drafts_detail.AddChild(wiki_drafts_people)
+	wiki_drafts_times := inputs.NewContainer("wiki-drafts-times")
+	wiki_drafts_times.SetLayout(layout.NewHorizontalLayout(theme.Active().Tokens.Space(1)))
+	wiki_drafts_created_caption := inputs.NewLabel("wiki-drafts-created-caption", "Created")
+	wiki_drafts_times.AddChild(wiki_drafts_created_caption)
+	wiki_drafts_created := inputs.NewLabel("wiki-drafts-created", "")
+	wiki_drafts_times.AddChild(wiki_drafts_created)
+	wiki_drafts_updated_caption := inputs.NewLabel("wiki-drafts-updated-caption", "Last changed")
+	wiki_drafts_times.AddChild(wiki_drafts_updated_caption)
+	wiki_drafts_updated := inputs.NewLabel("wiki-drafts-updated", "")
+	wiki_drafts_times.AddChild(wiki_drafts_updated)
+	wiki_drafts_detail.AddChild(wiki_drafts_times)
+	wiki_drafts_pages_caption := inputs.NewLabel("wiki-drafts-pages-caption", "Pages")
+	wiki_drafts_detail.AddChild(wiki_drafts_pages_caption)
 	wiki_drafts_pages := inputs.NewLabel("wiki-drafts-pages", "")
 	wiki_drafts_detail.AddChild(wiki_drafts_pages)
+	wiki_drafts_errors_caption := inputs.NewLabel("wiki-drafts-errors-caption", "New errors")
+	wiki_drafts_detail.AddChild(wiki_drafts_errors_caption)
+	wiki_drafts_errors := inputs.NewLabel("wiki-drafts-errors", "")
+	wiki_drafts_detail.AddChild(wiki_drafts_errors)
+	wiki_drafts_check_error := inputs.NewLabel("wiki-drafts-check-error", "")
+	wiki_drafts_detail.AddChild(wiki_drafts_check_error)
+	wiki_drafts_comments_caption := inputs.NewLabel("wiki-drafts-comments-caption", "Comments")
+	wiki_drafts_detail.AddChild(wiki_drafts_comments_caption)
+	wiki_drafts_comments := inputs.NewLabel("wiki-drafts-comments", "")
+	wiki_drafts_detail.AddChild(wiki_drafts_comments)
 	wiki_drafts_actions := inputs.NewContainer("wiki-drafts-actions")
 	wiki_drafts_actions.SetLayout(layout.NewHorizontalLayout(theme.Active().Tokens.Space(1)))
 	wiki_drafts_publish := inputs.NewButton("wiki-drafts-publish", "Publish")
@@ -57,7 +93,8 @@ func (drafts *Drafts) draftDiscard() {}
 // DraftsBindings is the data half: push-only record scope plus controller
 // command wires. See SearchBindings in the search plugin's
 // search.glimmer.go for the format contract. Keep SenderIDs in sync with
-// the Subscribe calls above.
+// the Subscribe calls above. "errors" is null for a draft that could not be
+// checked, so its label stays empty (never "0"); "error" then says why.
 const DraftsBindings = `{
   "Records": [
     {
@@ -65,7 +102,14 @@ const DraftsBindings = `{
       "Table": "",
       "Fields": [
         {"Target": "wiki-drafts-name", "Column": "name"},
-        {"Target": "wiki-drafts-pages", "Column": "pages"}
+        {"Target": "wiki-drafts-creator", "Column": "creator"},
+        {"Target": "wiki-drafts-assignee", "Column": "assignee"},
+        {"Target": "wiki-drafts-created", "Column": "created"},
+        {"Target": "wiki-drafts-updated", "Column": "updated"},
+        {"Target": "wiki-drafts-pages", "Column": "pages"},
+        {"Target": "wiki-drafts-errors", "Column": "errors"},
+        {"Target": "wiki-drafts-check-error", "Column": "error"},
+        {"Target": "wiki-drafts-comments", "Column": "comments_text"}
       ]
     }
   ],

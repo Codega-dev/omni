@@ -29,10 +29,18 @@ type Page struct {
 
 // PageNode is one entry in the sidebar tree returned to clients.
 type PageNode struct {
-	Slug     string      `json:"slug"`
-	Title    string      `json:"title"`
-	Weight   float64     `json:"weight,omitempty"`
-	Children []*PageNode `json:"children,omitempty"`
+	Slug   string  `json:"slug"`
+	Title  string  `json:"title"`
+	Weight float64 `json:"weight,omitempty"`
+	// Hidden marks a page or folder whose front matter hides it from the
+	// menu. It appears only in the editor view of the tree (BuildTreeFor with
+	// includeHidden); the served tree leaves hidden pages out.
+	Hidden bool `json:"hidden,omitempty"`
+	// Collapsed is set on folder nodes that start collapsed, which is every
+	// folder unless its page says bookCollapseSection: false. Absent on pages
+	// and on folders that start open.
+	Collapsed bool        `json:"collapsed,omitempty"`
+	Children  []*PageNode `json:"children,omitempty"`
 }
 
 // ParsePage parses raw markdown file content into a Page.
