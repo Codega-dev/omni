@@ -60,8 +60,10 @@ instead at omni's 50 MB upload limit for one file.
 
 Exports are content-addressed per group: a file is stored as
 `<sha256><extension>` in the group's root `.git-export` folder, so the same
-image uploads once per group and later exports reuse the row for 6 days
-(exports are swept 7 days after upload, and a later read exports again).
+image uploads once per group and later exports reuse the row for 6 days.
+Exports live 7 days: an hourly sweep deletes every copy older than that,
+and a later read exports again. A delete that fails is skipped and retried
+on the next sweep.
 
 ### Who may read a file's bytes
 
@@ -91,8 +93,10 @@ one `<action> <resource>` grant per line, announced at registration and recorded
 
 The `file_id` and export paths need `read files`, `write files`,
 `read folders` and `write folders` on top of the `write channel:git.changed`
-grant. A new grant takes effect only after an operator approves the
-AccessRequests ticket the server files for the changed manifest.
+grant, and the hourly sweep that deletes export copies older than 7 days
+holds `delete files`. A new grant takes effect only after an operator
+approves the AccessRequests ticket the server files for the changed
+manifest.
 
 ## See also
 
