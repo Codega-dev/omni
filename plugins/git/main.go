@@ -175,6 +175,26 @@ func main() {
 	// (e.g. the wiki plugin) refresh on real changes without polling.
 	go pullLoop(ctx, p, repo, pullInterval(cfg))
 
+	// Sweep expired exports: one sweep at startup, then every hour until
+	// the plugin's context ends. Runs in its own goroutine so startup is
+	// never blocked on Files storage.
+	go func() {
+		for {
+			n, err := sweepExports(ctx, srv.files, time.Now())
+			if err != nil {
+				log.Printf("git plugin: export sweep: %v", err)
+			}
+			if n > 0 {
+				log.Printf("git plugin: export sweep deleted %d row(s)", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+
 	log.Printf("git plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("git plugin: %v", err)

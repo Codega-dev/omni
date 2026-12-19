@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,12 +30,22 @@ type fileMeta struct {
 }
 
 // fileStore is the Files-storage surface the handlers use: read a row's
-// metadata, pull its bytes, and export bytes into a group's storage.
+// metadata, pull its bytes, export bytes into a group's storage, list
+// the export rows of every group, and delete an export row.
 // The production implementation is pluginFileStore; tests use a fake.
 type fileStore interface {
 	meta(ctx context.Context, id string) (fileMeta, error)
 	fetch(ctx context.Context, id string, size int64) ([]byte, error)
 	export(ctx context.Context, groupID, filename, mime string, data []byte) (string, error)
+	listExports(ctx context.Context) ([]exportRow, error)
+	deleteExport(ctx context.Context, id string) error
+}
+
+// exportRow is one row in a group's .git-export folder as the sweep sees
+// it: the row id and when its bytes were uploaded.
+type exportRow struct {
+	ID         string
+	UploadedAt time.Time
 }
 
 // callerMayAccess enforces the caller rule for a file's group: a caller
@@ -87,13 +98,15 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// exportFolderName is the per-group root folder exports land in, and
-// exportReuseWindow is how long an exported row is reused: exports are
-// swept 7 days after upload (task omni-git-export-sweep), so answering
-// only rows younger than 6 days leaves every answered id a day to be
-// downloaded.
+// exportFolderName is the per-group root folder exports land in,
+// exportLife is how long an exported copy lives before the sweep
+// (sweepExports) deletes it, and exportReuseWindow is how long an
+// exported row is reused: the sweep deletes copies 7 days after upload,
+// so answering only rows younger than 6 days leaves every answered id a
+// day before the next sweep would take it.
 const (
 	exportFolderName  = ".git-export"
+	exportLife        = 7 * 24 * time.Hour
 	exportReuseWindow = 6 * 24 * time.Hour
 )
 
@@ -275,4 +288,84 @@ func (f pluginFileStore) exportFolder(ctx context.Context, groupID string) (stri
 // bytes share one row per group.
 func exportName(path string, data []byte) string {
 	return sha256Hex(data) + strings.ToLower(filepath.Ext(path))
+}
+
+// sweepExports deletes every .git-export row older than exportLife
+// before now — the copies git.export stopped reusing — and answers how
+// many it deleted. A failed delete is skipped and the sweep goes on with
+// the rest; the failures are joined into the returned error, and the
+// count covers only successful deletes.
+func sweepExports(ctx context.Context, fs fileStore, now time.Time) (int, error) {
+	rows, err := fs.listExports(ctx)
+	if err != nil {
+		return 0, err
+	}
+	cutoff := now.Add(-exportLife)
+	var errs []error
+	deleted := 0
+	for _, row := range rows {
+		if !row.UploadedAt.Before(cutoff) {
+			continue
+		}
+		if err := fs.deleteExport(ctx, row.ID); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		deleted++
+	}
+	return deleted, errors.Join(errs...)
+}
+
+// listExports returns every row in every group's .git-export folder
+// with its id and upload time.
+func (f pluginFileStore) listExports(ctx context.Context) ([]exportRow, error) {
+	var res struct {
+		Folders []struct {
+			ID      string `json:"id"`
+			GroupID string `json:"groupId"`
+		} `json:"folders"`
+	}
+	if err := f.p.Query(ctx,
+		`query($n: String!, $r: Boolean!) { folders(filter: {name: {_eq: $n}, parentId: {_eq: $r}}) { id groupId } }`,
+		map[string]any{"n": exportFolderName, "r": true}, &res); err != nil {
+		return nil, fmt.Errorf("git: list export folders: %w", err)
+	}
+	var rows []exportRow
+	for _, folder := range res.Folders {
+		var ex struct {
+			Files []struct {
+				ID         string `json:"id"`
+				UploadedAt string `json:"uploadedAt"`
+			} `json:"files"`
+		}
+		if err := f.p.Query(ctx,
+			`query($f: UUID!) { files(filter: {folderId: {_eq: $f}, confirmedAt: {_is_null: false}}) { id uploadedAt } }`,
+			map[string]any{"f": folder.ID}, &ex); err != nil {
+			return nil, fmt.Errorf("git: list export rows %s: %w", folder.ID, err)
+		}
+		for _, file := range ex.Files {
+			uploadedAt, err := time.Parse(time.RFC3339, file.UploadedAt)
+			if err != nil {
+				return nil, fmt.Errorf("git: export row %s uploadedAt %q: %w", file.ID, file.UploadedAt, err)
+			}
+			rows = append(rows, exportRow{ID: file.ID, UploadedAt: uploadedAt})
+		}
+	}
+	return rows, nil
+}
+
+// deleteExport deletes one row by id.
+func (f pluginFileStore) deleteExport(ctx context.Context, id string) error {
+	var res struct {
+		DeleteFiles *bool `json:"deleteFiles"`
+	}
+	if err := f.p.Mutate(ctx,
+		`mutation($id: ID!) { deleteFiles(id: $id) }`,
+		map[string]any{"id": id}, &res); err != nil {
+		return fmt.Errorf("git: delete export %s: %w", id, err)
+	}
+	if res.DeleteFiles == nil || !*res.DeleteFiles {
+		return fmt.Errorf("git: delete export %s: not deleted", id)
+	}
+	return nil
 }
