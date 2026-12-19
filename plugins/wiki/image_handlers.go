@@ -87,9 +87,9 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	draft := strings.TrimSpace(req.Draft)
 	dir := path.Dir(repoPath)
 	base := path.Base(repoPath)
-	prefix := ""
+	prefix := "images/"
 	if strings.HasPrefix(req.Ref, "/") {
-		prefix = "/"
+		prefix = "/images/"
 	}
 	for n := 0; n < maxImageNameTries; n++ {
 		candidate := path.Join(dir, images.NumberedName(base, n))
