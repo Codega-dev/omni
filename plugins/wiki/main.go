@@ -158,6 +158,11 @@ func main() {
 		srv.gitAt = func(worktree string) (draftStore, error) {
 			return backend.NewGitContentSource(endpoint, apiKey, worktree)
 		}
+		gitSrc, err := backend.NewGitContentSource(endpoint, apiKey, "")
+		if err != nil {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		srv.imgGit = gitSrc
 	}
 
 	log.Printf("wiki plugin: loading pages ...")

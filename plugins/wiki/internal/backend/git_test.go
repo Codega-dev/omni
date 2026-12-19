@@ -2,8 +2,10 @@ package backend
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,6 +76,25 @@ func (s *gitStub) handler() http.Handler {
 			wt = "ada-forked-doc"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"worktree": wt, "commit": "abc123"})
+	})
+	mux.HandleFunc("/plugin/git.stat", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		content, ok := s.files[req.Path]
+		if !ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{"exists": false})
+			return
+		}
+		sum := sha256.Sum256([]byte(content))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"exists": true,
+			"size":   len(content),
+			"sha256": fmt.Sprintf("%x", sum),
+		})
 	})
 	mux.HandleFunc("/plugin/git.remove", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true}`))
@@ -179,6 +200,60 @@ func TestGit_WriteForwardsIdentity(t *testing.T) {
 	}
 	if stub.writes[0]["author_name"] != "ada" || stub.writes[0]["author_email"] != "ada@example.com" {
 		t.Errorf("author fields = %v", stub.writes[0])
+	}
+}
+
+// TestGit_WriteFileSendsFileID proves an upload-backed write sends the Files
+// id instead of bytes, forwards the author, and answers the forked worktree.
+func TestGit_WriteFileSendsFileID(t *testing.T) {
+	stub := &gitStub{}
+	src := testGitSource(t, stub)
+	ctx := plugin.WithIdentity(context.Background(), plugin.Identity{
+		UserID: "u-1", Email: "ada@example.com",
+	})
+	wt, err := src.WriteFile(ctx, "", "images/x.png", "f1", "Add image images/x.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wt != "ada-forked-doc" {
+		t.Errorf("worktree = %q, want the forked id", wt)
+	}
+	if len(stub.writes) != 1 {
+		t.Fatalf("writes = %d, want 1", len(stub.writes))
+	}
+	w := stub.writes[0]
+	if w["file_id"] != "f1" || w["path"] != "images/x.png" || w["message"] != "Add image images/x.png" {
+		t.Errorf("write body = %v", w)
+	}
+	if _, ok := w["content_b64"]; ok {
+		t.Errorf("file_id write also sent content_b64: %v", w)
+	}
+	if w["author_name"] != "ada" || w["author_email"] != "ada@example.com" {
+		t.Errorf("author fields = %v", w)
+	}
+}
+
+// TestGit_Stat proves a present file reports its sha256 and a missing one
+// reports exists=false without an error.
+func TestGit_Stat(t *testing.T) {
+	stub := &gitStub{files: map[string]string{"a.md": "hello"}}
+	src := testGitSource(t, stub)
+	ctx := context.Background()
+
+	exists, sum, err := src.Stat(ctx, "", "a.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256([]byte("hello")))
+	if !exists || sum != want {
+		t.Errorf("stat = (%v, %q), want (true, %q)", exists, sum, want)
+	}
+	exists, sum, err = src.Stat(ctx, "", "nope.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists || sum != "" {
+		t.Errorf("missing stat = (%v, %q), want (false, \"\")", exists, sum)
 	}
 }
 
