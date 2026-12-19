@@ -9,6 +9,7 @@ invoke wiki.draft.pages
 invoke wiki.draft.comments
 invoke wiki.draft.comment
 invoke wiki.views.describe
+invoke wiki.image.read
 
 [wiki_editor]
 invoke wiki.*

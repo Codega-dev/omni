@@ -112,6 +112,96 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	return nil, fmt.Errorf("wiki: image %s: no free name", req.Ref)
 }
 
+// imageReadGit is the slice of the git backend an image read needs beyond
+// imageSave's: Export turns a repository file into a Files row id without
+// sending any byte over the plugin channel.
+type imageReadGit interface {
+	imageGit
+	Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error)
+}
+
+// imageRead answers a Files id for a page image, from the default branch or
+// a draft. The page's file path is its slug plus ".md", so no page lookup is
+// needed and a page that exists only in a draft can still resolve its images.
+//
+// The request names the page (slug), the markdown reference the page uses
+// (ref, images/<name> or /images/<name>) and, optionally, a draft worktree.
+// Only references images.ResolveRef accepts are exported. The export lands in
+// the caller's billing group when it has one, else the first of its groups in
+// sorted order, so the caller can download it and repeated reads hit the same
+// export. The answer is the resolved path and file_id, or { path, missing:
+// true } when the image is absent. The caller then reads it through Files
+// (filesDownloadURL) as the user.
+//
+// **Requires:** the git backend; an identity naming at least one group.
+func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Slug  string `json:"slug"`
+		Ref   string `json:"ref"`
+		Draft string `json:"draft"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Slug) == "" {
+		return nil, fmt.Errorf("wiki: slug is required")
+	}
+	if s.imgGit == nil {
+		return nil, errors.New("wiki: images require the git backend")
+	}
+	git, ok := s.imgGit.(imageReadGit)
+	if !ok {
+		return nil, errors.New("wiki: images require the git backend")
+	}
+	repoPath, err := images.ResolveRef(req.Slug+".md", req.Ref)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
+	}
+	group, err := callerReadGroup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fileID, missing, err := git.Export(ctx, strings.TrimSpace(req.Draft), repoPath, group)
+	if err != nil {
+		return nil, err
+	}
+	if missing {
+		return json.Marshal(struct {
+			Path    string `json:"path"`
+			Missing bool   `json:"missing"`
+		}{repoPath, true})
+	}
+	return json.Marshal(struct {
+		Path   string `json:"path"`
+		FileID string `json:"file_id"`
+	}{repoPath, fileID})
+}
+
+// callerReadGroup chooses the group an image export lands in: the caller's
+// billing group when it has one, else the smallest of its groups, so the
+// caller can download the export and repeated reads reuse the same row. The
+// server's group resolver hands a plugin caller every group, so the handler
+// derives the group from the user's identity itself.
+func callerReadGroup(ctx context.Context) (string, error) {
+	id, _ := plugin.IdentityFromContext(ctx)
+	if g := strings.TrimSpace(id.BillingGroupID); g != "" {
+		return g, nil
+	}
+	best := ""
+	for _, g := range id.GroupIDs {
+		if g == "" {
+			continue
+		}
+		if best == "" || g < best {
+			best = g
+		}
+	}
+	if best == "" {
+		return "", errors.New("wiki: no group to read the image into")
+	}
+	return best, nil
+}
+
 // imageAnswer marshals imageSave's reply. ref is the request's prefix plus the
 // saved name, so the page links to the file that actually landed.
 func imageAnswer(draft, path, ref string, written bool) ([]byte, error) {

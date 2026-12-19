@@ -31,6 +31,22 @@ plugin for storage, with the server authenticating the hop.
   file already has front matter (send it as `source`); the content must
   be non-empty. A body that opens with `---` in a file with no front matter is
   written as is and may read back as front matter (known ambiguity).
+- `wiki.image.read { slug, ref, draft? }` -> `{ path, file_id }` or
+  `{ path, missing: true }` — answer a Files id for a page image, from the
+  default branch or the draft named by `draft`. The page's file path is its
+  slug plus `.md`, so no page lookup is needed and a page that exists only in
+  a draft still resolves its images. `ref` is the markdown image reference
+  (`images/x.png` resolves beside the page, e.g. `dept/images/x.png` for
+  `dept/page`; `/images/x.png` resolves under `static/images/`) and only
+  references `images.ResolveRef` accepts are exported, so no other repository
+  file is served. The file is copied into Files storage through the git
+  plugin's `git.export`, which picks the caller's billing group when it has
+  one and otherwise the first of its groups in sorted order, so the caller can
+  download it and repeated reads reuse the same export. No image byte crosses
+  the plugin channel: the caller reads the bytes with `filesDownloadURL(file_id)`
+  as the user. A path that does not exist answers `{ path, missing: true }`.
+  Requires the git backend. Readers may call it: `wiki_reader` holds
+  `invoke wiki.image.read`.
 - `wiki.image.save { slug, ref, file_id, draft? }` ->
   `{ draft, path, ref, written }` — commit an uploaded image into the draft,
   numbering the name on a clash. The caller uploads the bytes to Files

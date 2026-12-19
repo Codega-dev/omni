@@ -61,11 +61,34 @@ type fakeImageWrite struct {
 	worktree, path, fileID, message string
 }
 
+// fakeImageExport records one Export call.
+type fakeImageExport struct {
+	worktree, path, groupID string
+}
+
 // fakeImageGit is an in-memory imageGit: a draft-scoped path→content map that
 // forks "wt-fork" off the default worktree on the first write, like git.
 type fakeImageGit struct {
-	files  map[string][]byte
-	writes []fakeImageWrite
+	files     map[string][]byte
+	writes    []fakeImageWrite
+	exports   []fakeImageExport
+	exportID  string
+	missing   bool
+	exportErr error
+}
+
+func (f *fakeImageGit) Export(_ context.Context, worktree, path, groupID string) (string, bool, error) {
+	f.exports = append(f.exports, fakeImageExport{worktree, path, groupID})
+	if f.exportErr != nil {
+		return "", false, f.exportErr
+	}
+	if f.missing {
+		return "", true, nil
+	}
+	if f.exportID != "" {
+		return f.exportID, false, nil
+	}
+	return "file:" + path, false, nil
 }
 
 func (f *fakeImageGit) Stat(_ context.Context, _, path string) (bool, string, error) {
@@ -280,5 +303,147 @@ func TestImageSave_UnknownPage(t *testing.T) {
 	}
 	if len(git.writes) != 0 {
 		t.Errorf("wrote %+v", git.writes)
+	}
+}
+
+// callRead runs imageRead as the given caller and decodes its answer.
+func callRead(t *testing.T, s *server, id plugin.Identity, req any) map[string]any {
+	t.Helper()
+	out := callHandler(t, func(ctx context.Context, body []byte) ([]byte, error) {
+		return s.imageRead(plugin.WithIdentity(ctx, id), body)
+	}, req)
+	var resp map[string]any
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestImageRead_AnswersFileID(t *testing.T) {
+	git := &fakeImageGit{exportID: "f-read"}
+	s := imageServer(t, uploadFiles(png1x1(t)), git)
+
+	resp := callRead(t, s, plugin.Identity{UserID: "u-1", GroupIDs: []string{"g1"}},
+		map[string]any{"slug": "dept/page", "ref": "images/x.png"})
+	if resp["path"] != "dept/images/x.png" || resp["file_id"] != "f-read" {
+		t.Errorf("answer = %v", resp)
+	}
+	if len(git.exports) != 1 {
+		t.Fatalf("exports = %+v, want one", git.exports)
+	}
+	e := git.exports[0]
+	if e.path != "dept/images/x.png" || e.groupID != "g1" || e.worktree != "" {
+		t.Errorf("export = %+v", e)
+	}
+}
+
+func TestImageRead_DraftScoped(t *testing.T) {
+	git := &fakeImageGit{exportID: "f-draft"}
+	s := imageServer(t, uploadFiles(png1x1(t)), git)
+
+	resp := callRead(t, s, plugin.Identity{UserID: "u-1", GroupIDs: []string{"g1"}},
+		map[string]any{"slug": "dept/page", "ref": "images/x.png", "draft": "wt-d"})
+	if resp["path"] != "dept/images/x.png" || resp["file_id"] != "f-draft" {
+		t.Errorf("answer = %v", resp)
+	}
+	if len(git.exports) != 1 || git.exports[0].worktree != "wt-d" {
+		t.Errorf("exports = %+v, want one scoped to wt-d", git.exports)
+	}
+}
+
+func TestImageRead_MissingIsReported(t *testing.T) {
+	git := &fakeImageGit{missing: true}
+	s := imageServer(t, uploadFiles(png1x1(t)), git)
+
+	resp := callRead(t, s, plugin.Identity{UserID: "u-1", GroupIDs: []string{"g1"}},
+		map[string]any{"slug": "dept/page", "ref": "images/x.png"})
+	if resp["missing"] != true || resp["path"] != "dept/images/x.png" {
+		t.Errorf("answer = %v, want missing at dept/images/x.png", resp)
+	}
+	if _, ok := resp["file_id"]; ok {
+		t.Errorf("answer = %v, want no file_id on a missing image", resp)
+	}
+}
+
+func TestImageRead_BillingGroupWins(t *testing.T) {
+	git := &fakeImageGit{exportID: "f-billing"}
+	s := imageServer(t, uploadFiles(png1x1(t)), git)
+
+	callRead(t, s, plugin.Identity{
+		UserID: "u-1", GroupIDs: []string{"g2", "g1"}, BillingGroupID: "g9",
+	}, map[string]any{"slug": "dept/page", "ref": "images/x.png"})
+	if len(git.exports) != 1 || git.exports[0].groupID != "g9" {
+		t.Errorf("exports = %+v, want the billing group g9", git.exports)
+	}
+
+	git.exports = nil
+	callRead(t, s, plugin.Identity{
+		UserID: "u-1", GroupIDs: []string{"g2", "g1"},
+	}, map[string]any{"slug": "dept/page", "ref": "images/x.png"})
+	if len(git.exports) != 1 || git.exports[0].groupID != "g1" {
+		t.Errorf("exports = %+v, want the smallest group g1", git.exports)
+	}
+}
+
+func TestImageRead_RejectsOutsideAndNonImage(t *testing.T) {
+	git := &fakeImageGit{}
+	s := imageServer(t, uploadFiles(png1x1(t)), git)
+	id := plugin.Identity{UserID: "u-1", GroupIDs: []string{"g1"}}
+	for _, ref := range []string{"../../x.png", "images/x.txt", "https://x.test/a.png"} {
+		err := callHandlerErr(t, func(ctx context.Context, body []byte) ([]byte, error) {
+			return s.imageRead(plugin.WithIdentity(ctx, id), body)
+		}, map[string]any{"slug": "dept/page", "ref": ref})
+		if err == nil {
+			t.Errorf("%s: succeeded, want an error", ref)
+		}
+	}
+	if len(git.exports) != 0 {
+		t.Errorf("exports = %+v, want none", git.exports)
+	}
+}
+
+func TestImageRead_ServerBackendRefused(t *testing.T) {
+	s := imageServer(t, uploadFiles(png1x1(t)), nil)
+	err := callHandlerErr(t, func(ctx context.Context, body []byte) ([]byte, error) {
+		return s.imageRead(plugin.WithIdentity(ctx, plugin.Identity{
+			UserID: "u-1", GroupIDs: []string{"g1"},
+		}), body)
+	}, map[string]any{"slug": "dept/page", "ref": "images/x.png"})
+	if err == nil || !strings.Contains(err.Error(), "git backend") {
+		t.Errorf("err = %v, want the git-backend message", err)
+	}
+}
+
+func TestRolesReaderReadsImages(t *testing.T) {
+	roles, err := plugin.LoadRoles("roles.txt")
+	if err != nil {
+		t.Fatalf("LoadRoles: %v", err)
+	}
+	var reader []plugin.Grant
+	for _, r := range roles {
+		if r.Name == "wiki_reader" {
+			reader = r.Grants
+		}
+	}
+	if reader == nil {
+		t.Fatal("no wiki_reader role")
+	}
+	hasRead, hasSave := false, false
+	for _, g := range reader {
+		if g.Action != "invoke" {
+			continue
+		}
+		if g.Resource == "handler:wiki.image.read" {
+			hasRead = true
+		}
+		if g.Resource == "handler:wiki.image.save" {
+			hasSave = true
+		}
+	}
+	if !hasRead {
+		t.Errorf("wiki_reader lacks invoke handler:wiki.image.read: %+v", reader)
+	}
+	if hasSave {
+		t.Errorf("wiki_reader holds invoke handler:wiki.image.save: %+v", reader)
 	}
 }

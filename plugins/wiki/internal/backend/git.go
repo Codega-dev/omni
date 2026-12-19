@@ -199,6 +199,28 @@ func (g *GitContentSource) WriteFile(ctx context.Context, worktree, path, fileID
 	return resp.Worktree, nil
 }
 
+// Export has the git plugin copy path's bytes from worktree into Files
+// storage in groupID (git.export), answering the Files row id. missing
+// reports a path that does not exist in that worktree; no bytes cross the
+// plugin channel.
+func (g *GitContentSource) Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error) {
+	var resp struct {
+		FileID  string `json:"file_id"`
+		Missing bool   `json:"missing"`
+	}
+	if err := g.call(ctx, "git.export", map[string]any{
+		"worktree": worktree,
+		"path":     path,
+		"group_id": groupID,
+	}, &resp); err != nil {
+		return "", false, err
+	}
+	if resp.Missing {
+		return "", true, nil
+	}
+	return resp.FileID, false, nil
+}
+
 func (g *GitContentSource) Delete(ctx context.Context, path string) error {
 	return g.call(ctx, "git.remove", map[string]any{
 		"worktree": g.worktree,

@@ -13,6 +13,7 @@
 //	wiki.page           { slug, draft? }              -> { title, body, path, source, front_matter }
 //	wiki.refresh        {}                            -> { ok: true }
 //	wiki.save           { slug, body | source, remove_front_matter?, draft?, message? } -> { draft }
+//	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
 //	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
@@ -178,6 +179,7 @@ func main() {
 	p.Handle("wiki.refresh", srv.refresh)
 	p.Handle("wiki.save", srv.save)
 	p.Handle("wiki.image.save", srv.imageSave)
+	p.Handle("wiki.image.read", srv.imageRead)
 	p.Handle("wiki.drafts.list", srv.draftsList)
 	p.Handle("wiki.draft.create", srv.draftCreate)
 	p.Handle("wiki.draft.publish", srv.draftPublish)

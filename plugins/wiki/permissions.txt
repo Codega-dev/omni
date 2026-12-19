@@ -6,6 +6,7 @@ invoke handler:git.readdir
 invoke handler:git.read
 invoke handler:git.write
 invoke handler:git.stat
+invoke handler:git.export
 invoke handler:git.remove
 invoke handler:git.worktrees.list
 invoke handler:git.worktrees.create
