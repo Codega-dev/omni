@@ -13,6 +13,7 @@
 //	wiki.page           { slug, draft? }              -> { title, body, path, source, front_matter }
 //	wiki.refresh        {}                            -> { ok: true }
 //	wiki.save           { slug, body | source, remove_front_matter?, draft?, message? } -> { draft }
+//	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
 //	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
 //	wiki.draft.create   { name }                      -> { id, name }
 //	wiki.draft.publish  { draft }                     -> { ok: true }; an error when the
@@ -176,6 +177,7 @@ func main() {
 	p.Handle("wiki.page", srv.page)
 	p.Handle("wiki.refresh", srv.refresh)
 	p.Handle("wiki.save", srv.save)
+	p.Handle("wiki.image.save", srv.imageSave)
 	p.Handle("wiki.drafts.list", srv.draftsList)
 	p.Handle("wiki.draft.create", srv.draftCreate)
 	p.Handle("wiki.draft.publish", srv.draftPublish)
