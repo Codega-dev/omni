@@ -152,7 +152,7 @@ func main() {
 		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
 	}
 
-	srv := &server{src: src, searchClient: sc}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}}
 	if cfg.Backend == "git" {
 		endpoint, apiKey := creds.Endpoint, creds.APIKey
 		srv.gitAt = func(worktree string) (draftStore, error) {

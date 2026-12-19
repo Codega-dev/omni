@@ -38,6 +38,10 @@ type server struct {
 	// reads and comments. Nil on the server backend.
 	gitAt func(worktree string) (draftStore, error)
 
+	// files reads Files uploads for image saves. Nil when the plugin has no
+	// Files access; image.save reports that instead of nil-dereferencing.
+	files fileStore
+
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
 	root   []*wikitree.PageNode
