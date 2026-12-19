@@ -31,6 +31,28 @@ plugin for storage, with the server authenticating the hop.
   file already has front matter (send it as `source`); the content must
   be non-empty. A body that opens with `---` in a file with no front matter is
   written as is and may read back as front matter (known ambiguity).
+- `wiki.image.save { slug, ref, file_id, draft? }` ->
+  `{ draft, path, ref, written }` — commit an uploaded image into the draft,
+  numbering the name on a clash. The caller uploads the bytes to Files
+  storage first (`requestUploadFiles`, PUT, `confirmUploadFiles`) and sends
+  the upload's `file_id` here; no image byte crosses the plugin channel,
+  because the git plugin pulls them from the blob store itself. `ref` is the
+  markdown reference the page will use and must name a file directly under
+  `images/` or `/images/`: `images/x.png` lands beside the page (e.g.
+  `dept/images/x.png` for `dept/page`), `/images/x.png` lands in the shared
+  `static/images/`. PNG, JPEG, GIF and the other image formats `images.Check`
+  accepts are allowed, up to 25 MiB. The upload must be confirmed, belong to
+  one of the caller's groups (the plugin's own key reaches every group, so
+  the handler checks the user's memberships itself), and be within the size
+  limit before anything is fetched. A name already holding the same bytes is
+  reused, not written again (`written` false); a name holding other bytes is
+  saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
+  request's prefix plus the name that landed, so the page links to the file
+  actually saved. Each image is its own commit (`Add image <path>`). The
+  answer's `draft` is the worktree the image landed in, forked off the
+  default branch when the request had none; the page save rides it. Images
+  are not pages, so nothing reloads. Requires the git backend, and only
+  `wiki_editor` (`invoke wiki.*`) may call it.
 - `wiki.draft.publish { draft }` — merge the draft into the default branch and
   push it. A conflict is an error that names the conflicted files; a push that
   did not land is an error too. Either way the draft is kept and the published
