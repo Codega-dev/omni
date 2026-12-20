@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
 )
 
 // File is one tracked file of a tree with its blob id.
@@ -507,3 +508,4 @@ func (v *View) buildExtra() {
 
 // Link returns the link a Ref names.
 func (v *View) Link(r Ref) Link { return v.page(r.From).entry(r) }
+

@@ -139,14 +139,14 @@ func TestHistory_DraftScoped(t *testing.T) {
 // the load path disagree about the format.
 func TestSave_NastyInputSweep(t *testing.T) {
 	bodies := map[string]string{
-		"no frontmatter":           "# Just a heading\n\nBody.\n",
-		"crlf":                     "---\r\ntitle: CRLF\r\n---\r\n# Body\r\n",
-		"unicode":                  "---\ntitle: Ünïcödé 🎉\n---\n# 日本語 body\n",
-		"empty title":              "---\ntitle: \"\"\n---\n# Body\n",
-		"frontmatter only":         "---\ntitle: Bare\n---\n",
-		"long single line":         "---\ntitle: Long\n---\n" + strings.Repeat("word ", 5000) + "\n",
-		"nested dirs in title":     "---\ntitle: a/b/c\n---\n# Body\n",
-		"weight extremes":          "---\ntitle: W\nweight: 999999999\n---\n# Body\n",
+		"no frontmatter":        "# Just a heading\n\nBody.\n",
+		"crlf":                  "---\r\ntitle: CRLF\r\n---\r\n# Body\r\n",
+		"unicode":               "---\ntitle: Ünïcödé 🎉\n---\n# 日本語 body\n",
+		"empty title":           "---\ntitle: \"\"\n---\n# Body\n",
+		"frontmatter only":      "---\ntitle: Bare\n---\n",
+		"long single line":      "---\ntitle: Long\n---\n" + strings.Repeat("word ", 5000) + "\n",
+		"nested dirs in title":  "---\ntitle: a/b/c\n---\n# Body\n",
+		"weight extremes":       "---\ntitle: W\nweight: 999999999\n---\n# Body\n",
 		"tabs and trailing spaces": "---\ntitle:\tSpaced  \n---\n# Body\t\n",
 	}
 	for name, body := range bodies {

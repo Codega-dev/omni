@@ -205,17 +205,17 @@ func TestAnchors(t *testing.T) {
 		"a.md": page("A", strings.Join([]string{
 			"## Local",
 			"[ok](#local)",
-			"[bad](#locl)",                    // one edit away: fix
-			"[gone](#nothing-like-it-at-all)", // no fix
-			"[x](b.md#getting-started)",       // ok
-			"[x](b.md#whats-new)",             // ok: punctuation dropped
-			"[x](b.md#repeat-1)",              // ok: duplicate gets -1
-			"[x](b.md#my-id)",                 // ok: attribute id
-			"[x](b.md#gettingstarted)",        // hyphen tier fix
-			"[x](b.md#not-a-heading)",         // code is not a heading
-			"[x](b.md#)",                      // empty anchor: nothing to check
-			"[asset](data.csv#whatever)",      // anchors of non-pages are not checked
-			"[dec](b.md#getting%2Dstarted)",   // percent-decoded
+			"[bad](#locl)",                       // one edit away: fix
+			"[gone](#nothing-like-it-at-all)",    // no fix
+			"[x](b.md#getting-started)",          // ok
+			"[x](b.md#whats-new)",                // ok: punctuation dropped
+			"[x](b.md#repeat-1)",                 // ok: duplicate gets -1
+			"[x](b.md#my-id)",                    // ok: attribute id
+			"[x](b.md#gettingstarted)",           // hyphen tier fix
+			"[x](b.md#not-a-heading)",            // code is not a heading
+			"[x](b.md#)",                         // empty anchor: nothing to check
+			"[asset](data.csv#whatever)",         // anchors of non-pages are not checked
+			"[dec](b.md#getting%2Dstarted)",      // percent-decoded
 		}, "\n\n")),
 		"data.csv": "x",
 	})
