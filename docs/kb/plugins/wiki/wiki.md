@@ -320,12 +320,17 @@ plugin for storage, with the server authenticating the hop.
   limit before anything is fetched. A name already holding the same bytes is
   reused, not written again (`written` false); a name holding other bytes is
   saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
-  request's prefix plus the name that landed, so the page links to the file
-  actually saved. Each image is its own commit (`Add image <path>`). The
-  answer's `draft` is the worktree the image landed in, forked off the
-  default branch when the request had none; the page save rides it. Images
-  are not pages, so nothing reloads. Requires the git backend, and only
-  `wiki_editor` (`invoke wiki.*`) may call it.
+   request's prefix plus the name that landed, so the page links to the file
+   actually saved. Each image is its own commit (`Add image <path>`). The
+   answer's `draft` is the worktree the image landed in, forked off the
+   default branch when the request had none; the page save rides it. Images
+   are not pages, so nothing reloads. Requires the git backend, and only
+   `wiki_editor` (`invoke wiki.*`) may call it.
+   The upload itself goes into the caller's `.wiki-images/uploads` group
+   folder, and the save copies the bytes into git and leaves the upload in
+   place. An hourly sweep, which also runs once at startup, then deletes
+   staging rows older than 1 day, so the staging folder holds an upload for
+   1 day. The sweep needs the `delete files` grant.
 - `wiki.refresh {}` — rebuild from the backend now.
 
 There is no API key to manage: the plugin runs on the server's host and

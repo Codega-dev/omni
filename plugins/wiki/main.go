@@ -270,6 +270,26 @@ func main() {
 		go srv.retryInitialLoad(ctx)
 	}
 
+	// Sweep expired staging uploads: one sweep at startup, then every hour
+	// until the plugin's context ends. Runs in its own goroutine so startup
+	// is never blocked on Files storage.
+	go func() {
+		for {
+			n, err := sweepStaging(ctx, pluginFileStore{p: p}, time.Now())
+			if err != nil {
+				log.Printf("wiki plugin: staging sweep: %v", err)
+			}
+			if n > 0 {
+				log.Printf("wiki plugin: staging sweep deleted %d row(s)", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+
 	log.Printf("wiki plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("wiki plugin: %v", err)

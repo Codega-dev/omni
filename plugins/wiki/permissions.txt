@@ -26,6 +26,9 @@ invoke handler:search.delete
 # people asked to sign are emailed.
 read users
 invoke handler:comms.send
+# Staging sweep: deletes the image uploads wiki.image.save has already
+# copied into git, once at startup and then hourly.
+delete files
 
 # missing grants added by mci perms check -fix
 read files
