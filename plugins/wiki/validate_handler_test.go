@@ -33,9 +33,7 @@ func (t treeSource) listing(wt string) validate.Listing {
 	l.Head = backend.BlobVersion([]byte(sum))
 	return l
 }
-func (t treeSource) Head(_ context.Context, wt string) (string, error) {
-	return t.listing(wt).Head, nil
-}
+func (t treeSource) Head(_ context.Context, wt string) (string, error) { return t.listing(wt).Head, nil }
 func (t treeSource) Listing(_ context.Context, wt string) (validate.Listing, error) {
 	return t.listing(wt), nil
 }

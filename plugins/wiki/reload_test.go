@@ -439,3 +439,4 @@ func TestReload_BlankVersionAlwaysReads(t *testing.T) {
 		t.Errorf("blank-version reload downloaded %d files, want 1 (no reuse)", fs.reads)
 	}
 }
+

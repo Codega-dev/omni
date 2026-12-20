@@ -692,12 +692,9 @@ func (brokenStore) Request(context.Context, ...string) ([]signRow, error) {
 }
 
 // TestSignaturesAreInsertOnly scans the plugin's code for a way to change or
-// delete a row of WikiSignatures: no mutation but the bulk create or the
-// staging sweep's deleteFiles may be sent anywhere, no text may name the
-// table's update or delete, and signStore has no method but the insert and
-// the reads. deleteFiles touches Files rows, not WikiSignatures; the sweep
-// (sweepStaging) deletes only the .wiki-images/uploads rows wiki.image.save
-// staged.
+// delete a row of WikiSignatures: no mutation but the bulk create may be sent
+// anywhere, no text may name the table's update or delete, and signStore has no
+// method but the insert and the reads.
 func TestSignaturesAreInsertOnly(t *testing.T) {
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
@@ -721,9 +718,7 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 				}
 				if mutation.MatchString(lit.Value) {
 					mutations++
-					allowed := strings.Contains(lit.Value, "{ deleteFiles(") ||
-						(strings.Contains(lit.Value, "{ createWikiSignaturesBulk(") && strings.Count(lit.Value, "(input:") == 1)
-					if !allowed {
+					if !strings.Contains(lit.Value, "{ createWikiSignaturesBulk(") || strings.Count(lit.Value, "(input:") != 1 {
 						t.Errorf("%s sends another mutation: %s", path, lit.Value)
 					}
 				}
@@ -742,8 +737,8 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mutations != 2 {
-		t.Errorf("found %d mutations, want the one insert and the staging sweep's deleteFiles", mutations)
+	if mutations != 1 {
+		t.Errorf("found %d mutations, want the one insert", mutations)
 	}
 }
 
