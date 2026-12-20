@@ -15,20 +15,37 @@
 //	git.read              { worktree?, path?, version? }      -> { content_b64, version }
 //	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
-//	git.write             { worktree?, path, content_b64 | file_id, message, author_name?, author_email? } -> { worktree, commit }
+//	git.commit            { worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }
+//	                      -> { status: "committed"|"stale"|"moved", ... } (see gitrepo.CommitResult)
+//	git.write             { worktree?, path, content_b64 | file_id, message, author_name?, author_email? } -> { worktree, commit, version }
 //	git.stat              { worktree?, path }                 -> { exists, size, sha256 }
 //	git.export            { worktree?, path, group_id }       -> { file_id, sha256, size } | { missing: true }
+//	git.remove            { worktree, path }                  -> { ok }
+//	git.rename            { worktree, oldPath, newPath }      -> { ok }
+//	git.drafts.list       {}                                  -> { drafts: [{ id, branch, head, updated, ahead, pushed, meta_version, details? }] }
+//	git.drafts.meta.read  { worktree }                        -> { version, files: { name: content_b64 } }
+//	git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}] } -> { status: "written"|"stale", version }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
 //	git.worktrees.delete  { worktree }                        -> { ok }
 //	git.worktrees.merge   { worktree, delete_after?, author_name?, author_email? } -> MergeResult
+//	git.publish           { worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }
+//	                      -> { status: "published"|"moved"|"trunk_moved"|"conflict", ... } (see gitrepo.PublishResult)
 //	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message}] }
 //	git.show              { worktree?, sha, path }      -> { diff }
 //
-// Writing with no worktree branches off the default branch and returns
-// the new worktree id (username-<slug of message>). A merge conflict
-// returns the conflicted files; resolution is out of band for v1. A landed
-// merge also publishes git.changed.
+// git.commit applies several writes and removes as one commit and one push
+// under the repo lock, refusing the whole commit with status "stale" if any
+// op's base version changed, or "moved" if expect_head no longer holds.
+// git.write, git.remove and git.rename are single-op commits on the same
+// path, so they push too. Committing with no worktree branches off the
+// default branch and returns the new draft id (<user>-<slug of the message
+// subject>, then -2, -3 when taken, or draft_name's slug). A merge conflict
+// returns the conflicted files. git.publish is the guarded form: it merges
+// only if the draft is still at expect_head (else "moved") and trunk is still
+// at expect_trunk when given (else "trunk_moved"), answers a conflict with
+// base, trunk and draft versions per file, and on landing deletes the draft
+// and its details. A landed publish or merge also publishes git.changed, once.
 //
 // Configuration comes from /etc/omni/git-plugin.ini (production) or
 // configs/git-plugin.ini (dev fallback), read directly — never from the
@@ -157,6 +174,10 @@ func main() {
 	p.Handle("git.readdir", srv.readdir)
 	p.Handle("git.ls", srv.ls)
 	p.Handle("git.changes", srv.changes)
+	p.Handle("git.commit", srv.commit)
+	p.Handle("git.drafts.list", srv.draftsList)
+	p.Handle("git.drafts.meta.read", srv.metaRead)
+	p.Handle("git.drafts.meta.write", srv.metaWrite)
 	p.Handle("git.write", srv.write)
 	p.Handle("git.remove", srv.remove)
 	p.Handle("git.rename", srv.rename)
@@ -164,6 +185,7 @@ func main() {
 	p.Handle("git.worktrees.create", srv.create)
 	p.Handle("git.worktrees.delete", srv.del)
 	p.Handle("git.worktrees.merge", srv.merge)
+	p.Handle("git.publish", srv.publish)
 	p.Handle("git.log", srv.log)
 	p.Handle("git.show", srv.show)
 	p.Handle("git.stat", srv.stat)
@@ -260,6 +282,157 @@ func (s *server) changes(_ context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	res, err := s.repo.Changes(req.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
+}
+
+// commitRequest is git.commit's wire request. Base is a pointer so an absent
+// base (unchecked) differs from "" (the file must not exist).
+type commitRequest struct {
+	Worktree    string `json:"worktree"`
+	From        string `json:"from"`
+	ExpectHead  string `json:"expect_head"`
+	MergeTrunk  string `json:"merge_trunk"`
+	AllowEmpty  bool   `json:"allow_empty"`
+	DraftName   string `json:"draft_name"`
+	Message     string `json:"message"`
+	AuthorName  string `json:"author_name"`
+	AuthorEmail string `json:"author_email"`
+	Ops         []struct {
+		Op         string  `json:"op"`
+		Path       string  `json:"path"`
+		ContentB64 *string `json:"content_b64"`
+		Base       *string `json:"base"`
+		From       string  `json:"from"`
+		To         string  `json:"to"`
+	} `json:"ops"`
+	Meta []metaOpWire `json:"meta"`
+}
+
+// metaOpWire is one details op on the wire (git.commit's meta and
+// git.drafts.meta.write's ops). ContentB64 is required for put and append.
+type metaOpWire struct {
+	Op         string  `json:"op"`
+	Name       string  `json:"name"`
+	ContentB64 *string `json:"content_b64"`
+}
+
+// metaOps decodes wire details ops.
+//
+// **On error:** a put or append without content_b64, or invalid base64.
+func metaOps(in []metaOpWire) ([]gitrepo.MetaOp, error) {
+	out := make([]gitrepo.MetaOp, 0, len(in))
+	for i, o := range in {
+		op := gitrepo.MetaOp{Op: o.Op, Name: o.Name}
+		if o.Op == gitrepo.MetaPut || o.Op == gitrepo.MetaAppend {
+			if o.ContentB64 == nil {
+				return nil, fmt.Errorf("git: details op %d (%s %s) needs content_b64", i, o.Op, o.Name)
+			}
+			b, err := base64.StdEncoding.DecodeString(*o.ContentB64)
+			if err != nil {
+				return nil, fmt.Errorf("git: details op %d (%s %s): %w", i, o.Op, o.Name, err)
+			}
+			op.Content = b
+		}
+		out = append(out, op)
+	}
+	return out, nil
+}
+
+// draftsList serves git.drafts.list: every draft with its details.
+func (s *server) draftsList(_ context.Context, _ []byte) ([]byte, error) {
+	drafts, err := s.repo.Drafts()
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(map[string]any{"drafts": drafts})
+}
+
+// metaRead serves git.drafts.meta.read.
+func (s *server) metaRead(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	st, err := s.repo.ReadMeta(req.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	for name, b := range st.Files {
+		files[name] = base64.StdEncoding.EncodeToString(b)
+	}
+	return jsonResp(map[string]any{"version": st.Version, "files": files})
+}
+
+// metaWrite serves git.drafts.meta.write. A stale base is an answer, not an
+// error.
+func (s *server) metaWrite(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string       `json:"worktree"`
+		Base     *string      `json:"base"`
+		Ops      []metaOpWire `json:"ops"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	ops, err := metaOps(req.Ops)
+	if err != nil {
+		return nil, err
+	}
+	name, email := authorFrom(ctx)
+	res, err := s.repo.WriteMeta(req.Worktree, req.Base, ops, name, email)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
+}
+
+// commit serves git.commit: several ops, one commit, one push (see
+// gitrepo.Repo.Commit). Stale and moved are answers, not errors, because a
+// plugin error can't carry the stale list.
+//
+// **On a rename op:** CodedError UNSUPPORTED; nothing is written.
+// **Meta:** for a new draft only; the draft's first details record (creator
+// and created time) is always written, with these ops added.
+// **On error:** a malformed request or any failure Commit reports.
+func (s *server) commit(ctx context.Context, body []byte) ([]byte, error) {
+	var req commitRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	meta, err := metaOps(req.Meta)
+	if err != nil {
+		return nil, err
+	}
+	ops := make([]gitrepo.CommitOp, 0, len(req.Ops))
+	for i, o := range req.Ops {
+		op := gitrepo.CommitOp{Op: o.Op, Path: o.Path, Base: o.Base, From: o.From, To: o.To}
+		if o.Op == gitrepo.OpWrite {
+			if o.ContentB64 == nil {
+				return nil, fmt.Errorf("git.commit: op %d (write %s) needs content_b64", i, o.Path)
+			}
+			b, err := base64.StdEncoding.DecodeString(*o.ContentB64)
+			if err != nil {
+				return nil, fmt.Errorf("git.commit: op %d (write %s): %w", i, o.Path, err)
+			}
+			op.Content = b
+		}
+		ops = append(ops, op)
+	}
+	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
+	res, err := s.repo.Commit(gitrepo.CommitRequest{
+		Worktree: req.Worktree, From: req.From, ExpectHead: req.ExpectHead,
+		MergeTrunk: req.MergeTrunk, AllowEmpty: req.AllowEmpty, DraftName: req.DraftName, Message: req.Message,
+		AuthorName: name, AuthorEmail: email, Ops: ops, Meta: meta,
+	})
+	if errors.Is(err, gitrepo.ErrRenameUnsupported) {
+		return nil, plugin.Refusef(plugin.CodeUnsupported, "%s", gitrepo.ErrRenameUnsupported.Error())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -489,6 +662,44 @@ func (s *server) merge(ctx context.Context, body []byte) ([]byte, error) {
 	// timed pull sees nothing new: announce it here, once, with the same
 	// payload the pull path sends.
 	if res.Merged && s.changed != nil {
+		s.changed(ctx)
+	}
+	return jsonResp(res)
+}
+
+// publish serves git.publish: Repo.Publish, then git.changed once if it landed.
+// moved, trunk_moved and conflict are answers, not errors.
+//
+// **Requires:** worktree and expect_head.
+// **Ensures:** git.changed fires only for status "published".
+// **On error:** a malformed request, a missing expect_head, an unknown draft,
+// or a push failure (main reset, draft kept).
+func (s *server) publish(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree    string `json:"worktree"`
+		ExpectHead  string `json:"expect_head"`
+		ExpectTrunk string `json:"expect_trunk"`
+		Message     string `json:"message"`
+		DeleteAfter *bool  `json:"delete_after"`
+		AuthorName  string `json:"author_name"`
+		AuthorEmail string `json:"author_email"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if req.Worktree == "" || req.ExpectHead == "" {
+		return nil, errors.New("git.publish: worktree and expect_head are required")
+	}
+	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
+	res, err := s.repo.Publish(gitrepo.PublishRequest{
+		Worktree: req.Worktree, ExpectHead: req.ExpectHead, ExpectTrunk: req.ExpectTrunk,
+		Message: req.Message, DeleteAfter: req.DeleteAfter == nil || *req.DeleteAfter,
+		AuthorName: name, AuthorEmail: email,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Status == gitrepo.PublishPublished && s.changed != nil {
 		s.changed(ctx)
 	}
 	return jsonResp(res)

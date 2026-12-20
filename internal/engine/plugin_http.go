@@ -26,7 +26,8 @@ import (
 //
 // **invariant:** every successful Dispatch returns the plugin's body
 // untouched. Error status codes map: ErrNoHandler → 503, context
-// timeout → 504, plugin rpc.error → 502, all other errors → 500.
+// timeout → 504, plugin rpc.error → 502, a refused signing proof → 403 (503
+// when it could not be checked), all other errors → 500.
 // **invariant:** a handler named in Timeouts waits that long; every other
 // handler waits Timeout (DispatchTimeout when unset).
 type PluginHTTPHandler struct {
@@ -75,6 +76,12 @@ type PluginHTTPHandler struct {
 	// skips the check (tests, and callers that gate elsewhere).
 	Authorize func(ctx context.Context, action, resource string) error
 
+	// Redeem, when non-nil, verifies and uses up the signing proof a request
+	// carries in SigningProofHeader, for the authenticated caller, and
+	// returns the sign-in the server then vouches for. An error refuses the
+	// call; a *SigningProofError names why. Nil refuses every proof.
+	Redeem func(ctx context.Context, caller auth.User, proof, remoteAddr string) (SignIn, error)
+
 	// Delegate, when non-nil, mints the delegated caller token a relayed
 	// request carries (RPCRequestPayload.CallerToken). Call arranges it
 	// for every authorized call whose caller is delegable, and Dispatch
@@ -82,6 +89,57 @@ type PluginHTTPHandler struct {
 	// relays the call without a token. Nil sends no token (tests, and
 	// servers without an issuer).
 	Delegate func(ctx context.Context, caller auth.User, pluginIdentity string) (string, error)
+}
+
+// SigningProofHeader carries a signing proof beside a POST /plugin/<handler>
+// call. A header, not a body field: the body is the plugin's and is relayed
+// untouched, so the plugin would receive a proof put there.
+const SigningProofHeader = "X-Omni-Signing-Proof"
+
+// SignIn is a fresh sign-in the server vouches for on one relayed call.
+type SignIn struct {
+	Time   time.Time
+	Method string // auth.SignInOIDC | auth.SignInEmail
+}
+
+// Codes of a SigningProofError, stable for clients to branch on. On every one
+// but CodeProofUnavailable the person has to sign in again.
+const (
+	CodeProofInvalid     = "SIGNING_PROOF_INVALID"     // not a proof of this server, or the account's sessions were ended since
+	CodeProofExpired     = "SIGNING_PROOF_EXPIRED"     // past its five minutes
+	CodeProofUsed        = "SIGNING_PROOF_USED"        // already spent
+	CodeProofForeign     = "SIGNING_PROOF_FOREIGN"     // not the caller's own, or the caller is not a person
+	CodeProofUnavailable = "SIGNING_PROOF_UNAVAILABLE" // the server could not check or record it
+)
+
+// SigningProofError refuses a call because of the signing proof it carried.
+type SigningProofError struct{ Code, Message string }
+
+func (e *SigningProofError) Error() string { return "plugin: " + e.Message }
+
+// redeemFunc is Redeem bound to one request's proof.
+type redeemFunc func(ctx context.Context, caller auth.User) (SignIn, error)
+
+// redeemer returns what call must redeem for r: nil when r carries no proof.
+// A header that is present but empty or repeated is a bad proof, not an
+// absent one.
+func (h *PluginHTTPHandler) redeemer(r *http.Request) redeemFunc {
+	proofs := r.Header.Values(SigningProofHeader)
+	if len(proofs) == 0 {
+		return nil
+	}
+	return func(ctx context.Context, caller auth.User) (SignIn, error) {
+		if h.Redeem == nil {
+			return SignIn{}, &SigningProofError{CodeProofUnavailable, "this server accepts no signing proofs"}
+		}
+		if len(proofs) > 1 || strings.TrimSpace(proofs[0]) == "" {
+			// Redeem refuses an empty proof and records it; the answer here
+			// is a refusal whatever it returns.
+			_, _ = h.Redeem(ctx, caller, "", r.RemoteAddr)
+			return SignIn{}, &SigningProofError{CodeProofInvalid, "the signing proof is malformed"}
+		}
+		return h.Redeem(ctx, caller, strings.TrimSpace(proofs[0]), r.RemoteAddr)
+	}
 }
 
 // delegable reports whether u may be handed to a plugin as a delegated
@@ -153,16 +211,41 @@ var ErrNotAuthorized = errors.New("plugin: not authorized to invoke handler")
 // caller's rate-limit charge; what the plugin does on this server as the
 // caller is charged by those requests themselves.
 //
+// **invariant:** a call through here never carries a fresh sign-in: only
+// ServeHTTP can present a signing proof, so MCP and any other relay sends
+// the plugin empty AuthTime and AuthMethod.
 // **invariant:** errors are typed: ErrServerOnly, ErrNotAuthorized,
 // ErrNoHandler, context.DeadlineExceeded, *PluginRPCError (tested with
 // errors.Is / errors.As); anything else is a dispatch failure.
 func (h *PluginHTTPHandler) Call(ctx context.Context, handler string, body []byte) ([]byte, error) {
+	return h.call(ctx, handler, body, nil)
+}
+
+// call is Call, plus the redemption of the proof the request carried (nil for
+// none). The proof is used up after the caller's right to the handler is
+// known and before the plugin sees anything, so a refused or unroutable call
+// costs no proof and a proof never reaches two calls.
+//
+// **invariant:** with a redeem the call reaches the plugin only if it
+// succeeded; a refused proof never continues as a call without one.
+func (h *PluginHTTPHandler) call(ctx context.Context, handler string, body []byte, redeem redeemFunc) ([]byte, error) {
 	if h.serverOnly(handler) {
 		return nil, ErrServerOnly
 	}
 	if h.Authorize != nil {
 		if err := h.Authorize(ctx, "invoke", "handler:"+strings.ToLower(handler)); err != nil {
 			return nil, ErrNotAuthorized
+		}
+	}
+	var signIn SignIn
+	if redeem != nil {
+		if h.Router.pickEntry(handler) == nil {
+			return nil, ErrNoHandler
+		}
+		caller, _ := auth.UserFromContext(ctx)
+		var err error
+		if signIn, err = redeem(ctx, caller); err != nil {
+			return nil, err
 		}
 	}
 	if u, ok := auth.UserFromContext(ctx); ok && h.Delegate != nil && delegable(u) {
@@ -174,6 +257,11 @@ func (h *PluginHTTPHandler) Call(ctx context.Context, handler string, body []byt
 	cctx, cancel := context.WithTimeout(ctx, h.timeoutFor(handler))
 	defer cancel()
 	identity := h.identityFor(ctx)
+	// Set last and unconditionally, so nothing upstream can supply them.
+	identity.AuthTime, identity.AuthMethod = 0, ""
+	if redeem != nil {
+		identity.AuthTime, identity.AuthMethod = signIn.Time.Unix(), signIn.Method
+	}
 	userQuota := pluginproto.UnlimitedQuota()
 	groupQuota := pluginproto.UnlimitedQuota()
 	if h.EnrichQuota != nil && identity.UserID != "" {
@@ -215,8 +303,19 @@ func (h *PluginHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	result, err := h.Call(r.Context(), handler, body)
+	result, err := h.call(r.Context(), handler, body, h.redeemer(r))
+	var proofErr *SigningProofError
 	switch {
+	case errors.As(err, &proofErr):
+		status := http.StatusForbidden
+		if proofErr.Code == CodeProofUnavailable {
+			status = http.StatusServiceUnavailable
+		}
+		payload, _ := json.Marshal(map[string]string{"code": proofErr.Code, "message": proofErr.Message})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(payload)
+		return
 	case errors.Is(err, ErrServerOnly):
 		http.NotFound(w, r)
 		return

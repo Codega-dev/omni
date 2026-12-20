@@ -3,27 +3,60 @@
 // derives the sidebar hierarchy from YAML front matter and directory
 // structure, and serves page content to garnish's wiki viewer.
 //
-// No database tables are used — all state is in-memory: fully built on startup,
-// then reloaded incrementally on backend change events (and on wiki.refresh),
-// re-downloading only the files that actually changed.
+// Pages are kept in memory: fully built on startup, then reloaded incrementally
+// on backend change events (and on wiki.refresh), re-downloading only the files
+// that actually changed. The plugin owns one table, WikiSignatures (wiki.dsl),
+// which it only ever adds rows to. Until an operator applies it signing is
+// unavailable and everything else works.
 //
 // Handlers:
 //
-//	wiki.tree           { draft? }                    -> { nodes: [PageNode] }
-//	wiki.page           { slug, draft? }              -> { title, body, path, source, front_matter }
+//	wiki.tree           { draft?, include_hidden? }   -> { nodes: [PageNode] }; hidden pages are left out unless include_hidden or draft
+//	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
+//	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
-//	wiki.save           { slug, body | source, remove_front_matter?, draft?, message? } -> { draft }
+//	wiki.save           { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? } -> { draft, version, commit }
+//	                                                  (a save that adds new errors, a stale base or a moved draft is a NOT_ALLOWED error)
+//	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?}], deletes: [{path | slug, base_version?}] }
+//	                                                  -> { status: saved | invalid | stale | moved, draft, ... }; invalid: the change
+//	                                                     adds new errors (a delete's inbound links count) and nothing was written
+//	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
+//	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
+//	                                                  (link, image and front-matter findings)
+//	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
 //	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
-//	wiki.drafts.list    {}                            -> { drafts: [{id, name}] }
-//	wiki.draft.create   { name }                      -> { id, name }
-//	wiki.draft.publish  { draft }                     -> { ok: true }; an error when the
-//	                                                     draft conflicts (names the files) or the push did not land; the draft is kept
-//	wiki.draft.discard  { draft }                     -> { ok: true }
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
+//	                                                     signatures: {needed, waiting, people, any_of?}; errors is the publish gate's count of new errors, cached per (head, trunk);
+//	                                                     a draft that fails to check still lists, with error; mine keeps the
+//	                                                     caller's own and assigned drafts
+//	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status}], diagnostics }
+//	wiki.draft.assign   { draft, assignee }           -> { ok: true }; "" unassigns; retries once if the details moved
+//	wiki.draft.create   { name }                      -> { id, name }; the caller is recorded as the draft's creator
+//	wiki.draft.publish  { draft, message?, statuses?, minor_correction? } -> { ok: true, status: "published", commit, unrecorded?, message? }
+//	                                                     (publishers only); validated and its signatures checked at the
+//	                                                     draft's head against trunk, then git.publish pinned to both;
+//	                                                     with statuses: true refusals are
+//	                                                     { status: invalid | unsigned | moved | trunk_moved | conflict, ... },
+//	                                                     otherwise errors; the draft is kept on every refusal
+//	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
+//	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
+//	wiki.can_publish    {}                            -> { publisher: true } (publishers only; a refusal means "not a publisher")
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
-//	wiki.draft.comments { draft }                     -> { comments: [...] }
-//	wiki.draft.comment  { draft, comment }            -> { ok: true }
-//	wiki.history        { slug, draft? }              -> { history: [{sha, date, message, diff}] }
+//	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
+//	                                                     branch (never trunk); a legacy comments file in the draft is merged in
+//	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
+//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title, minor_correction,
+//	                                                     pages: [{path, change, requirement, signers, any_of?, fingerprint, signed, missing,
+//	                                                     missing_any_of?, stale, ...}] }; one of any_of has to sign when a draft
+//	                                                     drops a published page's signers or deletes it
+//	wiki.signatures.request { draft }                 -> { requested: true, requested_by, requested_at, missing, any_of?, emails: [{email, status, error?}] }
+//	wiki.signatures.unrequest { draft }               -> { requested: false }; signatures already given stay
+//	wiki.signatures.history { path }                  -> { available, rows, truncated }; everything recorded about a page
+//	wiki.sign           { draft, title, pages: [{path, fingerprint}] } -> { status: signed | changed | not_required | not_requested |
+//	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
+//	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
+//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
 // beside the plugin (pages/) — real glimmer files garnish designs and
@@ -69,6 +102,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log"
 	"os"
@@ -77,8 +111,12 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
+
+//go:embed wiki.dsl
+var vocabulary string
 
 func main() {
 	repoAnchor = plugin.RepoDirFromArgs(os.Args[1:])
@@ -116,6 +154,7 @@ func main() {
 		p.SetRoles(roles)
 	}
 	p.HandlerMode = plugin.ModeExclusive
+	p.Schema = vocabulary
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -165,6 +204,22 @@ func main() {
 			log.Fatalf("wiki plugin: %v", err)
 		}
 		srv.imgGit = gitSrc
+		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey}, validate.WithSchema(validateSchema()))
+		gate, ok := src.(*backend.GitContentSource)
+		if !ok {
+			log.Fatalf("wiki plugin: the git backend built a %T", src)
+		}
+		srv.gate = gate
+		mail, err := newCommsMailer(p.Client)
+		if err != nil {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		records := gqlSigns{client: p.Client}
+		srv.signs.store, srv.signs.people, srv.signs.mail = records, records, mail
+		srv.signs.scope = cfg.SignScope
+		if cfg.SearchRepoID != defaultSearchRepoID {
+			srv.signs.repo = cfg.SearchRepoID
+		}
 	}
 
 	log.Printf("wiki plugin: loading pages ...")
@@ -174,21 +229,9 @@ func main() {
 		log.Printf("wiki plugin: loaded %d pages", len(srv.pages))
 	}
 
-	p.Handle("wiki.tree", srv.tree)
-	p.Handle("wiki.page", srv.page)
-	p.Handle("wiki.refresh", srv.refresh)
-	p.Handle("wiki.save", srv.save)
-	p.Handle("wiki.image.save", srv.imageSave)
-	p.Handle("wiki.image.read", srv.imageRead)
-	p.Handle("wiki.drafts.list", srv.draftsList)
-	p.Handle("wiki.draft.create", srv.draftCreate)
-	p.Handle("wiki.draft.publish", srv.draftPublish)
-	p.Handle("wiki.draft.discard", srv.draftDiscard)
-	p.Handle("wiki.draft.pages", srv.draftPages)
-	p.Handle("wiki.draft.comments", srv.draftComments)
-	p.Handle("wiki.draft.comment", srv.draftComment)
-	p.Handle("wiki.history", srv.history)
-	p.Handle("wiki.views.describe", viewsDescribe)
+	for _, h := range srv.handlers() {
+		p.Handle(h.name, h.fn)
+	}
 
 	// Refresh strategy by backend — both event-driven, neither polls. Reload
 	// is incremental, so an event only downloads the file that changed.
@@ -230,6 +273,50 @@ func main() {
 	log.Printf("wiki plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("wiki plugin: %v", err)
+	}
+}
+
+// namedHandler is one handler the plugin registers.
+type namedHandler struct {
+	name string
+	fn   plugin.HandleFunc
+}
+
+// handlers is every handler the plugin registers. roles.txt names them, and
+// roles_test.go checks every one is granted to a role and publisherHandlers
+// only to publishers (and, for now, editors).
+func (s *server) handlers() []namedHandler {
+	return []namedHandler{
+		{"wiki.tree", s.tree},
+		{"wiki.page", s.page},
+		{"wiki.refresh", s.refresh},
+		{"wiki.meta_schema", s.metaSchema},
+		{"wiki.save", s.save},
+		{"wiki.save_many", s.saveMany},
+		{"wiki.page_path", s.pagePath},
+		{"wiki.validate", s.validate},
+		{"wiki.inbound", s.inbound},
+		{"wiki.image.read", s.imageRead},
+		{"wiki.image.save", s.imageSave},
+		{"wiki.drafts.list", s.draftsList},
+		{"wiki.draft.details", s.draftDetails},
+		{"wiki.draft.assign", s.draftAssign},
+		{"wiki.draft.create", s.draftCreate},
+		{"wiki.draft.publish", s.draftPublish},
+		{"wiki.draft.discard", s.draftDiscard},
+		{"wiki.draft.discard_any", s.draftDiscardAny},
+		{"wiki.can_publish", s.canPublish},
+		{"wiki.draft.pages", s.draftPages},
+		{"wiki.draft.comments", s.draftComments},
+		{"wiki.draft.comment", s.draftComment},
+		{"wiki.signatures.state", s.signaturesState},
+		{"wiki.signatures.request", s.signaturesRequest},
+		{"wiki.signatures.unrequest", s.signaturesUnrequest},
+		{"wiki.signatures.history", s.signaturesHistory},
+		{"wiki.sign", s.signPages},
+		{"wiki.sign.withdraw", s.signWithdraw},
+		{"wiki.history", s.history},
+		{"wiki.views.describe", viewsDescribe},
 	}
 }
 

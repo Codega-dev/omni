@@ -14,11 +14,28 @@ import (
 // index.md and _index.md in a directory become that directory's own node
 // (their title and weight apply to the directory entry, and clicking the
 // directory navigates to the index page).
+//
+// Pages whose front matter says hidden (or bookHidden) are left out, and a
+// hidden folder page leaves out the whole folder; a folder with no page of its
+// own and nothing visible inside is left out too. BuildTreeFor keeps them.
 func BuildTree(pages map[string]*Page) []*PageNode {
+	return BuildTreeFor(pages, false)
+}
+
+// BuildTreeFor is BuildTree with the choice of showing hidden pages. With
+// includeHidden they stay in the tree, marked Hidden, so an editor or a draft
+// reviewer sees every page; nothing is left out.
+//
+// **Requires:** pages values are non-nil.
+// **Ensures:** the page set is unchanged; the same pages always give the
+// same tree.
+func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 	type dirMeta struct {
-		title  string
-		weight float64
-		slug   string // slug of the index page, "" if no index
+		title    string
+		weight   float64
+		slug     string // slug of the index page, "" if no index
+		hidden   bool
+		expanded bool
 	}
 
 	// Pass 1: collect directory metadata from index pages.
@@ -35,9 +52,11 @@ func BuildTree(pages map[string]*Page) []*PageNode {
 			title = titleize(parts[len(parts)-2])
 		}
 		dirs[parentPath] = &dirMeta{
-			title:  title,
-			weight: page.Meta.Weight,
-			slug:   slug,
+			title:    title,
+			weight:   page.Meta.Weight,
+			slug:     slug,
+			hidden:   page.Meta.Hidden,
+			expanded: page.Meta.Expanded,
 		}
 	}
 
@@ -72,10 +91,14 @@ func BuildTree(pages map[string]*Page) []*PageNode {
 		if title == "" {
 			title = titleize(last)
 		}
+		if page.Meta.Hidden && !includeHidden {
+			continue
+		}
 		node := &PageNode{
 			Slug:   slug,
 			Title:  title,
 			Weight: page.Meta.Weight,
+			Hidden: page.Meta.Hidden,
 		}
 		leafChildren[parent] = append(leafChildren[parent], node)
 	}
@@ -93,20 +116,31 @@ func BuildTree(pages map[string]*Page) []*PageNode {
 			var title string
 			var weight float64
 			var slug string
+			hidden, expanded := false, false
 			if meta != nil {
 				title = meta.title
 				weight = meta.weight
 				slug = meta.slug
+				hidden, expanded = meta.hidden, meta.expanded
+			}
+			if hidden && !includeHidden {
+				continue
 			}
 			if title == "" {
 				title = titleize(parts[len(parts)-1])
 			}
 
+			children := build(subDir)
+			if slug == "" && len(children) == 0 && !includeHidden {
+				continue // no page of its own and nothing visible inside
+			}
 			dirNode := &PageNode{
-				Slug:     slug,
-				Title:    title,
-				Weight:   weight,
-				Children: build(subDir),
+				Slug:      slug,
+				Title:     title,
+				Weight:    weight,
+				Hidden:    hidden,
+				Collapsed: !expanded,
+				Children:  children,
 			}
 			result = append(result, dirNode)
 		}

@@ -1,11 +1,21 @@
 # Git role templates: instantiated per group when the operator enables
-# the module for it. Readers browse and inspect; writers change the repo.
+# the module for it. Readers browse and inspect; writers change drafts;
+# publishers also land a draft on the default branch and delete drafts.
+#
+# git_writer stays invoke git.* for now, so it includes git.publish,
+# git.worktrees.merge and git.worktrees.delete. git_publisher is the same
+# today and exists so git_writer can be narrowed later, once operators have
+# assigned it. The wiki plugin does not use these roles: its own plugin
+# grants (wiki's permissions.txt) reach git.publish, and wiki.* gates who may
+# ask it with wiki_publisher.
 
 [git_reader]
 invoke git.read
 invoke git.readdir
 invoke git.ls
 invoke git.changes
+invoke git.drafts.list
+invoke git.drafts.meta.read
 invoke git.log
 invoke git.show
 invoke git.stat
@@ -13,4 +23,7 @@ invoke git.export
 invoke git.views.describe
 
 [git_writer]
+invoke git.*
+
+[git_publisher]
 invoke git.*

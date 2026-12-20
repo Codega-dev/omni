@@ -1,6 +1,7 @@
 package frontmatter
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -122,5 +123,100 @@ func TestExtract_UnknownKeysIgnored(t *testing.T) {
 	}
 	if meta.Title != "Known" {
 		t.Errorf("unknown keys: got %+v", meta)
+	}
+}
+
+func extractMeta(t *testing.T, block string) Meta {
+	t.Helper()
+	meta, _, err := Extract([]byte("---\n" + block + "---\nbody"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
+func TestExtract_EscapedQuotesUnescape(t *testing.T) {
+	if got := extractMeta(t, "title: \"a \\\"b\\\"\"\n").Title; got != `a "b"` {
+		t.Errorf("title = %q", got)
+	}
+	if got := extractMeta(t, "title: 'it''s'\n").Title; got != "it's" {
+		t.Errorf("title = %q", got)
+	}
+}
+
+func TestExtract_InvalidYAMLFallsBackToLines(t *testing.T) {
+	// A tab-indented, unterminated flow mapping is invalid YAML.
+	m := extractMeta(t, "title: Kept\nweight: 3\nhidden: true\nbroken: [a, b\n\t: :\n")
+	if m.Title != "Kept" || m.Weight != 3 || !m.Hidden {
+		t.Errorf("fallback = %+v", m)
+	}
+	if len(m.Keys) != 0 {
+		t.Errorf("fallback Keys = %v, want none", m.Keys)
+	}
+}
+
+func TestExtract_Aliases(t *testing.T) {
+	if got := extractMeta(t, "order: 4\n").Weight; got != 4 {
+		t.Errorf("order alias weight = %v", got)
+	}
+	if got := extractMeta(t, "order: 4\nweight: 2\n").Weight; got != 2 {
+		t.Errorf("weight must beat order, got %v", got)
+	}
+	if !extractMeta(t, "bookHidden: true\n").Hidden || !extractMeta(t, "hidden: true\n").Hidden {
+		t.Error("hidden and bookHidden must both hide")
+	}
+}
+
+func TestExtract_OddBooleans(t *testing.T) {
+	for _, tc := range []struct {
+		block  string
+		hidden bool
+	}{
+		{"hidden: true\n", true},
+		{"hidden: \"true\"\n", false}, // quoted: a string
+		{"hidden: 'true'\n", false},
+		{"hidden: false\n", false},
+		{"Hidden: true\n", false}, // keys are case-sensitive
+		{"bookhidden: true\n", false},
+		{"hidden: yes\n", false}, // YAML 1.2: not a boolean
+		{"hidden:\n", false},
+	} {
+		if got := extractMeta(t, tc.block).Hidden; got != tc.hidden {
+			t.Errorf("%q: Hidden = %v, want %v", tc.block, got, tc.hidden)
+		}
+	}
+}
+
+func TestExtract_CollapsedDefaultsToCollapsed(t *testing.T) {
+	for block, expanded := range map[string]bool{
+		"":                                 false,
+		"bookCollapseSection: true\n":      false,
+		"bookCollapseSection: false\n":     true,
+		"bookCollapseSection: \"false\"\n": false,
+		"BookCollapseSection: false\n":     false,
+	} {
+		if got := extractMeta(t, block).Expanded; got != expanded {
+			t.Errorf("%q: Expanded = %v, want %v", block, got, expanded)
+		}
+	}
+}
+
+func TestExtract_OwnerVersionKeys(t *testing.T) {
+	m := extractMeta(t, "owner: [ann, bo]\nversion: 1.10\nx_custom: 1\n")
+	if m.Owner != "ann, bo" || m.Version != "1.10" {
+		t.Errorf("owner/version = %q / %q", m.Owner, m.Version)
+	}
+	if strings.Join(m.Keys, ",") != "owner,version,x_custom" {
+		t.Errorf("Keys = %v", m.Keys)
+	}
+}
+
+func TestExtract_EmptyBlockAndNonMappingRoot(t *testing.T) {
+	if m := extractMeta(t, ""); m.Title != "" || m.Expanded {
+		t.Errorf("empty block = %+v", m)
+	}
+	// A list root is not front matter we can read; the line reader sees nothing.
+	if m := extractMeta(t, "- a\n- b\n"); m.Title != "" {
+		t.Errorf("list root = %+v", m)
 	}
 }

@@ -3,12 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"example.com/omni-plugin-wiki/internal/backend"
 )
 
 func callHandler(t *testing.T, fn func(context.Context, []byte) ([]byte, error), req any) []byte {
@@ -143,14 +139,14 @@ func TestHistory_DraftScoped(t *testing.T) {
 // the load path disagree about the format.
 func TestSave_NastyInputSweep(t *testing.T) {
 	bodies := map[string]string{
-		"no frontmatter":        "# Just a heading\n\nBody.\n",
-		"crlf":                  "---\r\ntitle: CRLF\r\n---\r\n# Body\r\n",
-		"unicode":               "---\ntitle: Ünïcödé 🎉\n---\n# 日本語 body\n",
-		"empty title":           "---\ntitle: \"\"\n---\n# Body\n",
-		"frontmatter only":      "---\ntitle: Bare\n---\n",
-		"long single line":      "---\ntitle: Long\n---\n" + strings.Repeat("word ", 5000) + "\n",
-		"nested dirs in title":  "---\ntitle: a/b/c\n---\n# Body\n",
-		"weight extremes":       "---\ntitle: W\nweight: 999999999\n---\n# Body\n",
+		"no frontmatter":           "# Just a heading\n\nBody.\n",
+		"crlf":                     "---\r\ntitle: CRLF\r\n---\r\n# Body\r\n",
+		"unicode":                  "---\ntitle: Ünïcödé 🎉\n---\n# 日本語 body\n",
+		"empty title":              "---\ntitle: \"\"\n---\n# Body\n",
+		"frontmatter only":         "---\ntitle: Bare\n---\n",
+		"long single line":         "---\ntitle: Long\n---\n" + strings.Repeat("word ", 5000) + "\n",
+		"nested dirs in title":     "---\ntitle: a/b/c\n---\n# Body\n",
+		"weight extremes":          "---\ntitle: W\nweight: 999999999\n---\n# Body\n",
 		"tabs and trailing spaces": "---\ntitle:\tSpaced  \n---\n# Body\t\n",
 	}
 	for name, body := range bodies {
@@ -279,16 +275,19 @@ func TestSave_ServerBackendUnsupported(t *testing.T) {
 	}
 }
 
-// TestDrafts_Lifecycle proves create → list → publish closes a draft and
-// discard removes one without merging.
+// TestDrafts_Lifecycle proves create → list → discard_any removes a draft
+// without merging. Publishing is the gate's (publish_gate_test.go).
 func TestDrafts_Lifecycle(t *testing.T) {
-	fs := newFakeSource(map[string]string{"a.md": "1"})
-	s := &server{src: fs}
+	s, _ := wtServer(t, map[string]string{"a.md": page("A", "")})
+	ctx := asAna()
 
-	out := callHandler(t, s.draftCreate, map[string]any{"name": "my-draft"})
 	var created struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+	}
+	out, err := s.draftCreate(ctx, []byte(`{"name":"my-draft"}`))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := json.Unmarshal(out, &created); err != nil {
 		t.Fatal(err)
@@ -296,44 +295,24 @@ func TestDrafts_Lifecycle(t *testing.T) {
 	if created.ID == "" || created.Name != "my-draft" {
 		t.Errorf("created = %+v", created)
 	}
-
-	out = callHandler(t, s.draftsList, map[string]any{})
-	var listed struct {
-		Drafts []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"drafts"`
-	}
-	if err := json.Unmarshal(out, &listed); err != nil {
+	first := created.ID
+	out, err = s.draftCreate(ctx, []byte(`{"name":"doomed"}`))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Drafts) != 1 || listed.Drafts[0].ID != created.ID {
-		t.Errorf("listed = %+v, want the created draft", listed.Drafts)
-	}
-
-	callHandler(t, s.draftPublish, map[string]any{"draft": created.ID})
-	out = callHandler(t, s.draftsList, map[string]any{})
-	listed.Drafts = nil
-	if err := json.Unmarshal(out, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if len(listed.Drafts) != 0 {
-		t.Errorf("after publish drafts = %+v, want none", listed.Drafts)
-	}
-
-	out = callHandler(t, s.draftCreate, map[string]any{"name": "doomed"})
-	created.ID = ""
 	if err := json.Unmarshal(out, &created); err != nil {
 		t.Fatal(err)
 	}
-	callHandler(t, s.draftDiscard, map[string]any{"draft": created.ID})
-	out = callHandler(t, s.draftsList, map[string]any{})
-	listed.Drafts = nil
-	if err := json.Unmarshal(out, &listed); err != nil {
-		t.Fatal(err)
+
+	listed := listDrafts(t, s, ctx, nil)
+	if len(listed) != 2 || ids(listed) != "doomed,my-draft" || listed[1].ID != first || listed[1].Name != "my-draft" ||
+		listed[1].Creator != "ana@example.com" {
+		t.Errorf("listed = %+v, want the two created drafts", listed)
 	}
-	if len(listed.Drafts) != 0 {
-		t.Errorf("after discard drafts = %+v, want none", listed.Drafts)
+	callHandler(t, s.draftDiscardAny, map[string]any{"draft": created.ID})
+	listed = listDrafts(t, s, ctx, nil)
+	if len(listed) != 1 || listed[0].ID != first {
+		t.Errorf("after discard drafts = %+v, want only %s", listed, first)
 	}
 }
 
@@ -346,6 +325,9 @@ func TestDrafts_RequireDraftID(t *testing.T) {
 	}
 	if err := callHandlerErr(t, s.draftDiscard, map[string]any{}); err == nil {
 		t.Error("discard without draft succeeded")
+	}
+	if err := callHandlerErr(t, s.draftDiscardAny, map[string]any{}); err == nil {
+		t.Error("discard_any without draft succeeded")
 	}
 }
 
@@ -379,95 +361,44 @@ func TestDraftPages_TouchedSlugs(t *testing.T) {
 }
 
 // TestDraftComments_RoundTrip proves comment threads append with authors
-// and read back in order; a missing file is an empty thread.
+// and read back in order; a draft with none has an empty thread.
 func TestDraftComments_RoundTrip(t *testing.T) {
-	s := &server{src: newFakeSource(nil)}
-	wt := newFakeSource(nil)
-	s.gitAt = func(worktree string) (draftStore, error) { return wt, nil }
+	s, r := wtServer(t, map[string]string{"a.md": page("A", "")})
+	r.newDraft("ana-x", "ana@example.com", map[string]*string{"b.md": str(page("B", ""))})
 
-	out := callHandler(t, s.draftComments, map[string]any{"draft": "wt-x"})
 	var listed struct {
-		Comments []draftComment `json:"comments"`
+		Comments []commentOut `json:"comments"`
 	}
+	out := callHandler(t, s.draftComments, map[string]any{"draft": "ana-x"})
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Comments) != 0 {
+	if listed.Comments == nil || len(listed.Comments) != 0 {
 		t.Errorf("fresh thread = %+v, want empty", listed.Comments)
 	}
 
-	callHandler(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "first"})
-	callHandler(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "second"})
-	out = callHandler(t, s.draftComments, map[string]any{"draft": "wt-x"})
+	callHandler(t, s.draftComment, map[string]any{"draft": "ana-x", "comment": "first"})
+	callHandler(t, s.draftComment, map[string]any{"draft": "ana-x", "comment": "second"})
+	out = callHandler(t, s.draftComments, map[string]any{"draft": "ana-x"})
 	listed.Comments = nil
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Comments) != 2 || listed.Comments[0].Comment != "first" || listed.Comments[1].Comment != "second" {
+	if len(listed.Comments) != 2 || listed.Comments[0].Text != "first" || listed.Comments[1].Text != "second" {
 		t.Errorf("thread = %+v, want two comments in order", listed.Comments)
 	}
-	if listed.Comments[0].Author == "" || listed.Comments[0].Datetime == "" {
-		t.Errorf("comment missing author/datetime: %+v", listed.Comments[0])
+	c := listed.Comments[0]
+	if c.Author == "" || c.At == "" || c.Datetime != c.At || c.Comment != c.Text {
+		t.Errorf("comment fields = %+v", c)
 	}
-	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "wt-x", "comment": "  "}); err == nil {
+	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "ana-x", "comment": "  "}); err == nil {
 		t.Error("empty comment succeeded")
 	}
-}
-
-// publishServer builds a wiki server over a real git content source whose git
-// plugin is an httptest stub answering git.worktrees.merge with the given
-// status and body; every other op answers an empty success.
-func publishServer(t *testing.T, status int, reply string) *server {
-	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "git.worktrees.merge") {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(reply))
-			return
-		}
-		_, _ = w.Write([]byte(`{"entries":[]}`))
-	}))
-	t.Cleanup(ts.Close)
-	src, err := backend.NewGitContentSource(ts.URL+"/query", "key", "")
-	if err != nil {
-		t.Fatal(err)
+	if err := callHandlerErr(t, s.draftComment, map[string]any{"draft": "nobody", "comment": "hi"}); err == nil {
+		t.Error("a comment on an unknown draft succeeded")
 	}
-	return &server{src: src}
-}
-
-// TestDraftPublish_SurfacesGitOutcomes proves wiki.draft.publish reports a
-// conflict (naming the files) and a push that did not land as errors, and
-// keeps the {"ok":true} answer for a publish that landed.
-func TestDraftPublish_SurfacesGitOutcomes(t *testing.T) {
-	cases := []struct {
-		name    string
-		status  int
-		reply   string
-		wantErr []string // empty: success expected
-	}{
-		{"landed", 200, `{"merged":true,"commit":"abc"}`, nil},
-		{"conflict", 200, `{"conflict":true,"files":["a.md","b/c.md"]}`, []string{"a.md", "b/c.md", "conflicts"}},
-		{"push failed", 502, `{"message":"gitrepo: publish did not land (draft kept)"}`, []string{"did not land"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := publishServer(t, tc.status, tc.reply)
-			raw, _ := json.Marshal(map[string]any{"draft": "wt-x"})
-			out, err := s.draftPublish(context.Background(), raw)
-			if len(tc.wantErr) == 0 {
-				if err != nil || string(out) != `{"ok":true}` {
-					t.Fatalf("out=%s err=%v, want ok", out, err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("publish reported success: %s", out)
-			}
-			for _, w := range tc.wantErr {
-				if !strings.Contains(err.Error(), w) {
-					t.Errorf("err = %q, want %q", err, w)
-				}
-			}
-		})
+	// The comments are on the details branch, never in the draft's tree.
+	if _, ok := r.drafts["ana-x"]["_drafts/ana-x/comments.json"]; ok {
+		t.Error("a comment was written into the draft")
 	}
 }

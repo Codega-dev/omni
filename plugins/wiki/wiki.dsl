@@ -1,0 +1,38 @@
+# Owned signature vocabulary. The plugin announces this as its fragment in the
+# registration frame; it is a PROPOSAL until an operator approves it via
+# /schema/apply with the plugin name as the fragment, and the server never
+# applies it on its own. Until then signing is unavailable and every other wiki
+# feature works.
+#
+# Migration stays the server's job: this file declares vocabulary, never DDL.
+#
+# Every row is an event and the plugin only ever inserts: who has signed is
+# worked out from the rows (plugins/wiki/internal/sign), never stored.
+
+table WikiSignatures {
+  id            uuid        pk  default(gen_random_uuid())
+  kind          enum(signed, withdrawn, published, corrected) filter "What happened"
+  repo          text        default('') filter "The repository's configured name; empty when the plugin has none"
+  draft         text        filter           "The draft it happened in"
+  request_id    uuid        ?   filter       "The draft's request for signatures; draft names are used again, this is not"
+  page_path     text        filter           "The page, relative to the repository root"
+  user_id       uuid        ?   filter       "users.id of the person the server vouched for"
+  email         text        filter           "The person's address, trimmed and lower-cased"
+  seq           int                          "This row's place among the person's rows for the page in this request, from 1"
+  name          text                         "The person's name on their account at the time"
+  title         text        default('')      "The job title they gave"
+  meaning       text        default('')      "What the signature means: approved"
+  fingerprint   text                         "What was signed: the page without its signed key, and its images"
+  page_version  text        default('')      "The page's own version, as written in it"
+  draft_commit  text        default('')      "The draft commit the page was read at"
+  trunk_commit  text        default('')      "The commit that reached the published pages, on published and corrected rows"
+  auth_method   text        default('')      "How the person signed in again: oidc or email"
+  auth_time     timestamptz ?                "When the person signed in again"
+  batch_id      uuid        filter           "The act of recording this row belongs to"
+  batch_size    int         default(1)       "How many rows that act records; none counts until all exist"
+  refers_to     uuid        ?                "The row a withdrawal or publish is about"
+  reason        text        default('')      "Why, when the person gave a reason"
+
+  @unique(request_id, page_path, email, seq)
+  @timestamps
+}

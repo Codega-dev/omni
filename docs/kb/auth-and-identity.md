@@ -355,6 +355,95 @@ opts in with `plugin.AsCaller(ctx)` calls omni as the caller; see [Plugins](plug
 - **The trail.** A change made under it records the person as `actor_id` and the plugin as
   `via_id` (see [Audit trail](audit-trail.md)).
 
+## Fresh sign-in: the signing proof
+
+Some actions are recorded in a person's name, an approval signature for example, and a session
+that has been open all day is not evidence that the person is at the keyboard. For those a client
+asks the person to sign in again and gets a **signing proof**: a token saying that this account
+signed in just now, good for one plugin call. The flow is `cmd/omni/signing.go`, the token
+`internal/auth/signing.go`.
+
+**Getting one.** The person must already be signed in, with a session JWT or with the API key a
+desktop app holds. The key only starts the flow; completing the sign-in is what mints the proof.
+
+By email code (works whatever the identity provider):
+
+1. `POST /auth/sign/email/start`. omni reads the account's own stored address and the auth plugin
+   mails a signing code to it. The request body is ignored, so no client can name an address.
+2. `POST /auth/sign/email/complete {"code": "..."}` answers `{proof, expires_at, auth_method}`.
+
+By an OIDC connection of the auth plugin:
+
+1. `POST /auth/sign/oidc/start {"connection": "...", "redirect": "..."}` answers `{url}`.
+   `redirect` follows the sign-in rules (loopback, or an `OAUTH_ALLOWED_REDIRECTS` entry) and has
+   no fragment.
+2. The client opens `url` in a browser within two minutes. omni seals the flow into the sign-in
+   state cookie and redirects to the provider with `prompt=login` and `max_age=0`.
+3. The provider returns to the connection's usual `/auth/{provider}/callback`. omni checks the
+   state, the identity and the ID token's `auth_time`, and redirects to `redirect` with
+   `signing_proof` or `signing_error`: in the query for a loopback address, in the fragment for any
+   other, like a sign-in token.
+
+**Using one.** Send it in the `X-Omni-Signing-Proof` header of the `POST /plugin/<handler>` call,
+beside the usual bearer. omni verifies it, uses it up, and tells the plugin when and how the person
+signed in (`auth_time`, `auth_method` in the identity); see [Plugins](plugins.md) "Requiring a fresh
+sign-in". It is a header because the body belongs to the plugin and is relayed untouched, so a proof
+in the body would be handed to the plugin. A native client and a WASM client's `fetch` can both set
+it. A call without the header works as before.
+
+- **invariant:** a proof is minted only by completing a fresh authentication, and only for the
+  account that started the flow. An identity that belongs to another account, or to none, is
+  refused; the flow reads `OAuthIdentities` and never links or creates an account.
+- **invariant:** a proof authenticates nothing. Its audience is `urn:omni:signing`, which `Verify`
+  refuses whatever audience a route accepts, and a session, delegated, OAuth or API credential is
+  never accepted as a proof.
+- **invariant:** a proof works once, within five minutes of the sign-in (not of the mint). Of any
+  number of simultaneous uses exactly one succeeds.
+- **invariant:** `auth_time` and `auth_method` come only from a proof the server just used up. No
+  body, header, MCP call or websocket message can set them, and without a proof they are empty.
+- **invariant:** an OIDC proof needs a verified `auth_time` inside the last five minutes. The round
+  trip alone proves nothing, because a provider may answer from an old session.
+- **invariant:** a signing code and a login code are different codes: neither is accepted in place
+  of the other. Both draw on the same budget per address.
+- **invariant:** a proof that is bad, expired, used or somebody else's refuses the whole call. It
+  never runs as if no proof had been sent.
+- **invariant:** every mint, use and refusal is audited (`signing.proof.mint`, `signing.proof.use`)
+  with the proof's id, never the proof or the code.
+
+**Who can.** A person on their own session or API key. Plugins, service accounts, and delegated,
+OAuth and app tokens can neither start the flow nor use a proof, so a plugin acting for a person
+cannot sign as them. The proof carries the account's permission version, so signing out everywhere,
+a grant change or disabling the account ends it.
+
+**Single use across processes and restarts.** Using a proof inserts its id into `IdempotencyKeys`,
+whose primary key lets one insert win however many server processes share the database. The row and
+the signing key both live in the database, so a restart neither revives a used proof nor breaks an
+unused one. If the row cannot be written the call is refused with a 503. Keep the rows for at least
+a day when pruning the table. A flow still in progress does not survive a restart (the state cookie
+is sealed with a per-process key, and the plugin keeps codes in memory), nor does an OIDC flow whose
+steps reach different processes; the person starts again.
+
+**Other transports.** The header is read only on `/plugin/`. `/mcp` refuses a request carrying it
+with a 400, the websocket relays no client calls to plugins, and an app host has no `/plugin/`.
+
+| Refusal code | Where | Meaning |
+|---|---|---|
+| `SIGNING_PROOF_INVALID`, `_EXPIRED`, `_USED`, `_FOREIGN` | `/plugin/`, 403 | Sign in again; the plugin was not called |
+| `SIGNING_PROOF_UNAVAILABLE` | `/plugin/`, 503 | The proof could not be checked or recorded; retry |
+| `SIGNING_NOT_ALLOWED` | `/auth/sign/` | Not a person on their own credential, or the account changed |
+| `SIGNING_CODE_INVALID` | `/auth/sign/email/complete` | Wrong, expired or spent code |
+| `RATE_LIMITED` | `/auth/sign/email/start`, 429 | The address has had its codes for now |
+| `SIGNING_IDENTITY_MISMATCH` | redirect | Signed in as another account, or an identity linked to none |
+| `SIGNING_NOT_FRESH` | redirect | No recent `auth_time` from the provider: offer the email code |
+| `SIGNING_UNAVAILABLE` | `/auth/sign/` | No auth plugin, one too old, or a deprecated env provider |
+| `SIGNING_DECLINED`, `SIGNING_FAILED`, `SIGNING_BAD_REQUEST` | `/auth/sign/` | The provider returned an error; something failed; the request was malformed |
+
+Some providers send `auth_time` only when configured to. Until then their users get
+`SIGNING_NOT_FRESH` and use the email code.
+
+A proof names a person and a time, not what they are signing. A handler that records a signature
+checks the content itself, for example against a fingerprint of what the client displayed.
+
 ## Service accounts
 
 `Users.kind` has three values. A **service account** (`kind = service`) is a robot with an

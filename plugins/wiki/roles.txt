@@ -1,15 +1,70 @@
 # Wiki role templates: instantiated per group when the operator enables
-# the module for it. Readers browse and follow history; editors publish.
+# the module for it (re-enabling syncs a group's roles to this file).
+# Readers browse, follow history and see drafts, their details and comments.
+# They also hold wiki.sign: being named on a page is what lets a person sign it,
+# and a signer need not be an editor. Editors save drafts, assign them, ask for
+# signatures and discard their own; publishers also publish and discard
+# anyone's draft.
+#
+# The publisher handlers (wiki.draft.publish, wiki.draft.discard_any,
+# wiki.can_publish) are publisher-only by design. Day-one decision: every
+# editor also publishes, so publishing never stops when this ships. The
+# block marked below grants editors exactly the publisher handlers; to
+# narrow, give the chosen people wiki_publisher, delete the block and
+# re-enable the module for each group.
 
 [wiki_reader]
 invoke wiki.tree
 invoke wiki.page
+invoke wiki.meta_schema
+invoke wiki.validate
+invoke wiki.inbound
+invoke wiki.history
+invoke wiki.drafts.list
+invoke wiki.draft.details
+invoke wiki.draft.pages
+invoke wiki.draft.comments
+invoke wiki.draft.comment
+invoke wiki.signatures.state
+invoke wiki.signatures.history
+invoke wiki.sign
+invoke wiki.sign.withdraw
+invoke wiki.views.describe
+invoke wiki.image.read
+
+[wiki_editor]
+invoke wiki.tree
+invoke wiki.page
+invoke wiki.meta_schema
+invoke wiki.validate
+invoke wiki.inbound
 invoke wiki.history
 invoke wiki.draft.pages
 invoke wiki.draft.comments
 invoke wiki.draft.comment
 invoke wiki.views.describe
+invoke wiki.refresh
+invoke wiki.save
+invoke wiki.save_many
+invoke wiki.page_path
+invoke wiki.drafts.list
+invoke wiki.draft.details
+invoke wiki.draft.assign
+invoke wiki.draft.create
+invoke wiki.draft.discard
+invoke wiki.signatures.state
+invoke wiki.signatures.history
+invoke wiki.sign
+invoke wiki.sign.withdraw
+invoke wiki.signatures.request
+invoke wiki.signatures.unrequest
 invoke wiki.image.read
+invoke wiki.image.save
+# BEGIN editors-also-publish (day-one decision; delete to narrow)
+invoke wiki.draft.publish
+invoke wiki.draft.discard_any
+invoke wiki.can_publish
+# END editors-also-publish
 
-[wiki_editor]
+[wiki_publisher]
 invoke wiki.*
