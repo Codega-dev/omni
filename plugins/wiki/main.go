@@ -196,6 +196,10 @@ func main() {
 	}
 
 	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}}
+	// wiki.search runs as the caller: hand-built search requests carry the
+	// token Bearer chooses for their context, the caller's delegated token
+	// under plugin.AsCaller.
+	srv.callerBearer = p.Client.Bearer
 	if cfg.Backend == "git" {
 		endpoint, apiKey := creds.Endpoint, creds.APIKey
 		srv.gitAt = func(worktree string) (draftStore, error) {

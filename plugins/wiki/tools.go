@@ -31,6 +31,14 @@ const wikiGetPageSchema = `{"type":"object","properties":{` +
 	`"path":{"type":"string","description":"page file path, e.g. setup/install.md"}}` +
 	`}`
 
+const wikiSearchDescription = `Search the wiki pages this group indexes, as the person asking. Runs the search plugin's hybrid retrieval over the wiki repository only — the caller needs their own grant to invoke search.query, and the call is refused without a caller token. Returns the hits in rank order, each with its breadcrumb, excerpt and page link, then a wiki_get_page pointer for the top hit, then the search plugin's own Sources list. Read-only.`
+
+const wikiSearchSchema = `{"type":"object","properties":{` +
+	`"query":{"type":"string","description":"what to look for"},` +
+	`"k":{"type":"integer","description":"maximum number of hits; default 8, at most 20"},` +
+	`"mode":{"type":"string","description":"hybrid (default), semantic, text or filename"}}` +
+	`,"required":["query"]}`
+
 // wikiToolSpecs reports the model-facing tools this plugin advertises.
 // Single source for the registration test: registerWikiTools registers
 // exactly these names with p.ToolReadOnly.
@@ -38,6 +46,7 @@ func wikiToolSpecs() []plugin.ToolSpec {
 	return []plugin.ToolSpec{
 		{Name: "wiki.find_pages", Description: wikiFindPagesDescription, InputSchema: json.RawMessage(wikiFindPagesSchema), ReadOnly: true},
 		{Name: "wiki.get_page", Description: wikiGetPageDescription, InputSchema: json.RawMessage(wikiGetPageSchema), ReadOnly: true},
+		{Name: "wiki.search", Description: wikiSearchDescription, InputSchema: json.RawMessage(wikiSearchSchema), ReadOnly: true},
 	}
 }
 
@@ -45,6 +54,7 @@ func wikiToolSpecs() []plugin.ToolSpec {
 func registerWikiTools(p *plugin.Plugin, s *server) {
 	p.ToolReadOnly("wiki.find_pages", wikiFindPagesDescription, json.RawMessage(wikiFindPagesSchema), s.findPagesTool)
 	p.ToolReadOnly("wiki.get_page", wikiGetPageDescription, json.RawMessage(wikiGetPageSchema), s.getPageTool)
+	p.ToolReadOnly("wiki.search", wikiSearchDescription, json.RawMessage(wikiSearchSchema), s.searchTool)
 }
 
 // findPagesTool implements wiki.find_pages.
@@ -158,6 +168,102 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 	bodyText := string(p.Body)
 	out := "# " + title + "\n\n" + "Page link: [" + title + "](/" + p.Slug + ")\n\n" + bodyText
 	return []byte(out), nil
+}
+
+// searchTool implements wiki.search: the search plugin's retrieval over the
+// wiki repository alone, run as the caller.
+//
+// **invariant:** the request carries the caller's delegated token and nothing
+// else — a search never falls back to the plugin's own key, which sees every
+// group. A request with no caller token is refused before anything is sent.
+func (s *server) searchTool(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Query string `json:"query"`
+		K     int    `json:"k"`
+		Mode  string `json:"mode"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		return nil, errors.New("query is required")
+	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = "hybrid"
+	}
+	switch mode {
+	case "hybrid", "semantic", "text", "filename":
+	default:
+		return nil, fmt.Errorf("wiki: unknown mode %q (hybrid, semantic, text or filename)", mode)
+	}
+	if s.searchClient == nil {
+		return nil, errors.New(`wiki: search is not configured (WIKI_SEARCH_REPO_ID is "-")`)
+	}
+	callerCtx, err := plugin.AsCaller(ctx)
+	if err != nil {
+		return nil, plugin.Refusef(plugin.CodeNotAllowed, "wiki: wiki.search answers only a request with a caller token")
+	}
+	if s.callerBearer == nil {
+		return nil, errors.New("wiki: search has no bearer for the caller's request")
+	}
+
+	k := req.K
+	if k <= 0 {
+		k = 8
+	}
+	if k > 20 {
+		k = 20
+	}
+
+	var resp struct {
+		Results []struct {
+			SectionTitle string `json:"section_title"`
+			Breadcrumb   string `json:"breadcrumb"`
+			Excerpt      string `json:"excerpt"`
+			Path         string `json:"path"`
+			URL          string `json:"url"`
+			Rank         int    `json:"rank"`
+		} `json:"results"`
+		ResultsGLFM string `json:"results_glfm"`
+	}
+	err = s.searchClient.query(callerCtx, s.callerBearer(callerCtx), map[string]any{
+		"query": query,
+		"k":     k,
+		"mode":  mode,
+		// The wiki repository only: the caller need not know its id, and no
+		// other group's documents are searched.
+		"allowed_repos": []string{s.searchClient.repoID},
+		"include":       map[string]any{"results": true, "glfm": true, "content": "excerpt"},
+	}, &resp)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(resp.Results) == 0 {
+		return []byte(fmt.Sprintf("No wiki page matches %q.", query)), nil
+	}
+
+	var sb strings.Builder
+	for _, r := range resp.Results {
+		label := r.Breadcrumb
+		if strings.TrimSpace(label) == "" {
+			label = r.SectionTitle
+		}
+		if strings.TrimSpace(label) == "" {
+			label = r.Path
+		}
+		fmt.Fprintf(&sb, "### %d. %s\n", r.Rank, label)
+		fmt.Fprintf(&sb, "Page link: [%s](%s)\n\n", label, r.URL)
+		sb.WriteString(strings.TrimSpace(r.Excerpt))
+		sb.WriteString("\n\n")
+	}
+	fmt.Fprintf(&sb, "Read a whole page with wiki_get_page {\"slug\": \"%s\"}.\n\n", resp.Results[0].Path)
+	// The search plugin's own sources list is the last thing in the text: it
+	// is what the consumer renders, so it is passed through untouched.
+	sb.WriteString(resp.ResultsGLFM)
+	return []byte(sb.String()), nil
 }
 
 // normaliseWikiLink strips the decorations a model copies from a page link.

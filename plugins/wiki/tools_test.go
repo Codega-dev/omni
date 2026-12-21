@@ -10,8 +10,8 @@ import (
 
 func TestWikiToolsRegisteredReadOnly(t *testing.T) {
 	specs := wikiToolSpecs()
-	if len(specs) != 2 {
-		t.Fatalf("tool specs = %d, want exactly 2", len(specs))
+	if len(specs) != 3 {
+		t.Fatalf("tool specs = %d, want exactly 3", len(specs))
 	}
 	for _, sp := range specs {
 		if !sp.ReadOnly {
