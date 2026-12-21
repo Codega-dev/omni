@@ -26,7 +26,7 @@
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
 //	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
-//	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang? }
+//	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang?, archived? }
 //	                                                     -> { file_id, name, pages, bytes, partial, left_out }
 //	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
 //	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
@@ -60,7 +60,7 @@
 //	wiki.sign           { draft, title, pages: [{path, fingerprint}] } -> { status: signed | changed | not_required | not_requested |
 //	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
 //	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
-//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
+//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}], archived: [{name, date, version, source}] }
 //	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
 //	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
@@ -209,7 +209,7 @@ func main() {
 		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
 	}
 
-	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, brand: cfg.Brand, scope: cfg.SignScope}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope}
 	// wiki.search runs as the caller: hand-built search requests carry the
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.

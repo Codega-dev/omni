@@ -1,21 +1,22 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"example.com/omni-plugin-wiki/internal/backend"
-	"example.com/omni-plugin-wiki/internal/frontmatter"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/wikitree"
@@ -24,490 +25,378 @@ import (
 
 // The archive of published pages.
 //
-// A controlled page is one with a `version:` in its front matter or with
-// signers. The PDF of each version it was published as is a record: it is kept
-// in the repository beside the pages, and it never changes. The git plugin
-// commits to drafts only, so the PDFs travel with the publish: the gate draws
-// them from the pages as they will be published and commits them to the draft
-// in one commit of their own, then publishes pinned to that new head.
+// A controlled page is one with a `version:` or with signers. The PDF of each
+// version of it that is published is a record: it is kept in the repository
+// beside the pages, at pdf/<page>/<date>_v<version>_<blob>.pdf, and never
+// changes. The git plugin commits to drafts only, so the PDFs travel with the
+// publish: the gate draws them from the pages as they will be published, commits
+// them to the draft in a commit of their own, and publishes pinned to that.
 //
-// **invariant:** a publish never changes or deletes anything under pdfDir, and
-// no save of anyone ever touches it: the only writes there are the ones a
-// publish adds, and each is a file that did not exist before.
-// **invariant:** a blob has at most one PDF in the archive, whatever day the
-// publish that added it fell on: a page published again with the same bytes
-// has the name it already has and adds nothing.
+// **invariant:** a publish never changes or deletes a file the published branch
+// has under pdfDir, and no save writes or removes anything there.
+// **invariant:** a publish adds no PDF for a page and blob that has one already,
+// whatever day it was made on.
 
-// pdfDir is the repository folder the archives are kept in, and the prefix of
-// every path a save is refused for.
+// pdfDir is the repository folder the archive is kept in.
 const pdfDir = "pdf"
 
-// archiveDate is the day a publish's PDFs are named after, and the archive's
-// file name pattern's date part.
-const archiveDate = "2006-01-02"
+// blobDigits is how much of a page's git blob id is in the name of its PDF.
+const blobDigits = 12
 
-// blobID is how much of a git blob id names a PDF.
-const blobID = 12
-
-// archiveKind is a way of writing an archive name that is not the publish's
-// own form.
-type archiveKind string
-
+// How a PDF of the archive came to be, told by its name.
 const (
-	// archiveRegen: the page's PDF was drawn again, so it is not the file the
-	// publish drew.
-	archiveRegen archiveKind = "regen"
-	// archiveImported: the page's PDF was brought in from outside the wiki.
-	archiveImported archiveKind = "imported"
+	sourcePublished = "published"
+	sourceRegen     = "regen"
+	sourceImported  = "imported"
 )
 
-// archiveName is one PDF the archive holds: the name's parts, and the file's
-// path from the repository's root.
-type archiveName struct {
-	// Page is the page's path below the content folder, without .md, in lower
-	// case: the folder the PDF is in.
-	Page string `json:"page"`
-	// Path is the file's path from the repository's root.
-	Path string `json:"path"`
-	// Date is the day the publish fell on, as written.
-	Date string `json:"date"`
-	// Version is the page's front-matter version, cleaned (archiveVersion), ""
-	// for a page with no version, and so no `_v` part.
-	Version string `json:"version"`
-	// Blob is the first 12 hex characters of the page's git blob id as
-	// published.
-	Blob string `json:"blob"`
-	// Kind is "" for the PDF the publish drew, and one of the two forms
-	// written by hand beside it.
-	Kind archiveKind `json:"kind,omitempty"`
-}
+// errArchiveName answers a name that is none of the archive's forms.
+var errArchiveName = errors.New("wiki: not a name of the page archive")
 
-// String is the file's name in its folder.
-func (a archiveName) String() string {
-	name := a.Date
-	if a.Version != "" {
-		name += "_v" + a.Version
-	}
-	name += "_" + a.Blob
-	if a.Kind != "" {
-		name += "_" + string(a.Kind)
-	}
-	return name + ".pdf"
-}
-
-// archivePattern is a name of the archive folder, with its page's path and each
-// part captured. It answers all the forms the archive holds: the publish's own,
-// and the two written by hand beside it.
-var archivePattern = regexp.MustCompile(`^(?P<page>.+)/(\d{4}-\d{2}-\d{2})(?:_v(?P<version>[A-Za-z0-9.]+))?_(?P<blob>[0-9a-f]{12})(?:_(?P<kind>regen|imported))?\.pdf$`)
-
-// parseArchiveName reads a name of the archive folder, from the page's path
-// below the content folder down.
-//
-// **Ensures:** Page is a clean path with no empty segment, Date is a day,
-// Version is cleaned as the rule says, and Blob is 12 hex characters.
-// **On anything else:** an error naming the name.
-func parseArchiveName(name string) (archiveName, error) {
-	a := archiveName{Path: name}
-	m := archivePattern.FindStringSubmatch(name)
-	if m == nil {
-		return a, fmt.Errorf("wiki: %q is not a name of the page archive", name)
-	}
-	a.Page, a.Date = m[1], m[2]
-	if _, err := time.Parse(archiveDate, a.Date); err != nil {
-		return a, fmt.Errorf("wiki: %q is not a name of the page archive: %s is not a day", name, a.Date)
-	}
-	a.Version, a.Blob, a.Kind = archiveVersion(m[3]), m[4], archiveKind(m[5])
-	if strings.Contains(a.Page, "//") || path.Clean(a.Page) != a.Page {
-		return a, fmt.Errorf("wiki: %q is not a name of the page archive", name)
-	}
-	return a, nil
-}
-
-// archiveVersion is a page's front-matter version as it goes into a name:
-// every character outside [A-Za-z0-9.] becomes "-", and each dot-separated part
-// that is all digits loses its leading zeros. With nothing left there is no
-// version, and so no `_v` part either.
-func archiveVersion(version string) string {
-	parts := strings.Split(strings.TrimSpace(version), ".")
-	for i, part := range parts {
-		if trimmed := strings.TrimLeft(part, "0"); trimmed != "" {
-			parts[i] = trimmed
-		} else {
-			parts[i] = "0"
-		}
-	}
-	clean := strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.':
-			return r
-		default:
-			return '-'
-		}
-	}, strings.Join(parts, "."))
-	return strings.Trim(clean, ".")
-}
-
-// archiveOf names the PDF of the page at file, whose markdown is raw as it will
-// be published, and whose git blob id is blob ("" when it is not known).
-//
-// **Requires:** date is the publish's day, as YYYY-MM-DD.
-func archiveOf(file string, raw []byte, blob, date string) (archiveName, error) {
-	a := archiveName{Date: date, Blob: truncate(blob, blobID)}
-	rest := strings.TrimSuffix(strings.TrimPrefix(file, "./"), ".md")
-	if dir := strings.Trim(s.signs.scope.ContentDir, "/"); dir != "" && dir != "." {
-		if head, tail, ok := strings.Cut(rest, dir+"/"); ok {
-			rest = head + tail
-		}
-	}
-	if rest == "" {
-		return archiveName{}, fmt.Errorf("wiki: %s is not a page of the repository", file)
-	}
-	a.Page = strings.ToLower(path.Clean(rest))
-	a.Version = archiveVersion(pageVersion(raw))
-	a.Path = path.Join(pdfDir, a.Page, a.String())
-	return a, nil
-}
-
-// truncate is s up to n bytes; a blob id is hex, so it is also n characters.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
-}
-
-// pageVersion is the front-matter `version:` as written, "" for none.
-func pageVersion(raw []byte) string {
-	parts, ok := frontmatter.Split(raw)
-	if !ok {
-		return ""
-	}
-	var keys struct {
-		Version any `yaml:"version"`
-	}
-	if err := yaml.Unmarshal([]byte(parts.Block), &keys); err != nil {
-		return ""
-	}
-	switch v := keys.Version.(type) {
-	case string:
-		return v
-	case int, int64, float64:
-		return fmt.Sprint(v)
-	}
-	return ""
-}
-
-// archiveRequest is the part of wiki.pdf's request that asks for the PDF the
-// archive holds of a page.
-type archiveRequest struct {
-	Path string `json:"path"`
-	// Archived is the name of one of them, checked against the rule of the
-	// archive before anything is read; "" asks for the newest.
-	Archived string `json:"archived"`
-}
-
-// archivePDFs are every PDF the archive holds, by the page's path below the
-// content folder in lower case. A name that is not one of the forms is logged
-// and left out, never read.
-func (s *server) archivePDFs(ctx context.Context) (map[string][]archiveName, error) {
-	out := map[string][]archiveName{}
-	add := func(list []backend.FileMeta) {
-		for _, f := range list {
-			rest, ok := strings.CutPrefix(f.Path, pdfDir+"/")
-			if !ok || strings.Contains(rest, "/../") {
-				continue
-			}
-			name, err := parseArchiveName(rest)
-			if err != nil {
-				log.Printf("wiki: the page archive holds %s, which is not a name of it: %v", f.Path, err)
-				continue
-			}
-			name.Path = f.Path
-			out[name.Page] = append(out[name.Page], name)
-		}
-	}
-	if lister, ok := s.src.(pdfLister); ok {
-		listing, err := lister.Listing(ctx)
-		if err != nil {
-			return nil, err
-		}
-		add(listing.Assets)
-		return out, nil
-	}
-	files, err := s.src.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	add(files)
-	return out, nil
-}
-
-// archivedOf is the archive's PDFs of the page at file, oldest first.
-func (s *server) archivedOf(ctx context.Context, file string) ([]archiveName, error) {
-	all, err := s.archivePDFs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	page := strings.ToLower(strings.TrimSuffix(file, ".md"))
-	out := slices.Clone(all[page])
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Date != out[j].Date {
-			return out[i].Date < out[j].Date
-		}
-		return out[i].Path < out[j].Path
-	})
-	return out, nil
-}
-
-// archivedPDFOf is the PDF of the page at file that wiki.pdf answers with, nil
-// when the archive holds none of it. The name asked for is checked against the
-// rule of the archive before anything is read.
-func (s *server) archivedPDFOf(ctx context.Context, snap *pdfSnapshot, file, asked string) ([]byte, *archiveName, error) {
-	held, err := s.archivedOf(ctx, file)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(held) == 0 {
-		return nil, nil, nil
-	}
-	// The page's own PDF is never answered as one the archive holds: a request
-	// for the page alone draws it.
-	for i := range held {
-		if path.Base(held[i].Path) == file {
-			held = append(held[:i], held[i+1:]...)
-			break
-		}
-	}
-	name := &held[len(held)-1] // the newest publish
-	if want := strings.TrimSpace(asked); want != "" {
-		a, err := parseArchiveName(want)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %s", errArchiveName, want)
-		}
-		file := path.Join(pdfDir, a.Page, a.String())
-		for i := range held {
-			if held[i].Path == file {
-				name = &held[i]
-				break
-			}
-		}
-		if name.Path != file {
-			return nil, nil, fmt.Errorf("wiki: %s is not in the page archive of %s", want, file)
-		}
-	}
-	data, err := snap.read(ctx, name.Path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wiki: read the archived PDF of %s: %w", file, err)
-	}
-	return data, name, nil
-}
-
-// archivePDF draws the PDF of a page as it will be published.
-//
-// **Requires:** raw is the page's markdown as it will reach trunk, with the
-// `signed:` key the gate wrote; blob is its git blob id, for reading the
-// pictures it shows.
-// **Ensures:** the document carries the page's signature table.
-// **On a page that cannot be read or drawn:** an error, and nothing written.
-func (s *server) archivePDF(ctx context.Context, file string, raw []byte, blob string) ([]byte, error) {
-	page, err := wikitree.ParsePage(file, raw)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: read %s: %w", file, err)
-	}
-	p := &wikitree.Page{Slug: page.Slug, Path: file, Meta: page.Meta, Body: page.Body, Version: blob}
-	snap := &pdfSnapshot{
-		store: s.src, versions: map[string]string{file: blob}, raw: map[string][]byte{file: raw},
-		loaded: map[string]*wikitree.Page{file: p},
-	}
-	if blob != "" {
-		snap.pinned = s.src
-	}
-	sel := &pdfSelection{source: "page:" + file, head: file, title: pdfTitle(p)}
-	if _, lang := s.languageFolder(file + "/"); lang != "" {
-		sel.lang = lang
-	}
-	if sel.lang == "" {
-		sel.lang = s.signs.scope.DefaultLanguage
-	}
-	doc, err := s.pdfDocument(ctx, snap, sel, []pdf.Page{{Level: 1, Title: sel.title, Place: file, Markdown: string(p.Body)}})
-	if err != nil {
-		return nil, err
-	}
-	if err := s.pdfFill(ctx, snap, sel, &doc, time.Now()); err != nil {
-		return nil, err
-	}
-	draw := s.drawPDF
-	if draw == nil {
-		draw = pdf.Render
-	}
-	data, err := draw(ctx, doc)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: draw the PDF of %s: %w", file, err)
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("wiki: draw the PDF of %s: nothing came back", file)
-	}
-	return data, nil
-}
-
-// archivePlan is what a publish adds to the archive: one commit to the draft,
-// pinned to head, of writes the draft does not hold.
-type archivePlan struct {
-	// head is the draft commit the commit must be made on.
-	head string
-	// ops are the PDFs to add, each a file the draft does not hold then.
-	ops []backend.CommitOp
-}
-
-// archivePages are the PDFs a publish of t adds to the archive: one for each
-// controlled page of the default language whose markdown changes. A page whose
-// blob already has a PDF adds nothing, and a page that goes has no PDF of its
-// own.
-//
-// **Requires:** t is a draft and the published pages read at the same two
-// commits, and every `signed:` key the pages need is already written in it.
-// **Ensures:** every op writes a file the draft does not hold; nothing is
-// drawn for a page the archive already has.
-// **On a PDF that cannot be drawn:** an error; the caller writes nothing.
-func (s *server) archivePages(ctx context.Context, t draftTrees, head string) (archivePlan, error) {
-	plan := archivePlan{head: head}
-	have, err := s.archivePDFs(ctx)
-	if err != nil {
-		return plan, fmt.Errorf("wiki: read the page archive: %w", err)
-	}
-	// Every blob with a PDF in the archive, from any page: the same bytes under
-	// another path are the same record.
-	held := map[string]bool{}
-	for _, list := range have {
-		for _, n := range list {
-			held[n.Blob] = true
-		}
-	}
-	date := time.Now().UTC().Format(archiveDate)
-	for _, f := range t.changes.Files {
-		if (f.Status != "A" && f.Status != "M") || !strings.HasSuffix(f.Path, ".md") {
-			continue
-		}
-		if !s.signs.scope.Covers(f.Path) || held[f.Version] {
-			continue
-		}
-		page, err := s.pageCopy(ctx, f.Version)
-		if err != nil {
-			return plan, fmt.Errorf("wiki: read %s of draft %s: %w", f.Path, t.draft, err)
-		}
-		if !page.Exists {
-			return plan, fmt.Errorf("wiki: read %s of draft %s: the page is not there", f.Path, t.draft)
-		}
-		if !controlled(page.Bytes) {
-			continue // nobody has to sign it and it has no version
-		}
-		name, err := archiveOf(f.Path, page.Bytes, f.Version, date)
-		if err != nil {
-			return plan, err
-		}
-		if _, ok := t.tree.Files()[name.Path]; ok {
-			held[f.Version] = true // the draft holds it already
-			continue
-		}
-		data, err := s.archivePDF(ctx, f.Path, page.Bytes, f.Version)
-		if err != nil {
-			return archivePlan{}, err
-		}
-		plan.ops = append(plan.ops, backend.CommitOp{Op: backend.OpWrite, Path: name.Path, Content: data})
-		held[f.Version] = true
-	}
-	return plan, nil
-}
-
-// controlled reports whether a page's markdown is a controlled page: it names
-// signers, or it has a `version:`.
-func controlled(raw []byte) bool {
-	parts, ok := frontmatter.Split(raw)
-	if !ok {
-		return false
-	}
-	var keys struct {
-		Version    any   `yaml:"version"`
-		Signatures []any `yaml:"signatures"`
-		Signed     any   `yaml:"signed"`
-	}
-	if err := yaml.Unmarshal([]byte(parts.Block), &keys); err != nil {
-		return false
-	}
-	if s, ok := keys.Version.(string); ok && strings.TrimSpace(s) != "" {
-		return true
-	}
-	return len(keys.Signatures) > 0 || keys.Signed != nil
-}
-
-// archiveCommit makes the plan's one commit to the draft, pinned to the head
-// it read, and re-reads the draft after it: a plan whose files are all in the
-// draft already adds nothing, so a publish that stopped before the commit was
-// made finds nothing left to do, and never a second PDF for a blob.
-//
-// **Ensures:** nil means every op of the plan is in the draft.
-// **On a save that landed first:** the moved answer.
-func (s *server) archiveCommit(ctx context.Context, run *publishRun, plan archivePlan) (*publishOutcome, error) {
-	if len(plan.ops) == 0 {
-		return nil, nil
-	}
-	ch, err := s.gate.Changes(ctx, run.draft)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: publish draft %s: the page archive: %w", run.draft, err)
-	}
-	if ch.Head != plan.head {
-		// The draft moved under the plan, so it is drawn again from what it
-		// holds now.
-		return &publishOutcome{Status: statusMoved, Draft: run.draft, Head: ch.Head}, nil
-	}
-	var ops []backend.CommitOp
-	names := make([]string, 0, len(plan.ops))
-	for _, op := range plan.ops {
-		ops = append(ops, op)
-		names = append(names, op.Path)
-	}
-	if len(ops) == 0 {
-		return nil, nil
-	}
-	return s.gateCommit(ctx, run, plan.head, backend.CommitRequest{
-		Message: "Keep the published pages of " + strings.Join(names, ", "), Ops: ops,
-	})
-}
-
-// archiveErrs are the errors of the archive.
-var (
-	// errArchiveName is what a name that is not one of the forms answers.
-	errArchiveName = errors.New("wiki: not a name of the page archive")
-)
-
-// isArchived reports whether a path is in the archive folder: the folder
-// itself, or anything below it. A publish never changes or deletes one, and no
-// save of anyone ever touches one.
-//
-// **Ensures:** the answer is true only for a clean repo-relative path under
-// pdfDir: "pdfx.md" and "content/pdf.md" are not in the archive.
-func isArchived(p string) bool {
-	rest, ok := strings.CutPrefix(p, pdfDir)
-	if !ok {
-		return false
-	}
-	if rest == "" || rest == "/" {
-		return true
-	}
-	tail, ok := strings.CutPrefix(rest, "/")
-	if !ok || tail == "" {
-		return false
-	}
-	for _, seg := range strings.Split(tail, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return false
-		}
-	}
-	return true
-}
+// isArchived reports whether the repository path p is the archive or in it.
+func isArchived(p string) bool { return p == pdfDir || strings.HasPrefix(p, pdfDir+"/") }
 
 // errArchiveSave refuses a save that touches the archive.
 func errArchiveSave(file string) error {
 	return plugin.Refusef(plugin.CodeNotAllowed,
-		"wiki: save: %s is in the page archive: it is a record of what was published, and a publish alone writes it", file)
+		"wiki: save: %s is in the page archive: it is a record of what was published, and only a publish adds to it", file)
+}
+
+// archivedPDF is one PDF of a page in the archive.
+type archivedPDF struct {
+	// Name is the file's name in the page's folder.
+	Name string `json:"name"`
+	// Date and Version are as the name has them, "" when it has none.
+	Date    string `json:"date"`
+	Version string `json:"version"`
+	// Source is sourcePublished, sourceRegen or sourceImported.
+	Source string `json:"source"`
+	// blob is the start of the page's blob id, "" when the name has none.
+	blob string
+}
+
+// The archive's three forms of a name: the publish's own, and any file name
+// ending in _regen.pdf or _imported.pdf, whose parts are read when it has them.
+var (
+	publishedName = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})(?:_v([A-Za-z0-9.-]+))?_([0-9a-f]{12})\.pdf$`)
+	otherName     = regexp.MustCompile(`^[^./\\\x00][^/\\\x00]*_(regen|imported)\.pdf$`)
+	otherParts    = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})(?:_v([A-Za-z0-9.-]+))?(?:_([0-9a-f]{12}))?_(?:regen|imported)\.pdf$`)
+)
+
+// parseArchiveName reads a file name of the archive. It reports false for
+// anything else, a path included.
+func parseArchiveName(name string) (archivedPDF, bool) {
+	a := archivedPDF{Name: name}
+	isDay := func(s string) bool { _, err := time.Parse(time.DateOnly, s); return err == nil }
+	if m := publishedName.FindStringSubmatch(name); m != nil {
+		a.Date, a.Version, a.blob, a.Source = m[1], m[2], m[3], sourcePublished
+		return a, isDay(a.Date)
+	}
+	m := otherName.FindStringSubmatch(name)
+	if m == nil {
+		return a, false
+	}
+	a.Source = m[1]
+	if p := otherParts.FindStringSubmatch(name); p != nil && isDay(p[1]) {
+		a.Date, a.Version, a.blob = p[1], p[2], p[3]
+	}
+	return a, true
+}
+
+// archiveVersion is a front-matter version as it goes into a name: one that is
+// all digits loses its leading zeros, and every character outside [A-Za-z0-9.]
+// becomes "-".
+func archiveVersion(v string) string {
+	if v != "" && strings.Trim(v, "0123456789") == "" {
+		return cmp.Or(strings.TrimLeft(v, "0"), "0")
+	}
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' {
+			return r
+		}
+		return '-'
+	}, v)
+}
+
+// pageVersion is the front matter's version without quotes, "" for none.
+func pageVersion(file string, raw []byte) string {
+	p, err := wikitree.ParsePage(file, raw)
+	if err != nil {
+		return ""
+	}
+	return p.Meta.Version
+}
+
+// controlled reports whether a page has a version or signers.
+func controlled(file string, raw []byte) bool {
+	return pageVersion(file, raw) != "" || sign.ParseRequirement(raw).Status == sign.Required
+}
+
+// archiveFolder is the folder of the archive for the page at file: pdfDir, then
+// the page's path below the content folder without .md, in lower case.
+func (s *server) archiveFolder(file string) string {
+	if dir := strings.Trim(s.scope.ContentDir, "/"); dir != "" && dir != "." {
+		file = strings.TrimPrefix(file, dir+"/")
+	}
+	return path.Join(pdfDir, strings.ToLower(strings.TrimSuffix(file, ".md")))
+}
+
+// archivePath is where a publish on date keeps the PDF of the page at file
+// whose markdown, as published, is raw.
+//
+// **Requires:** date is YYYY-MM-DD.
+func (s *server) archivePath(file string, raw []byte, date string) string {
+	name := date
+	if v := archiveVersion(pageVersion(file, raw)); v != "" {
+		name += "_v" + v
+	}
+	return path.Join(s.archiveFolder(file), name+"_"+backend.BlobVersion(raw)[:blobDigits]+".pdf")
+}
+
+// archivedIn are the archive's PDFs in folder among files (path to version),
+// by date and then name. It is never nil.
+func archivedIn(files map[string]string, folder string) []archivedPDF {
+	out := []archivedPDF{}
+	for p := range files {
+		name, ok := strings.CutPrefix(p, folder+"/")
+		if !ok || strings.Contains(name, "/") {
+			continue
+		}
+		if a, ok := parseArchiveName(name); ok {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b archivedPDF) int {
+		return cmp.Or(cmp.Compare(a.Date, b.Date), cmp.Compare(a.Name, b.Name))
+	})
+	return out
+}
+
+// hasBlob reports whether folder has a PDF of the page blob starting with blob.
+func hasBlob(files map[string]string, folder, blob string) bool {
+	return slices.ContainsFunc(archivedIn(files, folder), func(a archivedPDF) bool { return a.blob == blob })
+}
+
+// archiveOfPage is the archived PDF of the page at file as files has it: the one
+// the publish drew, else one written beside it.
+func (s *server) archiveOfPage(files map[string]string, file string) (string, bool) {
+	version := files[file]
+	if len(version) < blobDigits {
+		return "", false
+	}
+	folder, found := s.archiveFolder(file), ""
+	for _, a := range archivedIn(files, folder) {
+		if a.blob != version[:blobDigits] {
+			continue
+		}
+		found = path.Join(folder, a.Name)
+		if a.Source == sourcePublished {
+			break
+		}
+	}
+	return found, found != ""
+}
+
+// pdfArchived serves wiki.pdf { path, archived }: that file of the page's
+// archive, unchanged. The archive is the published branch's, and a page that has
+// gone keeps it.
+//
+// **On a name that is none of the forms:** errArchiveName, before anything is
+// read. **On a page or file that is not there:** errPDFNotFound.
+func (s *server) pdfArchived(ctx context.Context, group string, t pdfTarget, exclude []string, name string) ([]byte, error) {
+	if _, ok := parseArchiveName(name); !ok {
+		return nil, errArchiveName
+	}
+	page := strings.TrimSpace(t.Path)
+	if page == "" || strings.TrimSpace(t.Folder+t.Guide) != "" {
+		return nil, errors.New("wiki: an archived PDF is a page's: give its path")
+	}
+	if len(exclude) > 0 {
+		return nil, errPDFExclude
+	}
+	if _, err := resolvePagePath("", page); err != nil {
+		return nil, errPDFNotFound
+	}
+	snap, err := s.pdfSnapshotOf(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	file := path.Join(s.archiveFolder(page), name)
+	if _, ok := snap.versions[file]; !ok {
+		return nil, errPDFNotFound
+	}
+	return s.archiveReply(ctx, group, snap, file)
+}
+
+// archiveReply puts the archived PDF at file, unchanged, into group's storage
+// and answers it. The stored name is of the file and its bytes, so two pages'
+// PDFs of one name never stand for each other.
+func (s *server) archiveReply(ctx context.Context, group string, snap *pdfSnapshot, file string) ([]byte, error) {
+	if s.pdfs == nil {
+		return nil, pdfFailed("store", errors.New("no file storage"))
+	}
+	data, err := snap.read(ctx, file)
+	if err != nil {
+		return nil, pdfFailed("read "+file, err)
+	}
+	filename := fmt.Sprintf("archive-%x.pdf", sha256.Sum256([]byte(file+"\x00"+snap.versions[file])))
+	id, found, err := s.pdfs.findPDF(ctx, group, filename)
+	if err != nil {
+		return nil, pdfFailed("lookup", err)
+	}
+	if !found {
+		if id, err = s.pdfs.storePDF(ctx, group, filename, data); err != nil {
+			return nil, pdfFailed("store", err)
+		}
+	}
+	return json.Marshal(pdfReply{FileID: id, Name: path.Base(file), Pages: countPDFPages(data), Bytes: len(data), LeftOut: []string{}})
+}
+
+// blobReader reads a pdfSnapshot's files by blob id through the validation
+// engine, which lists nothing.
+type blobReader func(ctx context.Context, version string) ([]byte, error)
+
+func (r blobReader) ReadVersion(ctx context.Context, version string) ([]byte, error) {
+	return r(ctx, version)
+}
+
+func (blobReader) Listing(context.Context) (backend.Listing, error) {
+	return backend.Listing{}, backend.ErrNotSupported
+}
+
+// drawArchive draws the page at file as a publish on date leaves it, with its
+// signature table. files is the published branch as it will then be.
+func (s *server) drawArchive(ctx context.Context, files map[string]string, file, date string) ([]byte, error) {
+	snap := &pdfSnapshot{store: s.src, versions: files, pinned: blobReader(s.val.Read), raw: map[string][]byte{}}
+	p, err := snap.page(ctx, file)
+	if err != nil {
+		return nil, err
+	}
+	_, lang := s.languageFolder(file)
+	sel := &pdfSelection{head: file, title: pdfTitle(p), lang: cmp.Or(lang, s.scope.DefaultLanguage, "en")}
+	doc, err := s.pdfDocument(ctx, snap, sel, []pdf.Page{{Level: 1, Title: sel.title, Place: file, Markdown: string(p.Body)}})
+	if err != nil {
+		return nil, err
+	}
+	if doc.Year == 0 {
+		doc.Year, _ = strconv.Atoi(date[:4])
+	}
+	if err := s.pdfFill(ctx, snap, sel, &doc, time.Now()); err != nil {
+		return nil, err
+	}
+	return s.drawPDF(ctx, doc)
+}
+
+// archiveTouched are the files of the published archive the draft changes or
+// deletes, which no publish may do.
+func archiveTouched(t draftTrees) []string {
+	trunk := t.trunk.Files()
+	var out []string
+	for _, f := range t.changes.Files {
+		if f.Status != "A" && isArchived(f.Path) && trunk[f.Path] != "" && trunk[f.Path] != f.Version {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// archiveGate is the gate's look at the archive in one pass, after the
+// signatures: the pages are then as they will be published. Like
+// signaturesGate it answers a refusal, or again after one commit to the draft,
+// or neither when the archive has everything.
+//
+// **Requires:** nothing else is left to write to the draft.
+// **On a PDF that cannot be drawn:** a refusal with status invalid, and no PDF
+// is written.
+// A server without a renderer (drawPDF nil) keeps no archive.
+func (s *server) archiveGate(ctx context.Context, run *publishRun, t draftTrees, date string) (refused *publishOutcome, again bool, err error) {
+	if s.drawPDF == nil {
+		return nil, false, nil
+	}
+	trunk, tree := t.trunk.Files(), t.tree.Files()
+	published := map[string]string{}
+	maps.Copy(published, trunk)
+	for _, f := range t.changes.Files {
+		if f.Status == "D" {
+			delete(published, f.Path)
+		} else {
+			published[f.Path] = f.Version
+		}
+	}
+
+	var ops []backend.CommitOp
+	var names []string
+	for _, f := range visibleChanges(t.changes) {
+		if f.Status == "D" || !strings.HasSuffix(f.Path, ".md") || isArchived(f.Path) ||
+			f.Version == trunk[f.Path] || !s.signs.scope.Covers(f.Path) {
+			continue
+		}
+		page, err := s.pageCopy(ctx, f.Version)
+		if err != nil {
+			return nil, false, fmt.Errorf("wiki: read %s of draft %s: %w", f.Path, run.draft, err)
+		}
+		if !controlled(f.Path, page.Bytes) {
+			continue
+		}
+		name := s.archivePath(f.Path, page.Bytes, date)
+		folder, blob := path.Dir(name), backend.BlobVersion(page.Bytes)[:blobDigits]
+		if hasBlob(trunk, folder, blob) || hasBlob(tree, folder, blob) {
+			continue
+		}
+		data, err := s.drawArchive(ctx, published, f.Path, date)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			log.Printf("wiki: publish draft %s: draw the PDF of %s: %v", run.draft, f.Path, err)
+			return &publishOutcome{Status: statusInvalid, Draft: run.draft, Head: t.changes.Head, Trunk: t.changes.Trunk,
+				Message: "The PDF of " + f.Path + " can't be drawn, so nothing was published."}, false, nil
+		}
+		mustNotExist := ""
+		ops = append(ops, backend.CommitOp{Op: backend.OpWrite, Path: name, Content: data, Base: &mustNotExist})
+		names = append(names, name)
+	}
+	for _, op := range s.leftovers(t, published) {
+		ops = append(ops, op)
+		names = append(names, op.Path)
+	}
+	if len(ops) == 0 {
+		return nil, false, nil
+	}
+	refused, err = s.gateCommit(ctx, run, t.changes.Head, backend.CommitRequest{
+		Message: "Keep the published pages in " + strings.Join(names, ", "), Ops: ops,
+	})
+	return refused, refused == nil && err == nil, err
+}
+
+// leftovers removes the PDFs an earlier publish that stopped left in the draft
+// for text that is not what will be published now: the page was edited or signed
+// again since, or the published branch has gained that PDF. Only files in the
+// publish's own form that the published branch does not have are removed, so no
+// record is touched.
+func (s *server) leftovers(t draftTrees, published map[string]string) []backend.CommitOp {
+	live := map[string]bool{}
+	for p, v := range published {
+		if strings.HasSuffix(p, ".md") && len(v) >= blobDigits {
+			live[s.archiveFolder(p)+"/"+v[:blobDigits]] = true
+		}
+	}
+	trunk := t.trunk.Files()
+	var ops []backend.CommitOp
+	for _, f := range t.changes.Files {
+		if f.Status != "A" || !isArchived(f.Path) || trunk[f.Path] != "" {
+			continue
+		}
+		a, ok := parseArchiveName(path.Base(f.Path))
+		if !ok || a.Source != sourcePublished {
+			continue
+		}
+		folder := path.Dir(f.Path)
+		if live[folder+"/"+a.blob] && !hasBlob(trunk, folder, a.blob) {
+			continue
+		}
+		version := f.Version
+		ops = append(ops, backend.CommitOp{Op: backend.OpRemove, Path: f.Path, Base: &version})
+	}
+	return ops
 }

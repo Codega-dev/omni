@@ -8,6 +8,7 @@ import (
 	"log"
 	"sort"
 	"strings"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/sign"
@@ -99,6 +100,9 @@ func (s *server) checkTrees(ctx context.Context, t draftTrees, overlay map[strin
 	changed := make([]string, 0, len(t.changes.Files))
 	var legacy []string
 	for _, f := range t.changes.Files {
+		if isArchived(f.Path) {
+			continue // the archive is no page, and changes none
+		}
 		changed = append(changed, f.Path)
 		seeds[f.Path] = true
 		if f.Status != "D" && strings.HasPrefix(f.Path, legacyDraftsDir) {
@@ -182,6 +186,11 @@ type publishOutcome struct {
 // never taken for a publish. The draft is kept on every refusal. It may by then
 // hold commits of the gate's own: trunk merged in, or `signed:` keys.
 //
+// Before git.publish, the PDF of each controlled page of the default language
+// that changes is added to the draft under pdf/ (see pdf_archive.go). A PDF that
+// cannot be drawn, or a draft that changes or deletes a published one, is
+// {status: "invalid", message}.
+//
 // A publish that stopped part way, wherever, is finished by publishing again.
 //
 // **Requires:** draft non-blank; the git backend.
@@ -240,6 +249,7 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 	if err := s.moveLegacyComments(ctx, draft); err != nil {
 		return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
 	}
+	date := time.Now().UTC().Format(time.DateOnly) // the day this publish's PDFs are named after
 	attempt := 1
 	for range maxPublishPasses {
 		chk, err := s.checkDraft(ctx, draft, nil, nil)
@@ -254,6 +264,11 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 				"wiki: publish %s refused: the draft holds %s, and nothing under %s may reach the published pages; "+
 					"a publisher can discard the draft", draft, strings.Join(chk.legacy, ", "), legacyDraftsDir)
 		}
+		if touched := archiveTouched(chk.trees); len(touched) > 0 {
+			return publishOutcome{Status: statusInvalid, Draft: draft, Head: chk.head, Trunk: chk.trunk,
+				Message: "The draft changes or deletes " + strings.Join(touched, ", ") +
+					" in the page archive, which never changes."}, nil
+		}
 		if chk.result.Counts.NewErrors > 0 {
 			return publishOutcome{
 				Status: statusInvalid, Draft: draft, Head: chk.head, Trunk: chk.trunk,
@@ -265,22 +280,13 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 			return publishOutcome{}, err
 		}
 		if out == nil && !again {
-			// The PDFs of the published pages are a record beside them, so they
-			// travel with the publish: one commit to the draft of their own
-			// (see pdf_archive.go), and then the publish pinned to it. A page
-			// whose blob already has a PDF adds nothing, and a PDF that cannot
-			// be drawn refuses the publish with nothing written.
-			plan, aerr := s.archivePages(ctx, chk.trees, chk.head)
-			if aerr != nil {
-				return publishOutcome{Status: statusInvalid, Draft: draft, Head: chk.head,
-					Trunk: chk.trunk, Message: aerr.Error()}, nil
+			// The PDFs of the published pages travel with the publish: a commit
+			// of their own, and another pass to publish pinned to it.
+			if out, again, err = s.archiveGate(ctx, &run, chk.trees, date); err != nil {
+				return publishOutcome{}, err
 			}
-			if out, err = s.archiveCommit(ctx, &run, plan); out != nil || err != nil {
-				if err != nil {
-					return publishOutcome{}, err
-				}
-				return out, nil
-			}
+		}
+		if out == nil && !again {
 			if out, err = s.publishOnce(ctx, run, chk, rows); err != nil {
 				return publishOutcome{}, err
 			}
@@ -374,6 +380,9 @@ func publishMessage(message string, rows []signRow) string {
 func publishRefusal(out publishOutcome) error {
 	switch out.Status {
 	case statusInvalid:
+		if len(out.NewErrors) == 0 && out.Message != "" { // the page archive's refusals
+			return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s", out.Draft, out.Message)
+		}
 		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s; fix them in the draft and publish again",
 			out.Draft, describeNewErrors(out.NewErrors))
 	case statusUnsigned:

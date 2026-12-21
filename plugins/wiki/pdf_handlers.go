@@ -92,64 +92,25 @@ type pdfOutlineReply struct {
 // pdfSize is what a reply says about a stored PDF.
 type pdfSize struct{ pages, bytes int }
 
-// archivedPDF is the PDF a page's archive holds: the name of the file, which
-// wiki.pdf delivers unchanged.
-type archivedPDF struct {
-	Name string `json:"name"`
-}
-
-// archiveRequest is the part of wiki.pdf's request that asks for one.
-type archiveRequest struct {
-	Path     string `json:"path"`
-	Archived string `json:"archived"`
-}
-
-// archiveOf picks the PDF to deliver from the request: the name it asks for,
-// when it sends one and the page holds that name, else the page's newest.
-//
-// **Requires:** the name, when given, is checked against the rule of the
-// archive before anything is read.
-// **On a name that is not one of the forms:** errArchiveName, wrapped.
-// **On a page the archive holds nothing of:** nil.
-func archiveOf(req archiveRequest, held []archiveName) (*archiveName, error) {
-	if name := strings.TrimSpace(req.Archived); name != "" {
-		a, err := parseArchiveName(name)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s", errArchiveName, name)
-		}
-		want := path.Join(pdfDir, a.Page, a.String())
-		for _, have := range held {
-			if have.Path == want {
-				return &have, nil
-			}
-		}
-		return nil, fmt.Errorf("wiki: %s is not in the page archive of %s", name, req.Path)
-	}
-	if len(held) == 0 {
-		return nil, nil
-	}
-	return &held[len(held)-1], nil
-}
-
 // pdf serves wiki.pdf.
 //
 // **Requires:** group_id, a group the caller is in, and one of path, folder
 // and guide.
 // **Ensures:** the document is in that group's storage. A whole document
 // already stored there is answered without drawing; a partial one is drawn on
-// every request, under a name no later request looks up.
-// **Ensures:** a path the page archive holds a PDF of is answered with that
-// file unchanged, whatever group asks: the record of what was published is the
-// same for everybody. With archived, that one file; without it, the newest.
+// every request, under a name no later request looks up. A published page whose
+// text has a PDF in the archive is answered with that file, and with archived,
+// the file it names (pdfArchived).
 // **On a caller outside the group, or a target that does not exist:**
 // errPDFNotFound, and nothing is drawn or stored.
 func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 	now := time.Now()
 	var req struct {
 		pdfTarget
-		archiveRequest
 		GroupID string   `json:"group_id"`
 		Exclude []string `json:"exclude"`
+		// Archived names a PDF of the page's archive (pdf_archive.go).
+		Archived string `json:"archived"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -158,28 +119,14 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 	if group == "" || !pdfCallerIn(ctx, group) {
 		return nil, errPDFNotFound
 	}
-
-	snap, err := s.pdfSnapshotOf(ctx, strings.TrimSpace(req.Draft))
-	if err != nil {
-		return nil, err
-	}
-	if asked := strings.TrimSpace(req.Path); asked != "" || strings.TrimSpace(req.Archived) != "" {
-		if err := resolvePagePath("", asked); err != nil {
-			return nil, errPDFNotFound
-		}
-		data, name, err := s.archivedPDFOf(ctx, snap, asked, req.Archived)
-		if err != nil {
-			return nil, err
-		}
-		if data != nil {
-			return s.archiveReply(ctx, group, name, data)
-		}
+	if name := strings.TrimSpace(req.Archived); name != "" {
+		return s.pdfArchived(ctx, group, req.pdfTarget, req.Exclude, name)
 	}
 	if s.pdfs == nil {
 		return nil, pdfFailed("store", errors.New("no file storage"))
 	}
 
-	sel, err := s.pdfSelectSnap(ctx, snap, req.pdfTarget)
+	snap, sel, err := s.pdfSelect(ctx, req.pdfTarget)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +139,12 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 	partial := len(excludes) > 0
 	if partial && !sel.partialAllowed {
 		return nil, errPDFExclude
+	}
+	// A published page whose text has a PDF in the archive is that file.
+	if page := strings.TrimSpace(req.Path); page != "" && snap.draft == "" {
+		if file, ok := s.archiveOfPage(snap.versions, page); ok {
+			return s.archiveReply(ctx, group, snap, file)
+		}
 	}
 
 	pages, leftOut := sel.single, []string(nil)
@@ -466,19 +419,6 @@ type pdfSelection struct {
 
 // pdfSelect resolves a target against the default branch or a draft.
 func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdfSelection, error) {
-	snap, err := s.pdfSnapshotOf(ctx, strings.TrimSpace(t.Draft))
-	if err != nil {
-		return nil, nil, err
-	}
-	sel, err := s.pdfSelectSnap(ctx, snap, t)
-	if err != nil {
-		return nil, nil, err
-	}
-	return snap, sel, nil
-}
-
-// pdfSelectSnap resolves a target against a snapshot already read.
-func (s *server) pdfSelectSnap(ctx context.Context, snap *pdfSnapshot, t pdfTarget) (*pdfSelection, error) {
 	page, folder, guide := strings.TrimSpace(t.Path), strings.TrimSpace(t.Folder), strings.TrimSpace(t.Guide)
 	given := 0
 	for _, v := range []string{page, folder, guide} {
@@ -487,27 +427,28 @@ func (s *server) pdfSelectSnap(ctx context.Context, snap *pdfSnapshot, t pdfTarg
 		}
 	}
 	if given != 1 {
-		return nil, errors.New("wiki: give one of path, folder or guide")
+		return nil, nil, errors.New("wiki: give one of path, folder or guide")
+	}
+	snap, err := s.pdfSnapshotOf(ctx, strings.TrimSpace(t.Draft))
+	if err != nil {
+		return nil, nil, err
 	}
 
 	sel := &pdfSelection{}
 	switch {
 	case folder != "":
-		err := s.pdfFolder(ctx, snap, sel, folder)
-		if err != nil {
-			return nil, err
-		}
+		err = s.pdfFolder(ctx, snap, sel, folder)
 	default:
 		file := page + guide // only one of them is set
 		if _, err := resolvePagePath("", file); err != nil {
-			return nil, errPDFNotFound
+			return nil, nil, errPDFNotFound
 		}
 		if _, ok := snap.versions[file]; !ok {
-			return nil, errPDFNotFound
+			return nil, nil, errPDFNotFound
 		}
 		p, perr := snap.page(ctx, file)
 		if perr != nil {
-			return nil, pdfFailed("read "+file, perr)
+			return nil, nil, pdfFailed("read "+file, perr)
 		}
 		sel.head, sel.title = file, pdfTitle(p)
 		if page != "" {
@@ -515,23 +456,23 @@ func (s *server) pdfSelectSnap(ctx context.Context, snap *pdfSnapshot, t pdfTarg
 			sel.single = []pdf.Page{{Level: 1, Title: sel.title, Place: file, Markdown: string(p.Body)}}
 		} else {
 			sel.source = "guide:" + file
-			err := s.pdfGuide(ctx, snap, sel, p, strings.TrimSpace(t.Lang))
-			if err != nil {
-				return nil, err
-			}
+			err = s.pdfGuide(ctx, snap, sel, p, strings.TrimSpace(t.Lang))
 		}
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// The slash lets a folder that is itself a language folder count.
 	_, at, _ := strings.Cut(sel.source, ":")
 	_, pathLang := s.languageFolder(at + "/")
-	for _, lang := range []string{strings.TrimSpace(t.Lang), pathLang, s.signs.scope.DefaultLanguage, "en"} {
+	for _, lang := range []string{strings.TrimSpace(t.Lang), pathLang, s.scope.DefaultLanguage, "en"} {
 		if lang != "" {
 			sel.lang = lang
 			break
 		}
 	}
-	return sel, nil
+	return snap, sel, nil
 }
 
 // pdfFolder lays out a folder of the sidebar tree.
@@ -865,28 +806,6 @@ func (s *server) pdfBrand(lang string) (pdf.Brand, error) {
 	out.Logo, err = encode(b.Logo)
 	out.Mark, markErr = encode(b.Mark)
 	return out, errors.Join(err, markErr)
-}
-
-// archiveReply answers a request with a PDF the page archive holds: the file
-// unchanged, under its own name, in the group's storage.
-func (s *server) archiveReply(ctx context.Context, group string, name *archiveName, data []byte) ([]byte, error) {
-	if s.pdfs == nil {
-		return nil, pdfFailed("store", errors.New("no file storage"))
-	}
-	filename := path.Base(name.Path)
-	id, found, err := s.pdfs.findPDF(ctx, group, filename)
-	if err != nil {
-		return nil, pdfFailed("lookup", err)
-	}
-	if !found {
-		if id, err = s.pdfs.storePDF(ctx, group, filename, data); err != nil {
-			return nil, pdfFailed("store", err)
-		}
-	}
-	size := pdfSize{pages: countPDFPages(data), bytes: len(data)}
-	s.pdfSizes.Store(group+"\x00"+id, size)
-	reply := pdfReply{FileID: id, Name: filename, Pages: size.pages, Bytes: size.bytes, LeftOut: []string{}}
-	return json.Marshal(reply)
 }
 
 // storedPDFSize is the page count and size of a PDF already in group's

@@ -57,7 +57,9 @@ type server struct {
 	// pdfs stores drawn PDFs in a group's file storage.
 	pdfs pdfStore
 
-	// drawPDF draws a document; nil is pdf.Render, in a child process.
+	// drawPDF draws a document; main sets pdf.Render, a child process. When it
+	// is nil, wiki.pdf draws with that all the same, and a publish keeps no PDF
+	// archive: only a server built by hand, as in a test, has none.
 	drawPDF func(context.Context, pdf.Document) ([]byte, error)
 
 	// pdfSizes holds the pdfSize of stored PDFs by group and file id.
@@ -610,19 +612,16 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	for _, e := range entries {
 		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Diff: e.Diff})
 	}
-	archived, err := s.archivedOf(ctx, path)
+	snap, err := s.pdfSnapshotOf(ctx, "") // the archive is the published branch's
 	if err != nil {
 		return nil, fmt.Errorf("wiki: the page archive: %w", err)
-	}
-	if archived == nil {
-		archived = []archiveName{}
 	}
 	return json.Marshal(struct {
 		History []row `json:"history"`
 		// Archived are the PDFs the page archive holds of the page, oldest
 		// first: what was published, and never changed since.
-		Archived []archiveName `json:"archived"`
-	}{rows, archived})
+		Archived []archivedPDF `json:"archived"`
+	}{rows, archivedIn(snap.versions, s.archiveFolder(path))})
 }
 
 // historySource finds the store that reads path's log: the served tree on
