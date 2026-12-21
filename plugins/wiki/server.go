@@ -610,9 +610,19 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	for _, e := range entries {
 		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Diff: e.Diff})
 	}
+	archived, err := s.archivedOf(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: the page archive: %w", err)
+	}
+	if archived == nil {
+		archived = []archiveName{}
+	}
 	return json.Marshal(struct {
 		History []row `json:"history"`
-	}{rows})
+		// Archived are the PDFs the page archive holds of the page, oldest
+		// first: what was published, and never changed since.
+		Archived []archiveName `json:"archived"`
+	}{rows, archived})
 }
 
 // historySource finds the store that reads path's log: the served tree on

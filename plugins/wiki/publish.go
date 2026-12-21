@@ -265,6 +265,22 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 			return publishOutcome{}, err
 		}
 		if out == nil && !again {
+			// The PDFs of the published pages are a record beside them, so they
+			// travel with the publish: one commit to the draft of their own
+			// (see pdf_archive.go), and then the publish pinned to it. A page
+			// whose blob already has a PDF adds nothing, and a PDF that cannot
+			// be drawn refuses the publish with nothing written.
+			plan, aerr := s.archivePages(ctx, chk.trees, chk.head)
+			if aerr != nil {
+				return publishOutcome{Status: statusInvalid, Draft: draft, Head: chk.head,
+					Trunk: chk.trunk, Message: aerr.Error()}, nil
+			}
+			if out, err = s.archiveCommit(ctx, &run, plan); out != nil || err != nil {
+				if err != nil {
+					return publishOutcome{}, err
+				}
+				return out, nil
+			}
 			if out, err = s.publishOnce(ctx, run, chk, rows); err != nil {
 				return publishOutcome{}, err
 			}
