@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode"
 	"sync"
 	"time"
 
@@ -452,8 +453,7 @@ func slugifyHeading(s string) string {
 }
 
 func isLetterOrDigit(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') ||
-		(r >= 'A' && r <= 'Z')
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func yearString(v any) string {
