@@ -1,8 +1,9 @@
 // Package validate checks wiki pages against the tree of a draft: links to
 // pages that do not exist, #anchors to headings that do not exist, links with
-// no destination, images that name no file, and (given a Schema) the front
-// matter. It also answers which findings a change causes (including inbound
-// links and images broken by a delete) and which pages link to a page.
+// no destination, images that name no file, characters of a page's text no
+// bundled font can draw, and (given a Schema) the front matter. It also
+// answers which findings a change causes (including inbound links and images
+// broken by a delete) and which pages link to a page.
 //
 // Findings use the JSON shape of an editor's host validator exactly:
 // {severity, message, anchor:{kind,key,target,occurrence}, fixes:[{label,
@@ -27,15 +28,22 @@ const (
 	CodeBrokenAnchor = "broken_anchor"
 	CodeEmptyLink    = "empty_link"
 	CodeBrokenImage  = "broken_image"
+	// CodeUnprintableCharacter is a character of a page's text no bundled font
+	// can draw, which prints as an empty box (warning).
+	CodeUnprintableCharacter = "unprintable_character"
 )
 
-// Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys) and
-// AnchorFile (a whole-file finding, no key) are all produced.
+// Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys),
+// AnchorText (one character of a page's text) and AnchorFile (a whole-file
+// finding, no key) are all produced.
 const (
 	AnchorFile  = "file"
 	AnchorKey   = "key"
 	AnchorLink  = "link"
 	AnchorImage = "image"
+	// AnchorText is one character of a page's text: its Key names the
+	// character (U+2714) and Line and Column say where it prints.
+	AnchorText = "text"
 )
 
 // Anchor says where a finding sits in the document.
