@@ -165,8 +165,8 @@ func (f pluginFileStore) listStaging(ctx context.Context) ([]stagingRow, error) 
 		} `json:"folders"`
 	}
 	if err := f.p.Query(ctx,
-		`query($n: String!, $r: Boolean!) { folders(filter: {name: {_eq: $n}, parentId: {_eq: $r}}) { id } }`,
-		map[string]any{"n": stagingFolderName, "r": true}, &res); err != nil {
+		`query($n: String!) { folders(filter: {name: {_eq: $n}, parentId: {_is_null: true}}) { id } }`,
+		map[string]any{"n": stagingFolderName}, &res); err != nil {
 		return nil, fmt.Errorf("wiki: list staging roots: %w", err)
 	}
 	var rows []stagingRow

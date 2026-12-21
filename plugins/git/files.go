@@ -326,8 +326,8 @@ func (f pluginFileStore) listExports(ctx context.Context) ([]exportRow, error) {
 		} `json:"folders"`
 	}
 	if err := f.p.Query(ctx,
-		`query($n: String!, $r: Boolean!) { folders(filter: {name: {_eq: $n}, parentId: {_eq: $r}}) { id groupId } }`,
-		map[string]any{"n": exportFolderName, "r": true}, &res); err != nil {
+		`query($n: String!) { folders(filter: {name: {_eq: $n}, parentId: {_is_null: true}}) { id groupId } }`,
+		map[string]any{"n": exportFolderName}, &res); err != nil {
 		return nil, fmt.Errorf("git: list export folders: %w", err)
 	}
 	var rows []exportRow

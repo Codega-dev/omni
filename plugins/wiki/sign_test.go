@@ -694,8 +694,11 @@ func (brokenStore) Request(context.Context, ...string) ([]signRow, error) {
 // TestSignaturesAreInsertOnly scans the plugin's code for a way to change or
 // delete a row of WikiSignatures: no mutation but the bulk create may be sent
 // anywhere, no text may name the table's update or delete, and signStore has no
-// method but the insert and the reads.
+// method but the insert and the reads. The one other mutation allowed is the
+// staging sweep's delete of a Files row in files.go (an uploaded image, never
+// a signature), matched by its exact text so any new mutation still fails here.
 func TestSignaturesAreInsertOnly(t *testing.T) {
+	const stagingDelete = "`mutation($id: ID!) { deleteFiles(id: $id) }`"
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
 	mutations := 0
@@ -717,6 +720,9 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 					t.Errorf("%s: %s", path, lit.Value)
 				}
 				if mutation.MatchString(lit.Value) {
+					if path == "files.go" && lit.Value == stagingDelete {
+						return true
+					}
 					mutations++
 					if !strings.Contains(lit.Value, "{ createWikiSignaturesBulk(") || strings.Count(lit.Value, "(input:") != 1 {
 						t.Errorf("%s sends another mutation: %s", path, lit.Value)
