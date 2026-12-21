@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,103 +16,110 @@ import (
 	"example.com/omni/plugin"
 )
 
-// The archive of published pages: what a publish keeps beside the pages (see
-// pdf_archive.go), and the two handlers that read it back.
-//
-// Every page here is invented: a harbour's night ferry service.
+// The archive of published pages (pdf_archive.go). Every page here is invented:
+// a harbour's ferry service.
 
-// archiveRE is the shape a publish's own name has.
-var archiveRE = regexp.MustCompile(`^pdf/ferry/\d{4}-\d{2}-\d{2}_v1\.10_[0-9a-f]{12}\.pdf$`)
+const ferryFile = "content/en/ferry.md"
 
-// harbourPages is the published wiki the archive tests work on. The ferry page
-// is controlled: it has a version and two signers. The harbour page is not, so
-// publishing it adds no PDF.
-var harbourPages = map[string]string{
-	"content/en/ferry.md":   ferryPage,
-	"content/en/harbour.md": "---\ntitle: Harbour\n---\nSee [the night ferry](ferry.md).\n",
+// ferryText is the controlled page, sailing from quay.
+func ferryText(quay string) string {
+	return "---\ntitle: Night ferry\nversion: 1.10\nsignatures:\n  - " + anaMail + "\n  - " + benMail +
+		"\n---\nThe night ferry leaves from the " + quay + " quay.\n"
 }
 
-// archiveServer is a wiki over a fake repository with signing on, with every
-// PDF it draws remembered in drawn.
-type archiveServer struct {
-	*server
-	repo    *wtRepo
-	drawn   map[string]pdf.Document
-	fails   int         // the next n documents fail to draw
-	after   int         // the next n are drawn before the failure
-	commit  func() bool // runs before a commit that adds a PDF
-	publish func() bool // the same, before a publish
+// archiveSrc is the fake repository's published branch with the listing the git
+// backend has, and a Commit that can fail before or after it lands.
+type archiveSrc struct {
+	*wtView
+	failBefore, failAfter bool
 }
 
-func newArchiveServer(t *testing.T) *archiveServer {
-	t.Helper()
-	s, r := wtServer(t, harbourPages)
-	s.signs.store, s.signs.people = newFakeSigns(), testPeople()
-	a := &archiveServer{server: s, repo: r, drawn: map[string]pdf.Document{}}
-	s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {
-		a.drawn[doc.Pages[0].Place] = doc
-		if a.fails > 0 {
-			a.fails--
-			if a.after == 0 {
-				return nil, errors.New("the renderer said no")
-			}
-			a.after--
+func (a *archiveSrc) Listing(context.Context) (backend.Listing, error) {
+	a.r.mu.Lock()
+	defer a.r.mu.Unlock()
+	out := backend.Listing{Head: a.r.heads[""]}
+	for p, c := range a.r.trunk {
+		meta := backend.FileMeta{Path: p, Version: ver(c)}
+		if strings.HasSuffix(p, ".md") {
+			out.Pages = append(out.Pages, meta)
+		} else {
+			out.Assets = append(out.Assets, meta)
 		}
-		return []byte("%PDF-1.7\n" + doc.Title + "\n"), nil
+	}
+	return out, nil
+}
+
+func (a *archiveSrc) Commit(ctx context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
+	adds := slices.ContainsFunc(req.Ops, func(op backend.CommitOp) bool { return isArchived(op.Path) })
+	if adds && a.failBefore {
+		a.failBefore = false
+		return backend.CommitResult{}, errors.New("fake: not committed")
+	}
+	res, err := a.wtView.Commit(ctx, req)
+	if adds && a.failAfter {
+		a.failAfter = false
+		return backend.CommitResult{}, errors.New("fake: the reply was lost")
+	}
+	return res, err
+}
+
+// archiveRig is a signRig over the harbour wiki that draws PDFs and has file
+// storage.
+type archiveRig struct {
+	*signRig
+	src   *archiveSrc
+	pdfs  *fakePDFs
+	drawn []pdf.Document
+	fail  bool // drawing fails
+}
+
+var harbourScope = sign.Scope{ContentDir: "content", DefaultLanguage: "en", Languages: []string{"en", "de"}}
+
+func newArchiveRig(t *testing.T) *archiveRig {
+	t.Helper()
+	s, r := wtServer(t, map[string]string{
+		ferryFile:               ferryText("north"),
+		"content/en/harbour.md": page("Harbour", "Moorings."),
+	})
+	a := &archiveRig{
+		signRig: &signRig{s: s, repo: r, store: newFakeSigns(), mail: &fakeMail{broken: map[string]bool{}}, people: testPeople()},
+		src:     &archiveSrc{wtView: r.at("")},
+		pdfs:    &fakePDFs{ids: map[string]string{}, data: map[string][]byte{}, stores: map[string]int{}},
+	}
+	s.src, s.pdfs, s.files = a.src, a.pdfs, a.pdfs
+	s.scope, s.signs.scope = harbourScope, harbourScope
+	s.signs.store, s.signs.people, s.signs.mail = a.store, a.people, a.mail
+	s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {
+		if a.fail {
+			return nil, errors.New("the renderer said no")
+		}
+		a.drawn = append(a.drawn, doc)
+		return fmt.Appendf(nil, "%%PDF-1.7 %s %d", doc.Title, len(a.drawn)), nil
 	}
 	return a
 }
 
-// request has Ana and Ben sign every page of the draft "sop".
-func request(t *testing.T, a *archiveServer, paths ...string) {
+// signedDraft is the draft "sop" moving the ferry to quay, signed by both.
+func (a *archiveRig) signedDraft(t *testing.T, quay string) {
 	t.Helper()
-	var out requestOut
-	if err := call(as(ana), a.s.signaturesRequest, map[string]any{"draft": "sop", "title": "Winter timetable"}, &out); err != nil {
-		t.Fatal(err)
-	}
-	a.sign(t, ana, paths...)
-	a.sign(t, ben, paths...)
+	text := ferryText(quay)
+	a.repo.newDraft("sop", "cam@example.com", map[string]*string{ferryFile: &text})
+	a.signBoth(t)
 }
 
-func (a *archiveServer) sign(t *testing.T, id personIdentity, paths ...string) {
+func (a *archiveRig) signBoth(t *testing.T) {
 	t.Helper()
-	var out signAnswer
-	if err := call(fresh(id), a.s.signPages, a.signReq(t, paths...), &out); err != nil {
-		t.Fatal(err)
-	}
+	a.request(t, cam)
+	a.sign(t, ana, ferryFile)
+	a.sign(t, ben, ferryFile)
 }
 
-// signReq is the request for paths, with the fingerprints the state answers now.
-func (a *archiveServer) signReq(t *testing.T, paths ...string) map[string]any {
-	t.Helper()
-	var st signState
-	if err := call(as(ana), a.s.signaturesState, map[string]any{"draft": "sop"}, &st); err != nil {
-		t.Fatal(err)
-	}
-	var pages []signPageRequest
-	for _, p := range paths {
-		pages = append(pages, signPageRequest{Path: p, Fingerprint: st.page(t, p).Fingerprint})
-	}
-	return map[string]any{"draft": "sop", "title": "Winter timetable", "pages": pages}
-}
-
-// publish publishes "sop" as Cam, with statuses.
-func (a *archiveServer) publish(t *testing.T) publishOutcome {
-	t.Helper()
-	var out publishOutcome
-	if err := call(as(cam), a.s.draftPublish, map[string]any{"draft": "sop", "statuses": true}, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-// archived are the names of the PDFs on trunk, sorted.
-func (a *archiveServer) archived(t *testing.T) []string {
-	t.Helper()
+// archived are the files of the archive in a draft, or published for "".
+func (a *archiveRig) archived(draft string) []string {
 	a.repo.mu.Lock()
 	defer a.repo.mu.Unlock()
 	var out []string
-	for p := range a.repo.trunk {
+	for p := range a.repo.tree(draft) {
 		if isArchived(p) {
 			out = append(out, p)
 		}
@@ -122,283 +128,341 @@ func (a *archiveServer) archived(t *testing.T) []string {
 	return out
 }
 
-// blob12 is the first 12 characters of the git blob id of content.
-func blob12(content string) string { return backend.BlobVersion([]byte(content))[:blobID] }
+func (a *archiveRig) trunkFile(p string) string {
+	a.repo.mu.Lock()
+	defer a.repo.mu.Unlock()
+	return a.repo.trunk[p]
+}
 
-// TestArchiveName is every rule of the archive's name: the folder, the date,
-// the version cleaned, the blob, and the two forms written by hand.
+// ferryPDF is the name a publish today gives the ferry page as it is published.
+func (a *archiveRig) ferryPDF() string {
+	return "pdf/en/ferry/" + time.Now().UTC().Format(time.DateOnly) + "_v1.10_" + ver(a.trunkFile(ferryFile))[:12] + ".pdf"
+}
+
+func (a *archiveRig) wantOnePDF(t *testing.T) {
+	t.Helper()
+	if got, want := a.archived(""), a.ferryPDF(); !slices.Equal(got, []string{want}) {
+		t.Errorf("the archive holds %v, want %s", got, want)
+	}
+}
+
 func TestArchiveName(t *testing.T) {
-	s := &server{signs: signing{scope: sign.Scope{ContentDir: "content", DefaultLanguage: "en", Languages: []string{"en", "de"}}}}
-	for _, tc := range []struct {
-		file, version, blob, date, want string
-		page                            string
-	}{
-		{file: "content/en/ferry.md", version: "1.10", blob: "0123456789abcdef0000", date: "2026-12-21",
-			page: "ferry", want: "pdf/ferry/2026-12-21_v1.10_0123456789ab.pdf"},
-		{file: "content/en/guides/timetable.md", version: "007", blob: "aaaaaaaaaaaa1111", date: "2026-01-05",
-			page: "guides/timetable", want: "pdf/guides/timetable/2026-01-05_v7_aaaaaaaaaaaa.pdf"},
-		{file: "content/en/lost.md", version: "  ", blob: "bcdef", date: "2026-06-30",
-			page: "lost", want: "pdf/lost/2026-06-30_bcdef.pdf"},
-		{file: "content/en/night ferry.md", version: "3.2 (final)", blob: "0123456789ab", date: "2026-02-02",
-			page: "night ferry", want: "pdf/night ferry/2026-02-02_v3.2--final-_0123456789ab.pdf"},
-		{file: "content/de/faere.md", version: "1", blob: "9999999999999999", date: "2026-03-03",
-			page: "faere", want: "pdf/faere/2026-03-03_v1_999999999999.pdf"},
+	s := &server{scope: harbourScope}
+	blob := func(raw string) string { return ver(raw)[:12] }
+	for _, c := range []struct{ file, front, want string }{
+		{"content/en/ferry.md", "version: 1.10", "pdf/en/ferry/2026-02-03_v1.10_"},
+		{"content/en/Routes/Night.md", `version: "2.0"`, "pdf/en/routes/night/2026-02-03_v2.0_"},
+		{"content/en/ferry.md", "version: '007'", "pdf/en/ferry/2026-02-03_v7_"},
+		{"content/en/ferry.md", "version: 000", "pdf/en/ferry/2026-02-03_v0_"},
+		{"content/en/ferry.md", "version: 1.05", "pdf/en/ferry/2026-02-03_v1.05_"},
+		{"content/en/ferry.md", `version: "3 (draft)/b_1"`, "pdf/en/ferry/2026-02-03_v3--draft--b-1_"},
+		{"content/en/ferry.md", "owner: Harbour office", "pdf/en/ferry/2026-02-03_"},
+		{"notes.md", "version: 4", "pdf/notes/2026-02-03_v4_"},
 	} {
-		raw := []byte("---\ntitle: T\nversion: " + tc.version + "\n---\nbody\n")
-		got, err := archiveOf(tc.file, raw, tc.blob, tc.date)
-		if err != nil {
-			t.Errorf("%s: %v", tc.file, err)
-			continue
+		raw := "---\ntitle: T\n" + c.front + "\n---\nSails at dusk.\n"
+		got := s.archivePath(c.file, []byte(raw), "2026-02-03")
+		if want := c.want + blob(raw) + ".pdf"; got != want {
+			t.Errorf("%s with %s: %s, want %s", c.file, c.front, got, want)
 		}
-		if got.Page != tc.page || got.Path != tc.want {
-			t.Errorf("%s: page %q path %q, want %q %q", tc.file, got.Page, got.Path, tc.page, tc.want)
-		}
-		if _, err := parseArchiveName(strings.TrimPrefix(got.Path, pdfDir+"/")); err != nil {
-			t.Errorf("%s: its own name does not read back: %v", got.Path, err)
+		if a, ok := parseArchiveName(path.Base(got)); !ok || a.blob != blob(raw) || a.Source != sourcePublished {
+			t.Errorf("%s does not read back: %+v, %v", got, a, ok)
 		}
 	}
 
-	// No front matter, no version, and a version of nothing but zeros.
-	for _, tc := range []struct{ version, want string }{
-		{"", "2026-12-21_0123456789ab.pdf"},
-		{"0", "2026-12-21_v0_0123456789ab.pdf"},
-		{"00", "2026-12-21_v0_0123456789ab.pdf"},
-		{"..", "2026-12-21_0123456789ab.pdf"},
-		{"1.02", "2026-12-21_v1.2_0123456789ab.pdf"},
+	for name, want := range map[string]archivedPDF{
+		"2026-02-03_v1-b_0123456789ab.pdf":       {Date: "2026-02-03", Version: "1-b", Source: sourcePublished, blob: "0123456789ab"},
+		"2026-02-03_0123456789ab.pdf":            {Date: "2026-02-03", Source: sourcePublished, blob: "0123456789ab"},
+		"2026-02-03_v2_0123456789ab_regen.pdf":   {Date: "2026-02-03", Version: "2", Source: sourceRegen, blob: "0123456789ab"},
+		"2019-05-06_v2_imported.pdf":             {Date: "2019-05-06", Version: "2", Source: sourceImported},
+		"Timetable of the old ferry_regen.pdf":   {Source: sourceRegen},
+		"harbour-master-scan 3_imported.pdf":     {Source: sourceImported},
+		"2026-13-40_0123456789ab_imported.pdf":   {Source: sourceImported},
+		"2026-02-03_v1_0123456789ab_x_regen.pdf": {Source: sourceRegen},
 	} {
-		raw := []byte("---\ntitle: T\n")
-		if tc.version != "" {
-			raw = []byte("---\ntitle: T\nversion: " + tc.version + "\n---\nbody\n")
-		}
-		got, err := archiveOf("content/en/ferry.md", raw, "0123456789abcdef", "2026-12-21")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.String() != tc.want {
-			t.Errorf("version %q: name %q, want %q", tc.version, got.String(), tc.want)
+		want.Name = name
+		if got, ok := parseArchiveName(name); !ok || got != want {
+			t.Errorf("%s: %+v, %v, want %+v", name, got, ok, want)
 		}
 	}
-
-	// The two forms written by hand are read back too.
-	for name, want := range map[string]archiveName{
-		"ferry/2026-12-21_v1.10_0123456789ab.pdf":         {Page: "ferry", Date: "2026-12-21", Version: "1.10", Blob: "0123456789ab"},
-		"ferry/2026-12-21_0123456789ab.pdf":               {Page: "ferry", Date: "2026-12-21", Blob: "0123456789ab"},
-		"ferry/2026-12-21_v1.10_0123456789ab_regen.pdf":   {Page: "ferry", Date: "2026-12-21", Version: "1.10", Blob: "0123456789ab", Kind: archiveRegen},
-		"guides/timetable/2026-01-05_v7_aaaaaaaaaaaa.pdf": {Page: "guides/timetable", Date: "2026-01-05", Version: "7", Blob: "aaaaaaaaaaaa", Kind: archiveImported},
-	} {
-		got, err := parseArchiveName(name)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		got.Path = ""
-		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("%s: %+v, want %+v", name, got, want)
-		}
-	}
-
-	// A name that is not one of the forms is refused, whatever it says.
 	for _, name := range []string{
-		"", "../x.pdf", "ferry/x.pdf", "ferry/2026-12-21.pdf", "ferry/2026-13-01_0123456789ab.pdf",
-		"ferry/2026-12-21_0123456789.pdf", "ferry/2026-12-21_v1_0123456789abX.pdf", "ferry/2026-12-21_v1_0123456789ab_other.pdf",
-		"ferry/2026-12-21_v_1_0123456789ab.pdf", "ferry//2026-12-21_0123456789ab.pdf",
+		"", "x.pdf", "../x.pdf", "../x_regen.pdf", "a/b_imported.pdf", `a\b_regen.pdf`, ".._regen.pdf",
+		"2026-13-01_0123456789ab.pdf", "2026-02-03_0123456789.pdf", "2026-02-03_v1_0123456789ab_other.pdf",
+		"2026-02-03_v_1_0123456789ab.pdf", "2026-02-03_0123456789ab.pdf.md",
 	} {
-		if _, err := parseArchiveName(name); err == nil {
+		if _, ok := parseArchiveName(name); ok {
 			t.Errorf("%q is taken for a name of the archive", name)
 		}
 	}
 }
 
-// TestPublishArchives is a signed publish of a controlled page: one PDF in the
-// archive under the page, carrying the page's signatures, and the signatures
-// still counting on trunk.
 func TestPublishArchives(t *testing.T) {
-	a := newArchiveServer(t)
-	a.repo.newDraft("sop", "cam@example.com", map[string]*string{"content/en/ferry.md": str(strings.Replace(ferryPage, "north quay", "south quay", 1))})
-	request(t, a, "content/en/ferry.md")
-
-	out := a.publish(t)
-	if out.Status != statusPublished || !out.OK {
+	a := newArchiveRig(t)
+	text := ferryText("south")
+	a.repo.newDraft("sop", "cam@example.com", map[string]*string{
+		ferryFile:               &text,
+		"content/de/ferry.md":   str("---\ntitle: Nachtfähre\nversion: 1\n---\nAb Südkai.\n"), // a translation
+		"content/en/harbour.md": str(page("Harbour", "More moorings.")),                       // not controlled
+	})
+	a.signBoth(t)
+	if out := a.publish(t, nil); out.Status != statusPublished || !out.OK {
 		t.Fatalf("%+v", out)
 	}
-	names := a.archived(t)
-	if len(names) != 1 {
-		t.Fatalf("the archive holds %v", names)
+	a.wantOnePDF(t)
+	a.wantPublished(t, ferryFile, anaMail, benMail)
+	if got := len(a.recorded(sign.KindPublished)); got != 2 {
+		t.Errorf("%d published rows", got)
 	}
-	if !archiveRE.MatchString(names[0]) || !strings.HasSuffix(names[0], "_"+blob12(strings.Replace(ferryPage, "north quay", "south quay", 1))+".pdf") {
-		t.Errorf("the archive holds %q, which is not the name of the page as published", names[0])
+	if len(a.drawn) != 1 || a.drawn[0].Draft || len(a.drawn[0].Pages) != 1 || len(a.drawn[0].Pages[0].Signed) != 2 ||
+		!strings.Contains(a.drawn[0].Pages[0].Markdown, "south quay") {
+		t.Errorf("drawn %+v", a.drawn)
 	}
-	doc, ok := a.drawn["content/en/ferry.md"]
-	if !ok || doc.Draft {
-		t.Fatalf("the document drawn is %+v", doc)
+
+	// A version is enough, without signers.
+	a.repo.newDraft("sop", "cam@example.com", map[string]*string{"content/en/tides.md": str("---\ntitle: Tides\nversion: 3\n---\nHigh at noon.\n")})
+	if out := a.publish(t, nil); out.Status != statusPublished {
+		t.Fatalf("%+v", out)
 	}
-	if len(doc.Pages) != 1 || len(doc.Pages[0].Signed) != 2 {
-		t.Errorf("the document has %+v", doc.Pages)
+	want := "pdf/en/tides/" + time.Now().UTC().Format(time.DateOnly) + "_v3_" + ver(a.trunkFile("content/en/tides.md"))[:12] + ".pdf"
+	if !slices.Contains(a.archived(""), want) || len(a.archived("")) != 2 {
+		t.Errorf("the archive holds %v, want %s too", a.archived(""), want)
 	}
-	if !strings.HasPrefix(a.repo.trunk[names[0]], "%PDF") {
-		t.Errorf("the archived PDF is %q", a.repo.trunk[names[0]])
-	}
-	a.wantSigned(t, "content/en/ferry.md")
+
+	// The real git plugin and the real renderer.
+	t.Run("git", func(t *testing.T) {
+		fullOnly(t)
+		g := newGitRig(t, map[string]string{"home.md": page("Home", "")})
+		g.s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) { return pdf.Build(doc) }
+		g.draft(t, map[string]string{"ferry.md": ferryText("south")})
+		g.signAll(t, "ferry.md")
+		g.mustPublish(t, nil)
+		g.wantSigned(t, "ferry.md")
+		want := "pdf/ferry/" + time.Now().UTC().Format(time.DateOnly) + "_v1.10_" + ver(g.show("main", "ferry.md"))[:12] + ".pdf"
+		if got := strings.Fields(g.run(t, g.origin, "ls-tree", "-r", "--name-only", "main", "pdf/")); !slices.Equal(got, []string{want}) {
+			t.Errorf("main holds %v, want %s", got, want)
+		}
+		if !strings.HasPrefix(g.show("main", want), "%PDF") {
+			t.Error("the archived file is no PDF")
+		}
+	})
 }
 
-// TestPublishArchiveRepeat is a publish that stops at every point, published
-// again: the archive ends with one PDF for the blob, and the page is signed.
 func TestPublishArchiveRepeat(t *testing.T) {
-	for _, point := range []struct {
-		name string
-		fail func(a *archiveServer)
-	}{
-		{"before the archive commit", func(a *archiveServer) { a.repo.beforeCommit = func() bool { return true } }},
-		{"after the archive commit", func(a *archiveServer) {
-			a.commit = func() bool { a.repo.beforePublish = func() bool { return true }; return true }
-		}},
-		{"after the merge", func(a *archiveServer) { a.repo.losePublishReply = true }},
-		{"before the record", func(a *archiveServer) { a.repo.beforeMetaWrite = func() bool { return true } }},
-	} {
-		t.Run(point.name, func(t *testing.T) {
-			a := newArchiveServer(t)
-			a.repo.newDraft("sop", "cam@example.com", map[string]*string{"content/en/ferry.md": str(strings.Replace(ferryPage, "north quay", "south quay", 1))})
-			request(t, a, "content/en/ferry.md")
-			point.fail(a)
-
-			if err := call(as(cam), a.s.draftPublish, map[string]any{"draft": "sop", "statuses": true}, nil); err == nil {
-				t.Fatal("the publish that stopped answered as a publish")
+	// publishFails is a publish that stops with an error.
+	publishFails := func(t *testing.T, a *archiveRig) {
+		t.Helper()
+		if err := call(as(cam), a.s.draftPublish, map[string]any{"draft": "sop", "statuses": true}, nil); err == nil {
+			t.Fatal("the publish that stopped answered")
+		}
+	}
+	for name, stop := range map[string]func(t *testing.T, a *archiveRig){
+		"before the archive commit": func(t *testing.T, a *archiveRig) {
+			a.src.failBefore = true
+			publishFails(t, a)
+		},
+		"after the archive commit": func(t *testing.T, a *archiveRig) {
+			a.src.failAfter = true
+			publishFails(t, a)
+		},
+		"at the merge": func(t *testing.T, a *archiveRig) {
+			a.s.gate = failingGate{a.repo}
+			publishFails(t, a)
+			a.s.gate = a.repo
+		},
+		"after the merge": func(t *testing.T, a *archiveRig) {
+			a.repo.losePublishReply = true
+			a.repo.beforePublish = func() bool { // and it cannot be looked up
+				a.repo.mu.Lock()
+				defer a.repo.mu.Unlock()
+				a.repo.changesErr["sop"] = errors.New("fake: down")
+				return false
 			}
-			stopped := a.archived(t)
-			if out := a.publish(t); out.Status != statusPublished || !out.OK {
+			publishFails(t, a)
+			delete(a.repo.changesErr, "sop")
+		},
+		"before the record": func(t *testing.T, a *archiveRig) {
+			a.store.missing = false
+			store := a.s.signs.store
+			a.s.signs.store = noInsert{store}
+			if out := a.publish(t, nil); !out.Unrecorded {
 				t.Fatalf("%+v", out)
 			}
-			if len(stopped) != 0 {
-				t.Errorf("the publish that stopped left %v on trunk", stopped)
+			a.s.signs.store = store
+		},
+		"the draft's PDF is of another day": func(t *testing.T, a *archiveRig) {
+			a.s.gate = failingGate{a.repo}
+			publishFails(t, a)
+			a.s.gate = a.repo
+			name := a.archived("sop")[0]
+			older := "pdf/en/ferry/2020-01-01" + path.Base(name)[10:]
+			a.repo.land("sop", map[string]*string{name: nil, older: str("%PDF older")})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArchiveRig(t)
+			a.signedDraft(t, "south")
+			stop(t, a)
+			if out := a.publish(t, nil); out.Status != statusPublished || !out.OK || out.Unrecorded {
+				t.Fatalf("%+v", out)
 			}
-			names := a.archived(t)
-			if len(names) != 1 || len(a.drawn) > 1 {
-				t.Errorf("the archive holds %v and %d documents were drawn", names, len(a.drawn))
+			if name == "the draft's PDF is of another day" {
+				if got := a.archived(""); len(got) != 1 || !strings.HasPrefix(got[0], "pdf/en/ferry/2020-01-01_") || len(a.drawn) != 1 {
+					t.Errorf("the archive holds %v after %d draws", got, len(a.drawn))
+				}
+			} else {
+				a.wantOnePDF(t)
 			}
-			a.wantSigned(t, "content/en/ferry.md")
+			a.wantPublished(t, ferryFile, anaMail, benMail)
+			if got := len(a.recorded(sign.KindPublished)); got != 2 {
+				t.Errorf("%d published rows", got)
+			}
 			if len(a.repo.drafts) != 0 {
 				t.Error("the draft was kept")
 			}
 		})
 	}
+
+	// Text edited after a stopped publish leaves no PDF of what never was.
+	t.Run("edited in between", func(t *testing.T) {
+		a := newArchiveRig(t)
+		a.signedDraft(t, "south")
+		a.s.gate = failingGate{a.repo}
+		publishFails(t, a)
+		a.s.gate = a.repo
+		a.repo.land("sop", map[string]*string{ferryFile: str(ferryText("east"))})
+		a.sign(t, ana, ferryFile)
+		a.sign(t, ben, ferryFile)
+		if out := a.publish(t, nil); out.Status != statusPublished {
+			t.Fatalf("%+v", out)
+		}
+		a.wantOnePDF(t)
+	})
 }
 
-// TestPublishArchiveRefused is a PDF that cannot be drawn: the publish refuses
-// with nothing written anywhere.
-func TestPublishArchiveRefused(t *testing.T) {
-	a := newArchiveServer(t)
-	a.repo.newDraft("sop", "cam@example.com", map[string]*string{"content/en/ferry.md": str(strings.Replace(ferryPage, "north quay", "south quay", 1))})
-	request(t, a, "content/en/ferry.md")
-	trunk := a.repo.heads[""]
-	a.fails = 1
+// noInsert is a signature table that cannot be written to.
+type noInsert struct{ signStore }
 
-	out := a.publish(t)
-	if out.Status != statusInvalid || out.OK || !strings.Contains(out.Message, "PDF") {
+func (noInsert) Insert(context.Context, []signRow) ([]signRow, error) {
+	return nil, errors.New("fake: not inserted")
+}
+
+func TestPublishArchiveRefused(t *testing.T) {
+	a := newArchiveRig(t)
+	a.signedDraft(t, "south")
+	trunk := a.repo.heads[""]
+	a.fail = true
+
+	out := a.publish(t, nil)
+	if out.Status != statusInvalid || out.OK || !strings.Contains(out.Message, "PDF of "+ferryFile) {
 		t.Fatalf("%+v", out)
 	}
-	if names := a.archived(t); len(names) != 0 {
-		t.Errorf("the archive holds %v", names)
+	wantCode(t, call(as(cam), a.s.draftPublish, map[string]any{"draft": "sop"}, nil), plugin.CodeNotAllowed, "can't be drawn")
+	if a.repo.heads[""] != trunk || len(a.archived("")) != 0 || len(a.archived("sop")) != 0 || len(a.repo.published) != 0 {
+		t.Error("a refused publish wrote a PDF or published")
 	}
-	if a.repo.heads[""] != trunk || a.repo.trunk["content/en/ferry.md"] != harbourPages["content/en/ferry.md"] {
-		t.Error("trunk changed")
+	a.fail = false
+	if out := a.publish(t, nil); out.Status != statusPublished {
+		t.Fatalf("%+v", out)
 	}
-	if len(a.repo.drafts) != 1 {
-		t.Error("the draft was not kept")
-	}
-	// Publishing again, with the renderer well, publishes.
-	if out := a.publish(t); out.Status != statusPublished || !out.OK || len(a.archived(t)) != 1 {
-		t.Fatalf("%+v, %v", out, a.archived(t))
-	}
+	a.wantOnePDF(t)
 }
 
-// TestArchiveIsReadOnly is the archive against a user: no save reaches it, and
-// a name that leaves the archive is refused before anything is read.
 func TestArchiveIsReadOnly(t *testing.T) {
-	a := newArchiveServer(t)
-	name := "pdf/ferry/" + time.Now().UTC().Format(archiveDate) + "_v1.10_" + blob12(ferryPage) + ".pdf"
-	a.repo.land("", map[string]*string{name: str("%PDF-1.7\nthe record\n")})
+	a := newArchiveRig(t)
+	name := "pdf/en/ferry/2020-01-01_v1_0123456789ab.pdf"
+	a.repo.land("", map[string]*string{name: str("%PDF the record")})
 	trunk := a.repo.heads[""]
 
 	for _, req := range []map[string]any{
-		{"draft": "sop", "message": "Add a PDF", "files": []map[string]any{{"path": name, "source": "%PDF-1.7\nmine\n", "base_version": ""}}},
-		{"draft": "sop", "message": "Add a PDF", "files": []map[string]any{{"path": "pdf/notes.md", "source": "x\n", "base_version": ""}}},
-		{"draft": "sop", "message": "Remove a PDF", "deletes": []map[string]any{{"path": name}}},
+		{"files": []map[string]any{{"path": name, "source": "mine", "base_version": ver("%PDF the record")}}},
+		{"files": []map[string]any{{"path": "pdf/notes.md", "source": "x\n", "base_version": ""}}},
+		{"files": []map[string]any{{"slug": "pdf/notes", "source": "x\n", "base_version": ""}}},
+		{"deletes": []map[string]any{{"path": name}}},
 	} {
-		err := call(as(cam), a.s.saveMany, req, nil)
-		wantCode(t, err, plugin.CodeNotAllowed, "page archive")
+		req["message"] = "Change the record"
+		wantCode(t, call(as(cam), a.s.saveMany, req, nil), plugin.CodeNotAllowed, "page archive")
 	}
-	err := call(as(cam), a.s.save, map[string]any{"slug": "pdf/ferry/whatever", "source": "%PDF\n", "base_version": ""}, nil)
-	wantCode(t, err, plugin.CodeNotAllowed, "page archive")
+	wantCode(t, call(as(cam), a.s.save, map[string]any{"slug": "pdf/notes", "source": "x\n", "base_version": ""}, nil),
+		plugin.CodeNotAllowed, "page archive")
 	if a.repo.heads[""] != trunk || len(a.repo.drafts) != 0 {
 		t.Error("a save that touches the archive wrote something")
 	}
 
-	// A name that leaves the archive is refused, and nothing is read.
-	for _, req := range []map[string]any{
-		{"group_id": "crew", "path": "content/en/ferry.md", "archived": "../x.pdf"},
-		{"group_id": "crew", "path": "content/en/ferry.md", "archived": "ferry/2026-12-21_v1_0123456789ab.pdf"},
-	} {
-		var reply pdfReply
-		err := call(asPassenger("crew"), a.s.pdf, req, &reply)
-		if !errors.Is(err, errArchiveName) {
-			t.Errorf("%v: err = %v", req, err)
+	// A draft changed outside the wiki cannot take the record along.
+	for _, content := range []*string{nil, str("%PDF another")} {
+		a.repo.newDraft("sop", "cam@example.com", map[string]*string{name: content})
+		if out := a.publish(t, nil); out.Status != statusInvalid || !strings.Contains(out.Message, name) {
+			t.Errorf("%+v", out)
+		}
+	}
+	if a.repo.heads[""] != trunk {
+		t.Error("the published archive changed")
+	}
+
+	// A name that leaves the archive is refused before anything is read: with
+	// no source, a read would panic.
+	a.s.src = nil
+	for _, bad := range []string{"../x.pdf", "../x_regen.pdf", "ferry/2020-01-01_0123456789ab.pdf", "x.md"} {
+		req := map[string]any{"group_id": "crew", "path": ferryFile, "archived": bad}
+		if err := call(asPassenger("crew"), a.s.pdf, req, nil); !errors.Is(err, errArchiveName) {
+			t.Errorf("%s: err = %v", bad, err)
 		}
 	}
 }
 
-// TestArchivedDownload is wiki.history's list of what the archive holds, and
-// wiki.pdf's delivery of it unchanged.
 func TestArchivedDownload(t *testing.T) {
-	a := newArchiveServer(t)
-	a.repo.newDraft("sop", "cam@example.com", map[string]*string{"content/en/ferry.md": str(strings.Replace(ferryPage, "north quay", "south quay", 1))})
-	request(t, a, "content/en/ferry.md")
-	if out := a.publish(t); out.Status != statusPublished {
+	a := newArchiveRig(t)
+	regen, imported := "2020-01-01_v1_0123456789ab_regen.pdf", "harbour scan_imported.pdf"
+	a.repo.land("", map[string]*string{"pdf/en/ferry/" + regen: str("%PDF redrawn"), "pdf/en/ferry/" + imported: str("%PDF scanned")})
+	a.signedDraft(t, "south")
+	if out := a.publish(t, nil); out.Status != statusPublished {
 		t.Fatalf("%+v", out)
 	}
-	names := a.archived(t)
-	if len(names) != 1 {
-		t.Fatalf("%v", names)
-	}
-	file := a.repo.trunk[names[0]]
+	file := a.ferryPDF()
 
 	var hist struct {
-		History []struct {
-			Sha string `json:"sha"`
-		} `json:"history"`
-		Archived []archiveName `json:"archived"`
+		Archived []map[string]string `json:"archived"`
 	}
-	if err := call(asPassenger("crew"), a.s.history, map[string]any{"path": "content/en/ferry.md"}, &hist); err != nil {
+	if err := call(asPassenger("crew"), a.s.history, map[string]any{"path": ferryFile}, &hist); err != nil {
 		t.Fatal(err)
 	}
-	if len(hist.History) == 0 {
-		t.Fatal("wiki.history answered no commits")
+	today := time.Now().UTC().Format(time.DateOnly)
+	want := []map[string]string{
+		{"name": imported, "date": "", "version": "", "source": "imported"},
+		{"name": regen, "date": "2020-01-01", "version": "1", "source": "regen"},
+		{"name": path.Base(file), "date": today, "version": "1.10", "source": "published"},
 	}
-	if len(hist.Archived) != 1 || path.Base(hist.Archived[0].Path) != path.Base(names[0]) || hist.Archived[0].Version != "1.10" {
-		t.Errorf("archived = %+v", hist.Archived)
+	if fmt.Sprint(hist.Archived) != fmt.Sprint(want) {
+		t.Errorf("archived = %v, want %v", hist.Archived, want)
 	}
 
-	// The PDF of a published page whose blob has one is that file.
-	var reply pdfReply
-	if err := call(asPassenger("crew"), a.s.pdf, map[string]any{"group_id": "crew", "path": "content/en/ferry.md"}, &reply); err != nil {
-		t.Fatal(err)
+	get := func(req map[string]any) (pdfReply, string) {
+		t.Helper()
+		req["group_id"], req["path"] = "crew", ferryFile
+		var reply pdfReply
+		if err := call(asPassenger("crew"), a.s.pdf, req, &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply, string(a.pdfs.data[reply.FileID])
 	}
-	if reply.Name != path.Base(names[0]) || reply.Bytes != len(file) || reply.FileID == "" {
-		t.Errorf("reply = %+v", reply)
+	draws := len(a.drawn)
+	reply, data := get(map[string]any{})
+	if reply.Name != path.Base(file) || data != a.trunkFile(file) || reply.Bytes != len(data) {
+		t.Errorf("the page's PDF: %+v %q", reply, data)
 	}
-	id := a.pdfs.ids["crew/"+reply.Name]
-	if got := string(a.pdfs.data[id]); got != file {
-		t.Errorf("delivered %q, want %q", got, file)
+	if _, data := get(map[string]any{"archived": imported}); data != "%PDF scanned" {
+		t.Errorf("by name: %q", data)
 	}
-	// And the same file by name, in another group.
-	other := pdfReply{}
-	if err := call(asPassenger("office"), a.s.pdf, map[string]any{"group_id": "office", "path": "content/en/ferry.md", "archived": strings.TrimPrefix(names[0], pdfDir+"/")}, &other); err != nil {
-		t.Fatal(err)
+	if len(a.drawn) != draws {
+		t.Error("an archived PDF was drawn again")
 	}
-	if other.FileID == reply.FileID || string(a.pdfs.data[other.FileID]) != file {
-		t.Errorf("another group got %+v", other)
+	err := call(asPassenger("crew"), a.s.pdf, map[string]any{"group_id": "crew", "path": ferryFile, "archived": "lost_regen.pdf"}, nil)
+	if !errors.Is(err, errPDFNotFound) {
+		t.Errorf("a name the page does not have: %v", err)
 	}
-	if len(a.drawn) != 1 {
-		t.Errorf("the archived PDF was drawn again: %d", len(a.drawn))
+
+	// Text with no PDF of its own is drawn, older records or not.
+	a.repo.land("", map[string]*string{ferryFile: str(ferryText("west"))})
+	if _, data := get(map[string]any{}); len(a.drawn) != draws+1 || !strings.HasPrefix(data, "%PDF-1.7") {
+		t.Errorf("a page changed since: %d draws, %q", len(a.drawn)-draws, data)
 	}
 }
-
