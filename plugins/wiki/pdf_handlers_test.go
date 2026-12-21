@@ -2,316 +2,318 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
-	"sync"
+	"strings"
 	"testing"
 
+	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni/plugin"
 )
 
-type fakePDFStore struct {
-	mu           sync.Mutex
-	files        map[string][]byte
-	ids          map[string]string
-	nextID       int
-	findCalls    int
-	storeCalls   int
-	storeByGroup map[string]int
+// fakePDFs is an in-memory pdfStore, and the fileStore that reads back what
+// it stored.
+type fakePDFs struct {
+	ids    map[string]string // group + "/" + filename → id
+	data   map[string][]byte // id → bytes
+	finds  int
+	stores map[string]int // group → stores
+	names  []string       // stored filenames, in order
 }
 
-func newFakePDFStore() *fakePDFStore {
-	return &fakePDFStore{
-		files:        map[string][]byte{},
-		ids:          map[string]string{},
-		storeByGroup: map[string]int{},
-	}
+func (f *fakePDFs) findPDF(_ context.Context, group, filename string) (string, bool, error) {
+	f.finds++
+	id, ok := f.ids[group+"/"+filename]
+	return id, ok, nil
 }
 
-func (f *fakePDFStore) key(groupID, filename string) string {
-	return groupID + "\x00" + filename
-}
-
-func (f *fakePDFStore) findPDF(_ context.Context, groupID, filename string) (string, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.findCalls++
-	if id, ok := f.ids[f.key(groupID, filename)]; ok {
-		return id, true, nil
-	}
-	return "", false, nil
-}
-
-func (f *fakePDFStore) storePDF(_ context.Context, groupID, filename string, data []byte) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.storeCalls++
-	f.storeByGroup[groupID]++
-	f.nextID++
-	id := "pdf-" + strconv.Itoa(f.nextID)
-	f.files[f.key(groupID, filename)] = append([]byte(nil), data...)
-	f.ids[f.key(groupID, filename)] = id
+func (f *fakePDFs) storePDF(_ context.Context, group, filename string, data []byte) (string, error) {
+	f.stores[group]++
+	f.names = append(f.names, filename)
+	id := "file-" + strconv.Itoa(len(f.names))
+	f.ids[group+"/"+filename] = id
+	f.data[id] = data
 	return id, nil
 }
 
-func asCallerGroup(group string, fn func(context.Context, []byte) ([]byte, error)) func(context.Context, []byte) ([]byte, error) {
-	return func(ctx context.Context, body []byte) ([]byte, error) {
-		return fn(plugin.WithIdentity(ctx, plugin.Identity{
-			UserID: "u-1", GroupIDs: []string{group},
-		}), body)
-	}
+func (f *fakePDFs) meta(_ context.Context, id string) (fileMeta, error) {
+	return fileMeta{size: int64(len(f.data[id])), confirmed: true}, nil
 }
 
-func newPDFServer(t *testing.T, pdfs *fakePDFStore) (*server, *fakeSource) {
-	t.Helper()
-	files := map[string]string{
-		"content/en/ferry.md":        "---\ntitle: Harbour Ferry\nversion: 1.0\nowner: Harbour Master\n---\nBody of the harbour ferry service.\n",
-		"content/en/harbour.md":      "---\ntitle: Harbour\n---\nSee [Ferry](ferry.md).\n",
-		"content/en/guide.md":        "---\ntitle: Ferry Guide\npartial: true\n---\n# Harbour\nharbour.md\nferry.md\n",
-		"content/en/guide-locked.md": "---\ntitle: Locked Guide\n---\n# Harbour\nharbour.md\nferry.md\n",
-	}
-	fs := newFakeSource(nil)
-	for p, c := range files {
-		fs.files[p] = fakeFile{content: c, version: "v-" + p}
-	}
-	s := &server{src: fs, pdfs: pdfs, scope: sign.Scope{ContentDir: "content", DefaultLanguage: "en", Languages: []string{"en"}}}
-	s.gitAt = func(string) (draftStore, error) { return fs, nil }
-	if err := s.reload(); err != nil {
-		t.Fatal(err)
-	}
-	return s, fs
+func (f *fakePDFs) fetch(_ context.Context, id string, _ int64) ([]byte, error) {
+	return f.data[id], nil
 }
 
-func callPDF(t *testing.T, fn func(context.Context, []byte) ([]byte, error), req any) map[string]any {
+// pdfGit gives a fakeSource the commit listing the git backend has.
+type pdfGit struct{ *fakeSource }
+
+func (g pdfGit) Listing(context.Context) (backend.Listing, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := backend.Listing{Head: "head-1"}
+	if g.head != "" {
+		out.Head = g.head
+	}
+	for p, file := range g.files {
+		meta := backend.FileMeta{Path: p, Version: backend.BlobVersion([]byte(file.content))}
+		if strings.HasSuffix(p, ".md") {
+			out.Pages = append(out.Pages, meta)
+		} else {
+			out.Assets = append(out.Assets, meta)
+		}
+	}
+	return out, nil
+}
+
+const ferryPage = `---
+title: Night ferry
+version: 1.10
+owner: Harbour office
+signed:
+  - name: "Sam Skipper"
+    title: "Skipper"
+    signed_at: "2024-05-04T09:00:00Z"
+  - name: "Pat Purser"
+    title: "Purser"
+    signed_at: "2025-03-02T10:00:00Z"
+---
+The night ferry leaves from the north quay.
+
+![North quay](quay.png)
+`
+
+func harbourFiles(t *testing.T) map[string]fakeFile {
 	t.Helper()
-	raw, _ := json.Marshal(req)
-	out, err := fn(context.Background(), raw)
-	if err != nil {
+	files := map[string]fakeFile{}
+	for p, content := range map[string]string{
+		"content/en/ferry.md":   ferryPage,
+		"content/en/quay.png":   string(png1x1(t)),
+		"content/en/harbour.md": "---\ntitle: Harbour\n---\nSee [the night ferry](ferry.md).\n",
+		"content/en/guide.md": "---\ntitle: Passenger guide\npartial: true\nfooter: Harbour staff only\n---\n" +
+			"# At the harbour\nharbour.md\nferry.md\nlost.md\n",
+		"content/en/staff.md": "---\ntitle: Staff guide\n---\n# At the harbour\nharbour.md\nferry.md\n",
+	} {
+		files[p] = fakeFile{content: content, version: backend.BlobVersion([]byte(content))}
+	}
+	return files
+}
+
+// pdfRig is a server over the harbour repository with a "winter" draft. Its
+// renderer answers two page objects and keeps every document it drew.
+type pdfRig struct {
+	s           *server
+	main, draft *fakeSource
+	pdfs        *fakePDFs
+	drawn       []pdf.Document
+}
+
+func newPDFRig(t *testing.T) *pdfRig {
+	t.Helper()
+	r := &pdfRig{
+		main:  &fakeSource{files: harbourFiles(t)},
+		draft: &fakeSource{files: harbourFiles(t), head: "winter-1"},
+		pdfs:  &fakePDFs{ids: map[string]string{}, data: map[string][]byte{}, stores: map[string]int{}},
+	}
+	r.draft.files["content/en/ferry.md"] = fakeFile{content: strings.Replace(ferryPage, "north quay", "south quay", 1)}
+	r.draft.files["content/en/guide.md"] = fakeFile{content: "---\ntitle: Winter guide\n---\nferry.md\n"}
+	r.s = &server{
+		src:   pdfGit{r.main},
+		pdfs:  r.pdfs,
+		files: r.pdfs,
+		scope: sign.Scope{ContentDir: "content", DefaultLanguage: "en", Languages: []string{"en", "de"}},
+		gitAt: func(name string) (draftStore, error) {
+			if name != "winter" {
+				return nil, errors.New("no worktree at /srv/harbour")
+			}
+			return pdfGit{r.draft}, nil
+		},
+	}
+	r.s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {
+		r.drawn = append(r.drawn, doc)
+		return fmt.Appendf(nil, "<< /Type /Pages >> << /Type /Page /Parent 2 0 R >> << /Type /Page /Parent 2 0 R >> %d", len(r.drawn)), nil
+	}
+	if err := r.s.reload(); err != nil {
 		t.Fatal(err)
 	}
-	var res map[string]any
-	if err := json.Unmarshal(out, &res); err != nil {
+	return r
+}
+
+// asPassenger is a person who is a member of the groups named.
+func asPassenger(groups ...string) context.Context {
+	return plugin.WithIdentity(context.Background(), plugin.Identity{UserID: "u-1", GroupIDs: groups})
+}
+
+func (r *pdfRig) print(t *testing.T, group string, req map[string]any) pdfReply {
+	t.Helper()
+	req["group_id"] = group
+	var reply pdfReply
+	if err := call(asPassenger(group), r.s.pdf, req, &reply); err != nil {
 		t.Fatal(err)
 	}
-	return res
+	return reply
 }
 
 func TestPDFPage(t *testing.T) {
-	pdfs := newFakePDFStore()
-	s, _ := newPDFServer(t, pdfs)
-	var lastDoc pdf.Document
-	orig := buildPDF
-	buildPDF = func(doc pdf.Document) ([]byte, error) {
-		lastDoc = doc
-		return []byte("PDF-BYTES"), nil
+	r := newPDFRig(t)
+	reply := r.print(t, "crew", map[string]any{"path": "content/en/ferry.md"})
+	want := pdfReply{FileID: "file-1", Name: "Night ferry.pdf", Pages: 2,
+		Bytes: len(r.pdfs.data["file-1"]), LeftOut: []string{}}
+	if fmt.Sprint(reply) != fmt.Sprint(want) {
+		t.Errorf("reply = %+v, want %+v", reply, want)
 	}
-	defer func() { buildPDF = orig }()
+	doc := r.drawn[0]
+	facts := []pdf.Fact{{Label: "Version", Value: "1.10"}, {Label: "Approved", Value: "2025-03-02"}, {Label: "Owner", Value: "Harbour office"}}
+	if !slices.Equal(doc.Facts, facts) || doc.Year != 2025 || doc.Draft || doc.Stamp != "" || doc.Language != "en" {
+		t.Errorf("facts %v, year %d, draft %v, stamp %q, language %q", doc.Facts, doc.Year, doc.Draft, doc.Stamp, doc.Language)
+	}
+	if len(doc.Pages) != 1 || len(doc.Pages[0].Signed) != 2 || len(doc.Images["quay.png"]) == 0 {
+		t.Errorf("pages %+v, pictures %d", doc.Pages, len(doc.Images))
+	}
 
-	h := asCallerGroup("g1", s.pdf)
-	res := callPDF(t, h, map[string]any{
-		"group_id": "g1",
-		"path":     "content/en/ferry.md",
-	})
-	if res["file_id"] == "" {
-		t.Fatalf("no file_id: %v", res)
+	// A folder prints its pages; the count matches what glimmer writes.
+	var data []byte
+	r.s.drawPDF = func(_ context.Context, d pdf.Document) ([]byte, error) {
+		var err error
+		data, err = pdf.Build(d)
+		return data, err
 	}
-	if int(res["pages"].(float64)) != 1 {
-		t.Fatalf("pages = %v", res["pages"])
-	}
-	if res["partial"] != false {
-		t.Fatalf("partial = %v", res["partial"])
-	}
-	if res["left_out"] == nil {
-		t.Fatalf("left_out nil")
-	}
-	if pdfs.storeCalls != 1 || pdfs.storeByGroup["g1"] != 1 {
-		t.Fatalf("storeCalls = %d", pdfs.storeCalls)
-	}
-	if lastDoc.Title != "Harbour Ferry" {
-		t.Fatalf("title = %q", lastDoc.Title)
-	}
-	if lastDoc.Draft {
-		t.Fatalf("draft true")
-	}
-	if len(lastDoc.Facts) == 0 {
-		t.Fatalf("no facts")
+	reply = r.print(t, "crew", map[string]any{"folder": "content/en"})
+	count := regexp.MustCompile(`/Type /Pages /Kids \[[^\]]*\] /Count (\d+)`).FindSubmatch(data)
+	if count == nil || strconv.Itoa(reply.Pages) != string(count[1]) || reply.Pages < 2 || reply.Bytes != len(data) {
+		t.Errorf("reply = %+v, the file counts %q", reply, count)
 	}
 }
 
 func TestPDFDraft(t *testing.T) {
-	pdfs := newFakePDFStore()
-	s, _ := newPDFServer(t, pdfs)
-	var lastDoc pdf.Document
-	orig := buildPDF
-	buildPDF = func(doc pdf.Document) ([]byte, error) {
-		lastDoc = doc
-		return []byte("PDF-BYTES"), nil
-	}
-	defer func() { buildPDF = orig }()
-
-	// create a draft worktree containing a copy of the ferry page
-	fs := s.src.(*fakeSource)
-	fs.files["content/en/ferry.md"] = fakeFile{content: "---\ntitle: Harbour Ferry\nversion: 1.0\nowner: Harbour Master\n---\nDraft body.\n", version: "v-draft"}
-	// reload not needed; draft reads on demand
-
-	h := asCallerGroup("g1", s.pdf)
-	res := callPDF(t, h, map[string]any{
-		"group_id": "g1",
-		"path":     "content/en/ferry.md",
-		"draft":    "wt-1",
-	})
-	if res["file_id"] == "" {
-		// partial? no, whole doc stored; draft whole docs stored too
-	}
-	if !lastDoc.Draft {
-		t.Fatalf("draft not set")
-	}
-	for _, pg := range lastDoc.Pages {
-		if len(pg.Signed) != 0 {
-			t.Fatalf("signature present in draft")
+	r := newPDFRig(t)
+	r.print(t, "crew", map[string]any{"path": "content/en/ferry.md", "draft": "winter"})
+	r.print(t, "crew", map[string]any{"guide": "content/en/guide.md", "draft": "winter"})
+	page, guide := r.drawn[0], r.drawn[1]
+	for _, doc := range r.drawn {
+		if !doc.Draft {
+			t.Error("the draft line is missing")
+		}
+		for _, pg := range doc.Pages {
+			if len(pg.Signed) != 0 {
+				t.Errorf("a draft has a signature table: %+v", pg.Signed)
+			}
+		}
+		if slices.ContainsFunc(doc.Facts, func(f pdf.Fact) bool { return f.Label == "Approved" }) {
+			t.Errorf("a draft is approved: %v", doc.Facts)
 		}
 	}
-	_ = res
+	if !strings.Contains(page.Pages[0].Markdown, "south quay") {
+		t.Errorf("not the draft's page: %q", page.Pages[0].Markdown)
+	}
+	if guide.Title != "Winter guide" || len(guide.Pages) != 1 {
+		t.Errorf("not the draft's guide: %q %+v", guide.Title, guide.Pages)
+	}
 }
 
 func TestPDFGuidePartial(t *testing.T) {
-	pdfs := newFakePDFStore()
-	s, _ := newPDFServer(t, pdfs)
-	var lastDoc pdf.Document
-	orig := buildPDF
-	buildPDF = func(doc pdf.Document) ([]byte, error) {
-		lastDoc = doc
-		return []byte("PDF-BYTES"), nil
-	}
-	defer func() { buildPDF = orig }()
-
-	h := asCallerGroup("g1", s.pdf)
-
-	// refused without partial: true
-	_, err := h(context.Background(), mustJSON(t, map[string]any{
-		"group_id": "g1",
-		"guide":    "content/en/guide-locked.md",
-		"exclude":  []string{"ferry.md"},
-	}))
-	if err == nil {
-		t.Fatalf("expected refusal")
+	r := newPDFRig(t)
+	for _, req := range []map[string]any{
+		{"guide": "content/en/staff.md"},
+		{"path": "content/en/guide.md"},
+		{"folder": "content/en"},
+	} {
+		req["group_id"], req["exclude"] = "crew", []string{"ferry.md"}
+		if err := call(asPassenger("crew"), r.s.pdf, req, nil); !errors.Is(err, errPDFExclude) {
+			t.Errorf("%v: err = %v", req, err)
+		}
 	}
 
-	// allowed with partial: true
-	res := callPDF(t, h, map[string]any{
-		"group_id": "g1",
-		"guide":    "content/en/guide.md",
-		"exclude":  []string{"ferry.md"},
-	})
-	if res["partial"] != true {
-		t.Fatalf("partial = %v", res["partial"])
+	var outline pdfOutlineReply
+	if err := call(asPassenger(), r.s.pdfOutline, map[string]any{"guide": "content/en/guide.md"}, &outline); err != nil {
+		t.Fatal(err)
 	}
-	if pdfs.storeCalls != 0 {
-		t.Fatalf("stored partial: %d", pdfs.storeCalls)
+	entries := []pdfOutlineEntry{{1, "At the harbour", "#At the harbour"}, {2, "Harbour", "harbour.md"}, {2, "Night ferry", "ferry.md"}}
+	if outline.Title != "Passenger guide" || !outline.PartialAllowed || !slices.Equal(outline.Entries, entries) {
+		t.Errorf("outline = %+v", outline)
 	}
-	lo, _ := res["left_out"].([]any)
-	if len(lo) == 0 {
-		t.Fatalf("no left_out reported")
+
+	req := map[string]any{"guide": "content/en/guide.md", "exclude": []string{"ferry.md"}}
+	first := r.print(t, "crew", req)
+	second := r.print(t, "crew", req)
+	if !first.Partial || !slices.Equal(first.LeftOut, []string{"ferry.md"}) {
+		t.Errorf("reply = %+v", first)
 	}
-	if lastDoc.Stamp == "" || !hasPrefix(lastDoc.Stamp, "Generated ") {
-		t.Fatalf("stamp = %q", lastDoc.Stamp)
+	// Delivered by id, drawn each time, under a name nothing looks up.
+	if first.FileID == "" || first.FileID == second.FileID || len(r.drawn) != 2 || r.pdfs.finds != 0 {
+		t.Errorf("ids %q %q, draws %d, lookups %d", first.FileID, second.FileID, len(r.drawn), r.pdfs.finds)
+	}
+	for _, name := range r.pdfs.names {
+		if !strings.HasPrefix(name, "partial-") {
+			t.Errorf("a partial document is stored as %q", name)
+		}
+	}
+	doc := r.drawn[0]
+	if !strings.HasPrefix(doc.Stamp, "Generated ") || doc.Brand.Confidential != "Harbour staff only" {
+		t.Errorf("stamp %q, footer %q", doc.Stamp, doc.Brand.Confidential)
 	}
 }
 
-func hasPrefix(s, p string) bool { return len(s) >= len(p) && s[:len(p)] == p }
-
 func TestPDFNoAccess(t *testing.T) {
-	pdfs := newFakePDFStore()
-	s, _ := newPDFServer(t, pdfs)
-	orig := buildPDF
-	buildPDF = func(doc pdf.Document) ([]byte, error) { return []byte("PDF"), nil }
-	defer func() { buildPDF = orig }()
-
-	// non-member
-	hNonMember := asCallerGroup("g2", s.pdf)
-	_, err1 := hNonMember(context.Background(), mustJSON(t, map[string]any{
-		"group_id": "g1",
-		"path":     "content/en/ferry.md",
-	}))
-	// missing page
-	hMember := asCallerGroup("g1", s.pdf)
-	_, err2 := hMember(context.Background(), mustJSON(t, map[string]any{
-		"group_id": "g1",
-		"path":     "content/en/nope.md",
-	}))
-	if err1 == nil || err2 == nil {
-		t.Fatalf("expected errors: %v %v", err1, err2)
+	r := newPDFRig(t)
+	for name, c := range map[string]struct {
+		ctx context.Context
+		req map[string]any
+	}{
+		"not a member":   {asPassenger("visitors"), map[string]any{"group_id": "crew", "path": "content/en/ferry.md"}},
+		"no identity":    {context.Background(), map[string]any{"group_id": "crew", "path": "content/en/ferry.md"}},
+		"no group":       {asPassenger("crew"), map[string]any{"path": "content/en/ferry.md"}},
+		"missing page":   {asPassenger("crew"), map[string]any{"group_id": "crew", "path": "content/en/lost.md"}},
+		"missing guide":  {asPassenger("crew"), map[string]any{"group_id": "crew", "guide": "content/en/lost.md"}},
+		"missing folder": {asPassenger("crew"), map[string]any{"group_id": "crew", "folder": "content/lost"}},
+		"missing draft":  {asPassenger("crew"), map[string]any{"group_id": "crew", "path": "content/en/ferry.md", "draft": "summer"}},
+	} {
+		if err := call(c.ctx, r.s.pdf, c.req, nil); err == nil || err.Error() != "wiki: page not found" {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
-	if err1.Error() != err2.Error() {
-		t.Fatalf("errors differ: %q vs %q", err1, err2)
-	}
-	if !contains(err1.Error(), "page not found") {
-		t.Fatalf("error = %q", err1)
-	}
-	if pdfs.storeCalls != 0 {
-		t.Fatalf("stored on no access")
+	if len(r.drawn) != 0 || len(r.pdfs.names) != 0 || r.pdfs.finds != 0 {
+		t.Errorf("draws %d, stores %d, lookups %d", len(r.drawn), len(r.pdfs.names), r.pdfs.finds)
 	}
 }
 
 func TestPDFRepeatIsStored(t *testing.T) {
-	pdfs := newFakePDFStore()
-	s, _ := newPDFServer(t, pdfs)
-	orig := buildPDF
-	draws := 0
-	buildPDF = func(doc pdf.Document) ([]byte, error) {
-		draws++
-		return []byte("PDF-BYTES"), nil
+	r := newPDFRig(t)
+	req := map[string]any{"path": "content/en/ferry.md"}
+	first := r.print(t, "crew", req)
+	again := r.print(t, "crew", req)
+	if fmt.Sprint(first) != fmt.Sprint(again) || len(r.drawn) != 1 || r.pdfs.stores["crew"] != 1 {
+		t.Errorf("first %+v, again %+v, draws %d", first, again, len(r.drawn))
 	}
-	defer func() { buildPDF = orig }()
+	other := r.print(t, "office", req)
+	if other.FileID == first.FileID || len(r.drawn) != 2 || r.pdfs.stores["office"] != 1 {
+		t.Errorf("another group: %+v, draws %d", other, len(r.drawn))
+	}
 
-	h1 := asCallerGroup("g1", s.pdf)
-	res1 := callPDF(t, h1, map[string]any{
-		"group_id": "g1",
-		"path":     "content/en/ferry.md",
-	})
-	h2 := asCallerGroup("g2", s.pdf)
-	// make caller a member of g2 by using g2 identity requesting g2
-	res2 := callPDF(t, h2, map[string]any{
-		"group_id": "g2",
-		"path":     "content/en/ferry.md",
-	})
-	// second call in same group
-	res3 := callPDF(t, h1, map[string]any{
-		"group_id": "g1",
-		"path":     "content/en/ferry.md",
-	})
+	// After a restart the sizes come from the stored file.
+	r.s.pdfSizes.Clear()
+	if again = r.print(t, "crew", req); fmt.Sprint(first) != fmt.Sprint(again) || len(r.drawn) != 2 {
+		t.Errorf("after a restart: %+v, draws %d", again, len(r.drawn))
+	}
 
-	if res1["file_id"] == res3["file_id"] {
-		// good
-	} else {
-		t.Fatalf("repeat file_id differs: %v vs %v", res1["file_id"], res3["file_id"])
+	// A new commit is a new document.
+	r.main.head = "head-2"
+	if r.print(t, "crew", req); len(r.drawn) != 3 {
+		t.Errorf("after a commit: draws %d", len(r.drawn))
 	}
-	if res1["file_id"] == res2["file_id"] {
-		t.Fatalf("different groups share file_id")
-	}
-	if draws != 2 {
-		t.Fatalf("draws = %d, want 2", draws)
-	}
-	if pdfs.storeCalls != 2 {
-		t.Fatalf("storeCalls = %d, want 2", pdfs.storeCalls)
-	}
-}
 
-func mustJSON(t *testing.T, v any) []byte {
-	t.Helper()
-	b, _ := json.Marshal(v)
-	return b
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	})()
+	// A source without commits is keyed by content.
+	r.s.src = r.main
+	r.print(t, "crew", req)
+	if r.print(t, "crew", req); len(r.drawn) != 4 {
+		t.Errorf("files backend repeat: draws %d", len(r.drawn))
+	}
+	r.main.files["content/en/ferry.md"] = fakeFile{content: strings.Replace(ferryPage, "north", "east", 1)}
+	if r.print(t, "crew", req); len(r.drawn) != 5 {
+		t.Errorf("files backend after an edit: draws %d", len(r.drawn))
+	}
 }

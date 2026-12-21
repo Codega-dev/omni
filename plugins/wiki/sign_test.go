@@ -720,10 +720,7 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 					t.Errorf("%s: %s", path, lit.Value)
 				}
 				if mutation.MatchString(lit.Value) {
-					if path == "files.go" && (lit.Value == stagingDelete ||
-						lit.Value == "`mutation($input: FoldersCreateInput!) { createFolders(input: $input) { id } }`" ||
-						lit.Value == "`mutation($input: RequestUploadFilesInput!) { requestUploadFiles(input: $input) { id presignedURL method headers { name value } } }`" ||
-						lit.Value == "`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`") {
+					if path == "files.go" && lit.Value == stagingDelete {
 						return true
 					}
 					mutations++
