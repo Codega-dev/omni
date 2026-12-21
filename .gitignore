@@ -35,3 +35,7 @@ data/vecstore/
 # Built plugin binaries (go build output beside each plugin main package)
 /plugins/*/omni-plugin-*
 !/plugins/*/omni-plugin-*.go
+
+# temporary local workspace (removed before hand-off)
+/go.work
+/go.work.sum

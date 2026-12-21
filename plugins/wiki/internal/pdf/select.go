@@ -157,24 +157,29 @@ func Select(entries []Entry, exclude []string) (pages []Page, leftOut []string) 
 			emitted[pg.Place] = true
 		}
 	}
-	var leftPlaces []string
+	// Index every page place, kept or left out, so a link resolves to the same
+	// page it would in the whole document; then check whether that page is
+	// left out.
+	allList := make([]string, 0, len(allPlaces))
 	for place := range allPlaces {
+		allList = append(allList, place)
+	}
+	sort.Strings(allList)
+	fakes := make([]Page, 0, len(allList))
+	leftSet := map[string]bool{}
+	for _, place := range allList {
+		fakes = append(fakes, Page{Place: place})
 		if !emitted[place] {
-			leftPlaces = append(leftPlaces, place)
+			leftSet[place] = true
 		}
 	}
-	sort.Strings(leftPlaces)
-	fakes := make([]Page, 0, len(leftPlaces))
-	for _, place := range leftPlaces {
-		fakes = append(fakes, Page{Place: place})
-	}
-	leftIndex := newLinkIndex(fakes)
+	allIndex := newLinkIndex(fakes)
 	linked := map[string]bool{}
 	for i := range pages {
 		if pages[i].Markdown == "" {
 			continue
 		}
-		pages[i].Markdown = rewriteLeftOutLinks(pages[i].Markdown, pages[i].Place, leftIndex, linked)
+		pages[i].Markdown = rewriteLeftOutLinks(pages[i].Markdown, pages[i].Place, allIndex, leftSet, linked)
 	}
 	for place := range linked {
 		leftOut = append(leftOut, place)
@@ -192,41 +197,86 @@ type selectNode struct {
 }
 
 // rewriteLeftOutLinks replaces every markdown link whose resolved target is a
-// left-out page with its text, recording the place in linked. Links inside
-// fenced code blocks and code spans are left as they are. Inline links,
-// reference links and images wrapping links are recognised.
-func rewriteLeftOutLinks(markdown, place string, leftIndex *linkIndex, linked map[string]bool) string {
+// left-out page with its text, recording the place in linked. An exclude item
+// is checked against the page the link resolves to in the whole document.
+// Links inside fenced code blocks, indented code blocks and code spans are left
+// as they are. Inline links, reference links and images wrapping links are
+// recognised, including links whose text or destination wraps over a line
+// break within a paragraph.
+func rewriteLeftOutLinks(markdown, place string, allIndex *linkIndex, left map[string]bool, linked map[string]bool) string {
 	refs := referenceDefinitions(markdown)
-	lines := strings.SplitAfter(markdown, "\n")
 	var out strings.Builder
+	var para strings.Builder
 	var fenceChar byte
 	var fenceLen int
-	for _, line := range lines {
+	inPara := false
+	inIndented := false
+	flush := func() {
+		if para.Len() > 0 {
+			out.WriteString(rewriteLinks(para.String(), place, allIndex, left, linked, refs))
+			para.Reset()
+		}
+		inPara = false
+	}
+	for _, line := range strings.SplitAfter(markdown, "\n") {
 		body := strings.TrimSuffix(line, "\n")
-		sep := line[len(body):]
 		if fenceChar != 0 {
-			out.WriteString(body)
-			out.WriteString(sep)
+			out.WriteString(line)
 			if closesFence(body, fenceChar, fenceLen) {
 				fenceChar, fenceLen = 0, 0
 			}
 			continue
 		}
 		if c, n, ok := opensFence(body); ok {
+			flush()
 			fenceChar, fenceLen = c, n
-			out.WriteString(body)
-			out.WriteString(sep)
+			inIndented = false
+			out.WriteString(line)
+			continue
+		}
+		if strings.TrimSpace(body) == "" {
+			flush()
+			inIndented = false
+			out.WriteString(line)
 			continue
 		}
 		if _, _, ok := referenceDefinition(body); ok {
-			out.WriteString(body)
-			out.WriteString(sep)
+			flush()
+			inIndented = false
+			out.WriteString(line)
 			continue
 		}
-		out.WriteString(rewriteLineLinks(body, place, leftIndex, linked, refs))
-		out.WriteString(sep)
+		if inIndented || (!inPara && indentedAtLeast4(body)) {
+			flush()
+			inIndented = true
+			out.WriteString(line)
+			continue
+		}
+		inIndented = false
+		para.WriteString(line)
+		inPara = true
 	}
+	flush()
 	return out.String()
+}
+
+// indentedAtLeast4 reports whether line begins with a tab or four spaces.
+func indentedAtLeast4(line string) bool {
+	n := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			n++
+		case '\t':
+			return true
+		default:
+			return n >= 4
+		}
+		if n >= 4 {
+			return true
+		}
+	}
+	return false
 }
 
 // referenceDefinitions collects the link reference definitions of markdown,
@@ -290,9 +340,23 @@ func referenceDefinition(line string) (label, dest string, ok bool) {
 	return label, rest, true
 }
 
+// stripBlockPrefix removes leading indentation and blockquote markers, so a
+// fence inside a blockquote or an indented list item is still recognised.
+func stripBlockPrefix(line string) string {
+	s := line
+	for {
+		s = strings.TrimLeft(s, " \t")
+		if strings.HasPrefix(s, ">") {
+			s = strings.TrimPrefix(s, ">")
+			continue
+		}
+		return s
+	}
+}
+
 func opensFence(line string) (byte, int, bool) {
-	s := strings.TrimLeft(line, " ")
-	if len(line)-len(s) > 3 || len(s) < 3 || (s[0] != '`' && s[0] != '~') {
+	s := stripBlockPrefix(line)
+	if len(s) < 3 || (s[0] != '`' && s[0] != '~') {
 		return 0, 0, false
 	}
 	c := s[0]
@@ -307,10 +371,7 @@ func opensFence(line string) (byte, int, bool) {
 }
 
 func closesFence(line string, c byte, n int) bool {
-	s := strings.TrimLeft(line, " ")
-	if len(line)-len(s) > 3 {
-		return false
-	}
+	s := stripBlockPrefix(line)
 	k := 0
 	for k < len(s) && s[k] == c {
 		k++
@@ -318,7 +379,7 @@ func closesFence(line string, c byte, n int) bool {
 	return k >= n && strings.TrimSpace(s[k:]) == ""
 }
 
-func rewriteLineLinks(line, place string, leftIndex *linkIndex, linked map[string]bool, refs map[string]string) string {
+func rewriteLinks(line, place string, allIndex *linkIndex, left map[string]bool, linked map[string]bool, refs map[string]string) string {
 	var b strings.Builder
 	for i := 0; i < len(line); {
 		c := line[i]
@@ -350,7 +411,7 @@ func rewriteLineLinks(line, place string, leftIndex *linkIndex, linked map[strin
 		}
 		if c == '[' {
 			if end, text, target, ok := parseLinkAt(line, i, refs); ok {
-				if resolved := resolveLeftTarget(place, target, leftIndex); resolved != "" {
+				if resolved := resolveLeftTarget(place, target, allIndex); resolved != "" && left[resolved] {
 					linked[resolved] = true
 					b.WriteString(text)
 					i = end
@@ -367,7 +428,7 @@ func rewriteLineLinks(line, place string, leftIndex *linkIndex, linked map[strin
 	return b.String()
 }
 
-func resolveLeftTarget(place, target string, leftIndex *linkIndex) string {
+func resolveLeftTarget(place, target string, allIndex *linkIndex) string {
 	if i := strings.IndexAny(target, "#?"); i >= 0 {
 		target = target[:i]
 	}
@@ -375,7 +436,7 @@ func resolveLeftTarget(place, target string, leftIndex *linkIndex) string {
 	if target == "" {
 		return ""
 	}
-	return leftIndex.find(place, target)
+	return allIndex.find(place, target)
 }
 
 // closingBackticks finds the start of the run of exactly n backticks that
@@ -465,7 +526,7 @@ func parseLinkAt(line string, start int, refs map[string]string) (end int, text,
 // inlineDestination reads the destination and optional title of an inline
 // link, starting just after '(', and gives the index after its ')'.
 func inlineDestination(s string, pos int) (target string, end int, ok bool) {
-	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r') {
 		pos++
 	}
 	if pos >= len(s) {
@@ -498,7 +559,7 @@ func inlineDestination(s string, pos int) (target string, end int, ok bool) {
 					goto scanTitle
 				}
 				depth--
-			case c == ' ' || c == '\t':
+			case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 				goto scanTitle
 			}
 			pos++
@@ -521,7 +582,7 @@ func inlineDestination(s string, pos int) (target string, end int, ok bool) {
 			continue
 		}
 		switch c {
-		case ' ', '\t':
+		case ' ', '\t', '\n', '\r':
 			pos++
 		case '"', '\'':
 			quote = c

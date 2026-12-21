@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -212,6 +213,57 @@ func TestSelect(t *testing.T) {
 		wantLeft := []string{"notes/left.md", "notes/wide.md"}
 		if !reflect.DeepEqual(leftOut, wantLeft) {
 			t.Errorf("leftOut: got %v, want %v", leftOut, wantLeft)
+		}
+	})
+
+	t.Run("links wrapping over a line break print as plain text", func(t *testing.T) {
+		entries := []Entry{
+			{Level: 1, Place: "guide/main.md", Title: "Main", Markdown: "See [the night\ncrossing](../notes/left.md) today and [the pier](\n../notes/left.md) too.\n"},
+			{Level: 1, Place: "notes/left.md", Title: "Left", Markdown: "Left out."},
+		}
+		got, leftOut := Select(entries, []string{"notes/left.md"})
+		want := []Page{{
+			Level:    1,
+			Title:    "Main",
+			Place:    "guide/main.md",
+			Markdown: "See the night\ncrossing today and the pier too.\n",
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("pages:\n got %+v\nwant %+v", got, want)
+		}
+		if !reflect.DeepEqual(leftOut, []string{"notes/left.md"}) {
+			t.Errorf("leftOut: got %v, want [notes/left.md]", leftOut)
+		}
+	})
+
+	t.Run("a link resolves to the earlier form even when a later form is left out", func(t *testing.T) {
+		entries := []Entry{
+			{Level: 1, Place: "guide/main.md", Title: "Main", Markdown: "See [r](../routes) here."},
+			{Level: 1, Place: "routes.md", Title: "Routes", Markdown: "Routes page."},
+			{Level: 1, Place: "routes/index.md", Title: "Routes index", Markdown: "Index page."},
+		}
+		got, leftOut := Select(entries, []string{"routes/index.md"})
+		if len(got) != 2 || got[0].Markdown != "See [r](../routes) here." {
+			t.Errorf("pages: got %+v, want the link kept and routes/index.md dropped", got)
+		}
+		if len(leftOut) != 0 {
+			t.Errorf("leftOut: got %v, want none", leftOut)
+		}
+	})
+
+	t.Run("code in blockquotes, indented fences and indented blocks", func(t *testing.T) {
+		markdown := "> ```\n> [q](../notes/left.md)\n> ```\n\n    ```\n    [w](../notes/left.md)\n    ```\n\n    [c](../notes/left.md)\n\nSee [here](../notes/left.md).\n"
+		entries := []Entry{
+			{Level: 1, Place: "guide/main.md", Title: "Main", Markdown: markdown},
+			{Level: 1, Place: "notes/left.md", Title: "Left", Markdown: "Left out."},
+		}
+		got, leftOut := Select(entries, []string{"notes/left.md"})
+		wantMarkdown := strings.Replace(markdown, "See [here](../notes/left.md).", "See here.", 1)
+		if len(got) != 1 || got[0].Markdown != wantMarkdown {
+			t.Fatalf("pages: got %+v, want markdown %q", got, wantMarkdown)
+		}
+		if !reflect.DeepEqual(leftOut, []string{"notes/left.md"}) {
+			t.Errorf("leftOut: got %v, want [notes/left.md]", leftOut)
 		}
 	})
 
