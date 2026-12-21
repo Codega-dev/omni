@@ -45,10 +45,11 @@ type Manifest struct {
 // intro_without_section (a '$' line with no section above it).
 func Parse(src []byte) (Manifest, []Problem) {
 	var (
-		m        Manifest
-		problems []Problem
-		levels   []int
-		sections []int
+		m                 Manifest
+		problems          []Problem
+		levels            []int
+		sections          []int
+		skippedSectionAgo bool
 	)
 	lines := strings.Split(string(src), "\n")
 	for i, raw := range lines {
@@ -65,6 +66,7 @@ func Parse(src []byte) (Manifest, []Problem) {
 					Kind:    "section_without_name",
 					Message: "section has no name",
 				})
+				skippedSectionAgo = true
 				continue
 			}
 			for len(levels) > 0 && levels[len(levels)-1] >= level {
@@ -77,16 +79,18 @@ func Parse(src []byte) (Manifest, []Problem) {
 					Kind:    "orphan_section",
 					Message: "section has no section of the level above it",
 				})
+				skippedSectionAgo = true
 				continue
 			}
 			levels = append(levels, level)
 			sections = append(sections, len(m.items))
+			skippedSectionAgo = false
 			m.items = append(m.items, item{kind: kindSection, line: lineNo, level: level, text: name})
 			continue
 		}
 
 		if strings.HasPrefix(line, "$") {
-			if len(sections) == 0 {
+			if len(sections) == 0 || skippedSectionAgo {
 				problems = append(problems, Problem{
 					Line:    lineNo,
 					Kind:    "intro_without_section",

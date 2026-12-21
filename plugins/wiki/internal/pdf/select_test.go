@@ -191,6 +191,30 @@ func TestSelect(t *testing.T) {
 		}
 	})
 
+	t.Run("code, nested text, images and reference links", func(t *testing.T) {
+		entries := []Entry{
+			{Level: 1, Place: "guide/main.md", Title: "Main", Markdown: "Code `[wide](../notes/wide.md)` and\n```\n[wide](../notes/wide.md)\n```\n[both [two] names](../notes/wide.md), [![alt](pic.png)](../notes/left.md), [by ref][r], [shortcut], ![standalone](pic.png).\n\n[r]: ../notes/left.md\n[shortcut]: ../notes/left.md\n"},
+			{Level: 1, Place: "notes/left.md", Title: "Left", Markdown: "Left out."},
+			{Level: 1, Place: "notes/wide.md", Title: "Wide", Markdown: "Also left out."},
+		}
+		got, leftOut := Select(entries, []string{"notes/left.md", "notes/wide.md"})
+		want := []Page{{
+			Level: 1,
+			Title: "Main",
+			Place: "guide/main.md",
+			Markdown: "Code `[wide](../notes/wide.md)` and\n```\n[wide](../notes/wide.md)\n```\n" +
+				"both [two] names, ![alt](pic.png), by ref, shortcut, ![standalone](pic.png).\n\n" +
+				"[r]: ../notes/left.md\n[shortcut]: ../notes/left.md\n",
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("pages:\n got %+v\nwant %+v", got, want)
+		}
+		wantLeft := []string{"notes/left.md", "notes/wide.md"}
+		if !reflect.DeepEqual(leftOut, wantLeft) {
+			t.Errorf("leftOut: got %v, want %v", leftOut, wantLeft)
+		}
+	})
+
 	t.Run("running twice gives equal results", func(t *testing.T) {
 		pages1, left1 := Select(book, []string{"notes/left.md", "tickets/desk.md"})
 		pages2, left2 := Select(book, []string{"notes/left.md", "tickets/desk.md"})

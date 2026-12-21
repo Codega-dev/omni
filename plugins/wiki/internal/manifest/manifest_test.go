@@ -56,6 +56,15 @@ routes/night.md
 			wantParse:   []string{"1:intro_without_section:"},
 		},
 		{
+			name:  "intro after a skipped section has no section",
+			src:   "# Harbour\n$ harbour.md\n### Deep\n$ deep.md\n",
+			files: []string{"harbour.md", "deep.md"},
+			wantEntries: []pdf.Entry{
+				{Level: 1, Section: "Harbour", Intro: "harbour.md"},
+			},
+			wantParse: []string{"3:orphan_section:", "4:intro_without_section:"},
+		},
+		{
 			name:  "trailing spaces and tabs are trimmed",
 			src:   "# Timetable \t \n\ntimetable.md \t\n",
 			files: []string{"timetable.md"},

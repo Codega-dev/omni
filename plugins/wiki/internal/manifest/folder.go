@@ -30,24 +30,30 @@ func Folder(nodes []*wikitree.PageNode, slug string, pages map[string]*wikitree.
 }
 
 // appendFolder adds the children of node, whose own heading is at level:
-// pages one level deeper and sub-folders as sections one level deeper, whose
-// own page is their intro, recursing into their children.
+// first its pages one level deeper in sidebar order, then its sub-folders as
+// sections one level deeper in sidebar order, whose own page is their intro,
+// recursing into their children.
 func appendFolder(out *[]pdf.Entry, node *wikitree.PageNode, level int, pages map[string]*wikitree.Page) {
 	for _, child := range node.Children {
 		if isFolderNode(child) {
-			section := pdf.Entry{Level: level + 1, Section: child.Title}
-			if own := ownPage(child, pages); own != nil {
-				section.Intro = ownPlace(own)
-				section.Title = child.Title
-				section.Markdown = string(own.Body)
-			}
-			*out = append(*out, section)
-			appendFolder(out, child, level+1, pages)
 			continue
 		}
 		if p := lookupPage(child, pages); p != nil {
 			*out = append(*out, pageEntry(p, child.Title, level+1))
 		}
+	}
+	for _, child := range node.Children {
+		if !isFolderNode(child) {
+			continue
+		}
+		section := pdf.Entry{Level: level + 1, Section: child.Title}
+		if own := ownPage(child, pages); own != nil {
+			section.Intro = ownPlace(own)
+			section.Title = child.Title
+			section.Markdown = string(own.Body)
+		}
+		*out = append(*out, section)
+		appendFolder(out, child, level+1, pages)
 	}
 }
 

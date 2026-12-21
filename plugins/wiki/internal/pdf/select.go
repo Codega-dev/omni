@@ -1,7 +1,6 @@
 package pdf
 
 import (
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -192,39 +191,361 @@ type selectNode struct {
 	introExcluded bool
 }
 
-var selectLink = regexp.MustCompile(`(!?)\[([^\]]*)\]\(([^)\n]*)\)`)
-
 // rewriteLeftOutLinks replaces every markdown link whose resolved target is a
-// left-out page with its text, recording the place in linked.
+// left-out page with its text, recording the place in linked. Links inside
+// fenced code blocks and code spans are left as they are. Inline links,
+// reference links and images wrapping links are recognised.
 func rewriteLeftOutLinks(markdown, place string, leftIndex *linkIndex, linked map[string]bool) string {
-	return selectLink.ReplaceAllStringFunc(markdown, func(match string) string {
-		m := selectLink.FindStringSubmatch(match)
-		if m == nil || m[1] == "!" {
-			return match
-		}
-		target := strings.TrimSpace(m[3])
-		if strings.HasPrefix(target, "<") {
-			if end := strings.Index(target, ">"); end > 0 {
-				target = target[1:end]
+	refs := referenceDefinitions(markdown)
+	lines := strings.SplitAfter(markdown, "\n")
+	var out strings.Builder
+	var fenceChar byte
+	var fenceLen int
+	for _, line := range lines {
+		body := strings.TrimSuffix(line, "\n")
+		sep := line[len(body):]
+		if fenceChar != 0 {
+			out.WriteString(body)
+			out.WriteString(sep)
+			if closesFence(body, fenceChar, fenceLen) {
+				fenceChar, fenceLen = 0, 0
 			}
-		} else if k := strings.IndexAny(target, " \t"); k >= 0 {
-			rest := strings.TrimSpace(target[k:])
-			if strings.HasPrefix(rest, `"`) || strings.HasPrefix(rest, "'") || strings.HasPrefix(rest, "(") {
-				target = target[:k]
+			continue
+		}
+		if c, n, ok := opensFence(body); ok {
+			fenceChar, fenceLen = c, n
+			out.WriteString(body)
+			out.WriteString(sep)
+			continue
+		}
+		if _, _, ok := referenceDefinition(body); ok {
+			out.WriteString(body)
+			out.WriteString(sep)
+			continue
+		}
+		out.WriteString(rewriteLineLinks(body, place, leftIndex, linked, refs))
+		out.WriteString(sep)
+	}
+	return out.String()
+}
+
+// referenceDefinitions collects the link reference definitions of markdown,
+// skipping fenced code blocks.
+func referenceDefinitions(markdown string) map[string]string {
+	defs := map[string]string{}
+	var fenceChar byte
+	var fenceLen int
+	for _, line := range strings.Split(markdown, "\n") {
+		if fenceChar != 0 {
+			if closesFence(line, fenceChar, fenceLen) {
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
+		}
+		if c, n, ok := opensFence(line); ok {
+			fenceChar, fenceLen = c, n
+			continue
+		}
+		if label, dest, ok := referenceDefinition(line); ok {
+			defs[normalizeReferenceLabel(label)] = dest
+		}
+	}
+	return defs
+}
+
+func normalizeReferenceLabel(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// referenceDefinition reads a line of the form "[label]: destination".
+func referenceDefinition(line string) (label, dest string, ok bool) {
+	s := strings.TrimLeft(line, " ")
+	if len(line)-len(s) > 3 || !strings.HasPrefix(s, "[") {
+		return "", "", false
+	}
+	close := strings.IndexByte(s, ']')
+	if close < 2 {
+		return "", "", false
+	}
+	label = s[1:close]
+	rest := s[close+1:]
+	if !strings.HasPrefix(rest, ":") {
+		return "", "", false
+	}
+	rest = strings.TrimSpace(rest[1:])
+	if rest == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(rest, "<") {
+		if end := strings.IndexByte(rest, '>'); end > 1 {
+			return label, rest[1:end], true
+		}
+	}
+	if k := strings.IndexAny(rest, " \t"); k >= 0 {
+		rest = rest[:k]
+	}
+	if rest == "" {
+		return "", "", false
+	}
+	return label, rest, true
+}
+
+func opensFence(line string) (byte, int, bool) {
+	s := strings.TrimLeft(line, " ")
+	if len(line)-len(s) > 3 || len(s) < 3 || (s[0] != '`' && s[0] != '~') {
+		return 0, 0, false
+	}
+	c := s[0]
+	n := 0
+	for n < len(s) && s[n] == c {
+		n++
+	}
+	if n < 3 || (c == '`' && strings.IndexByte(s[n:], '`') >= 0) {
+		return 0, 0, false
+	}
+	return c, n, true
+}
+
+func closesFence(line string, c byte, n int) bool {
+	s := strings.TrimLeft(line, " ")
+	if len(line)-len(s) > 3 {
+		return false
+	}
+	k := 0
+	for k < len(s) && s[k] == c {
+		k++
+	}
+	return k >= n && strings.TrimSpace(s[k:]) == ""
+}
+
+func rewriteLineLinks(line, place string, leftIndex *linkIndex, linked map[string]bool, refs map[string]string) string {
+	var b strings.Builder
+	for i := 0; i < len(line); {
+		c := line[i]
+		if c == '\\' && i+1 < len(line) {
+			b.WriteString(line[i : i+2])
+			i += 2
+			continue
+		}
+		if c == '`' {
+			n := 0
+			for i+n < len(line) && line[i+n] == '`' {
+				n++
+			}
+			if end := closingBackticks(line, i+n, n); end >= 0 {
+				b.WriteString(line[i : end+n])
+				i = end + n
+			} else {
+				b.WriteString(line[i : i+n])
+				i += n
+			}
+			continue
+		}
+		if c == '!' && i+1 < len(line) && line[i+1] == '[' {
+			if end, _, _, ok := parseLinkAt(line, i+1, refs); ok {
+				b.WriteString(line[i:end])
+				i = end
+				continue
 			}
 		}
-		if i := strings.IndexAny(target, "#?"); i >= 0 {
-			target = target[:i]
+		if c == '[' {
+			if end, text, target, ok := parseLinkAt(line, i, refs); ok {
+				if resolved := resolveLeftTarget(place, target, leftIndex); resolved != "" {
+					linked[resolved] = true
+					b.WriteString(text)
+					i = end
+					continue
+				}
+				b.WriteString(line[i:end])
+				i = end
+				continue
+			}
 		}
-		target = strings.TrimSpace(target)
-		if target == "" {
-			return match
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func resolveLeftTarget(place, target string, leftIndex *linkIndex) string {
+	if i := strings.IndexAny(target, "#?"); i >= 0 {
+		target = target[:i]
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	return leftIndex.find(place, target)
+}
+
+// closingBackticks finds the start of the run of exactly n backticks that
+// closes a code span, or -1 when there is none.
+func closingBackticks(s string, from, n int) int {
+	for i := from; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
 		}
-		resolved := leftIndex.find(place, target)
-		if resolved == "" {
-			return match
+		j := i
+		for j < len(s) && s[j] == '`' {
+			j++
 		}
-		linked[resolved] = true
-		return m[2]
-	})
+		if j-i == n {
+			return i
+		}
+		i = j
+	}
+	return -1
+}
+
+func matchingBracket(s string, start int) int {
+	depth := 0
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '`':
+			n := 1
+			for i+n < len(s) && s[i+n] == '`' {
+				n++
+			}
+			if end := closingBackticks(s, i+n, n); end >= 0 {
+				i = end + n - 1
+			} else {
+				i += n - 1
+			}
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// parseLinkAt reads a markdown link or image starting at the '[' at start.
+func parseLinkAt(line string, start int, refs map[string]string) (end int, text, target string, ok bool) {
+	close := matchingBracket(line, start)
+	if close < 0 {
+		return 0, "", "", false
+	}
+	text = line[start+1 : close]
+	rest := close + 1
+	if rest < len(line) && line[rest] == '(' {
+		dest, after, ok := inlineDestination(line, rest+1)
+		if !ok {
+			return 0, "", "", false
+		}
+		return after, text, dest, true
+	}
+	if rest < len(line) && line[rest] == '[' {
+		labelEnd := matchingBracket(line, rest)
+		if labelEnd < 0 {
+			return 0, "", "", false
+		}
+		label := line[rest+1 : labelEnd]
+		if strings.TrimSpace(label) == "" {
+			label = text
+		}
+		dest, ok := refs[normalizeReferenceLabel(label)]
+		if !ok {
+			return 0, "", "", false
+		}
+		return labelEnd + 1, text, dest, true
+	}
+	if dest, ok := refs[normalizeReferenceLabel(text)]; ok {
+		return close + 1, text, dest, true
+	}
+	return 0, "", "", false
+}
+
+// inlineDestination reads the destination and optional title of an inline
+// link, starting just after '(', and gives the index after its ')'.
+func inlineDestination(s string, pos int) (target string, end int, ok bool) {
+	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+		pos++
+	}
+	if pos >= len(s) {
+		return "", 0, false
+	}
+	if s[pos] == '<' {
+		k := pos + 1
+		for k < len(s) && s[k] != '>' && s[k] != '\n' {
+			k++
+		}
+		if k >= len(s) || s[k] != '>' {
+			return "", 0, false
+		}
+		target = s[pos+1 : k]
+		pos = k + 1
+	} else {
+		start := pos
+		depth := 0
+		for pos < len(s) {
+			c := s[pos]
+			if c == '\\' && pos+1 < len(s) {
+				pos += 2
+				continue
+			}
+			switch {
+			case c == '(':
+				depth++
+			case c == ')':
+				if depth == 0 {
+					goto scanTitle
+				}
+				depth--
+			case c == ' ' || c == '\t':
+				goto scanTitle
+			}
+			pos++
+		}
+	scanTitle:
+		target = s[start:pos]
+	}
+	var quote byte
+	for pos < len(s) {
+		c := s[pos]
+		if quote != 0 {
+			if c == '\\' && pos+1 < len(s) {
+				pos += 2
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			pos++
+			continue
+		}
+		switch c {
+		case ' ', '\t':
+			pos++
+		case '"', '\'':
+			quote = c
+			pos++
+		case '(':
+			depth := 1
+			pos++
+			for pos < len(s) && depth > 0 {
+				if s[pos] == '\\' && pos+1 < len(s) {
+					pos += 2
+					continue
+				}
+				if s[pos] == '(' {
+					depth++
+				} else if s[pos] == ')' {
+					depth--
+				}
+				pos++
+			}
+		case ')':
+			return target, pos + 1, true
+		default:
+			return "", 0, false
+		}
+	}
+	return "", 0, false
 }
