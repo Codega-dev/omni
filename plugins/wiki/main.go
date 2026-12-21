@@ -103,14 +103,18 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
@@ -119,6 +123,29 @@ import (
 var vocabulary string
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "render-pdf" {
+		debug.SetMemoryLimit(1 << 30)
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 256*1024*1024+1))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if len(data) > 256*1024*1024 {
+			log.Fatal("pdf: input exceeds 256 MiB")
+		}
+		var doc pdf.Document
+		if err := json.Unmarshal(data, &doc); err != nil {
+			log.Fatal(err)
+		}
+		out, err := pdf.Build(doc)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if _, err := os.Stdout.Write(out); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	repoAnchor = plugin.RepoDirFromArgs(os.Args[1:])
 
 	// Non-secret config first: ini file or hardcoded dev defaults.
