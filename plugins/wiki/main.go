@@ -59,6 +59,7 @@
 //	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
 //	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
+//	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
 // beside the plugin (pages/) — real glimmer files garnish designs and
