@@ -5,7 +5,10 @@ go 1.25.0
 replace example.com/omni => ../..
 
 replace github.com/ricochet2200/glimmer => ../../../glimmer
-replace github.com/ricochet2200/ariadne => ../../ariadne
+
+// glimmer needs ariadne, which has no tag yet: it sits beside glimmer.
+replace github.com/ricochet2200/ariadne => ../../../ariadne
+
 require (
 	example.com/omni v0.0.0-00010101000000-000000000000
 	github.com/ricochet2200/glimmer v0.0.0

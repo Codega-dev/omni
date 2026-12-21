@@ -1,6 +1,8 @@
 package pdf
 
 import (
+	"strings"
+
 	"github.com/ricochet2200/glimmer/editors"
 )
 
@@ -18,8 +20,10 @@ type langWords struct {
 	SigDate          string
 }
 
+// wordsFor is the table for a language tag such as "de" or "de-AT".
 func wordsFor(lang string) langWords {
-	switch lang {
+	primary, _, _ := strings.Cut(strings.ReplaceAll(strings.ToLower(lang), "_", "-"), "-")
+	switch primary {
 	case "de":
 		return langWords{
 			Contents:         "Inhalt",

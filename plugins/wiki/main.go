@@ -103,13 +103,10 @@ package main
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -123,24 +120,9 @@ import (
 var vocabulary string
 
 func main() {
-	if len(os.Args) >= 2 && os.Args[1] == "render-pdf" {
-		debug.SetMemoryLimit(1 << 30)
-		data, err := io.ReadAll(io.LimitReader(os.Stdin, 256*1024*1024+1))
-		if err != nil {
-			log.Fatal(err)
-		}
-		if len(data) > 256*1024*1024 {
-			log.Fatal("pdf: input exceeds 256 MiB")
-		}
-		var doc pdf.Document
-		if err := json.Unmarshal(data, &doc); err != nil {
-			log.Fatal(err)
-		}
-		out, err := pdf.Build(doc)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if _, err := os.Stdout.Write(out); err != nil {
+	// A render child draws one document and reads no configuration.
+	if len(os.Args) == 2 && os.Args[1] == pdf.ChildCommand {
+		if err := pdf.Child(os.Stdin, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 		return

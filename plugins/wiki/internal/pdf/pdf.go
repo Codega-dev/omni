@@ -1,29 +1,22 @@
 // Package pdf draws wiki pages as a branded PDF book.
 //
 // The package knows nothing of git, drafts or omni: a caller builds a
-// Document from whatever source it has and asks Build to render it in
-// this process, or Render to render it in a child process.
+// Document from whatever source it has and asks Render to draw it in a child
+// process, or Build to draw it in this one.
+//
+// **invariant:** the package never reads the clock, a file or the network on
+// behalf of a document. The year, the dates and every picture come from the
+// Document, so equal Documents give equal bytes.
 package pdf
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
-	"fmt"
-	"image"
 	"image/color"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
-	"io"
-	"os"
-	"os/exec"
 	"strconv"
 	"strings"
-	"unicode"
 	"sync"
-	"time"
 
+	"github.com/ricochet2200/glimmer/canvas"
 	"github.com/ricochet2200/glimmer/core"
 	"github.com/ricochet2200/glimmer/editors"
 	"github.com/ricochet2200/glimmer/print"
@@ -32,6 +25,9 @@ import (
 	"github.com/ricochet2200/glimmer/theme"
 	"github.com/ricochet2200/glimmer/themes"
 )
+
+// contentsDepth is the deepest heading level listed in the contents.
+const contentsDepth = 2
 
 // Fact is one labelled line of the cover.
 type Fact struct {
@@ -47,124 +43,113 @@ type Signature struct {
 	Date    string `json:"date"`
 }
 
-// Brand is whose document it is.
+// Brand is whose document it is. Every field is optional.
 type Brand struct {
-	Name         string     `json:"name"`
-	LegalName    string     `json:"legal_name"`
-	Website      string     `json:"website"`
-	Confidential string     `json:"confidential"`
-	Logo         []byte     `json:"logo"`
-	Mark         []byte     `json:"mark"`
-	Cover        color.RGBA `json:"cover"`
-	Accent       color.RGBA `json:"accent"`
+	Name         string `json:"name"`
+	LegalName    string `json:"legal_name"`
+	Website      string `json:"website"`
+	Confidential string `json:"confidential"`
+	// Logo and Mark are picture files (PNG, JPEG or GIF).
+	Logo   []byte     `json:"logo"`
+	Mark   []byte     `json:"mark"`
+	Cover  color.RGBA `json:"cover"`
+	Accent color.RGBA `json:"accent"`
 }
 
 // Page is one page of the document.
 type Page struct {
-	Level    int         `json:"level"`
-	Title    string      `json:"title"`
-	Place    string      `json:"place"`
+	// Level is the depth of the page's title heading, 1 to 6.
+	Level int    `json:"level"`
+	Title string `json:"title"`
+	// Place is the page's path as links address it, such as
+	// "guides/boarding.md". Relative links on the page resolve from it.
+	Place string `json:"place"`
+	// Markdown is the page's text with its front matter already removed.
 	Markdown string      `json:"markdown"`
 	Signed   []Signature `json:"signed"`
-	NewSheet bool        `json:"new_sheet"`
+	// NewSheet starts the page on a fresh sheet.
+	NewSheet bool `json:"new_sheet"`
 }
 
 // Document is everything Build needs to draw.
 type Document struct {
-	Title       string            `json:"title"`
-	Description string            `json:"description"`
-	Language    string            `json:"language"`
-	Brand       Brand             `json:"brand"`
-	Year        any               `json:"year"`
-	Facts       []Fact            `json:"facts"`
-	Draft       bool              `json:"draft"`
-	Stamp       string            `json:"stamp"`
-	Numbered    bool              `json:"numbered"`
-	Pages       []Page            `json:"pages"`
-	Images      map[string][]byte `json:"images"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	// Language picks the words the document adds: en, de, fr, es, it or pt.
+	// Any other value uses English.
+	Language string `json:"language"`
+	Brand    Brand  `json:"brand"`
+	// Year is the year of the legal line.
+	Year  int    `json:"year"`
+	Facts []Fact `json:"facts"`
+	// Draft leaves the signature tables out and marks every sheet as a draft.
+	Draft bool `json:"draft"`
+	// Stamp, when set, is printed with the facts on the cover.
+	Stamp string `json:"stamp"`
+	// Numbered numbers the top-level sections.
+	Numbered bool   `json:"numbered"`
+	Pages    []Page `json:"pages"`
+	// Images holds every picture the pages show, by the address written in
+	// the markdown.
+	Images map[string][]byte `json:"images"`
 }
 
-// encodedImage wraps encoded picture bytes and decodes them only when
-// pixels are asked for.
-type encodedImage struct {
-	data []byte
+// buildMu guards the theme and the UI scale, which are global in a process.
+var buildMu sync.Mutex
 
-	mu        sync.Mutex
-	decoded   bool
-	img       image.Image
-	decodeErr error
-}
-
-func newEncodedImage(data []byte) image.Image {
-	if len(data) == 0 {
-		return nil
-	}
-	return &encodedImage{data: data}
-}
-
-func (e *encodedImage) EncodedData() []byte { return e.data }
-
-func (e *encodedImage) decode() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.decoded {
-		return
-	}
-	e.decoded = true
-	if len(e.data) == 0 {
-		return
-	}
-	img, _, err := image.Decode(bytes.NewReader(e.data))
-	if err != nil {
-		e.decodeErr = err
-		return
-	}
-	e.img = img
-}
-
-func (e *encodedImage) Bounds() image.Rectangle {
-	e.decode()
-	if e.img == nil {
-		return image.Rectangle{}
-	}
-	return e.img.Bounds()
-}
-
-func (e *encodedImage) ColorModel() color.Model {
-	e.decode()
-	if e.img == nil {
-		return color.RGBAModel
-	}
-	return e.img.ColorModel()
-}
-
-func (e *encodedImage) At(x, y int) color.Color {
-	e.decode()
-	if e.img == nil {
-		return color.Transparent
-	}
-	return e.img.At(x, y)
-}
-
-// renderSem serialises child processes: only one at a time.
-var renderSem = make(chan struct{}, 1)
-
-// Build draws doc as a PDF in this process.
+// Build draws doc as a PDF on Letter sheets in this process.
+//
+// It sets glimmer's global theme and UI scale and leaves them set, so a
+// process that draws a screen calls Render instead.
+//
+// **Ensures:** equal Documents give equal bytes. A picture that is missing or
+// cannot be read prints its alternative text.
 func Build(doc Document) ([]byte, error) {
+	buildMu.Lock()
+	defer buildMu.Unlock()
+
+	// Paper is built at the current UI scale, so the scale is set first.
 	render.SetUIScale(themes.PrintScale)
 	theme.SetTheme(themes.Paper(themes.LightTokens()))
 
 	lang := wordsFor(doc.Language)
+	pictures := newPictures(doc.Images)
+	flavor := editors.MarkdownFlavor{OnLoadImage: pictures.load}
 
-	brand := book.Brand{
-		Name:         doc.Brand.Name,
-		LegalName:    doc.Brand.LegalName,
-		Website:      doc.Brand.Website,
-		Confidential: doc.Brand.Confidential,
-		Logo:         newEncodedImage(doc.Brand.Logo),
-		Mark:         newEncodedImage(doc.Brand.Mark),
-		Cover:        doc.Brand.Cover,
-		Accent:       doc.Brand.Accent,
+	// Every page is prepared before any is drawn: a link may lead to a heading
+	// of a later page.
+	pages := make([]preparedPage, len(doc.Pages))
+	links := newLinkIndex(doc.Pages)
+	var contents []book.Entry
+	for i, pg := range doc.Pages {
+		p := preparePage(flavor, pictures, pg, i)
+		pages[i] = p
+		for _, h := range editors.PrintOutline(p.root, p.name) {
+			links.addHeading(h.Place)
+			if h.Level <= contentsDepth {
+				contents = append(contents, book.Entry{Level: h.Level, Title: h.Title, Place: h.Place})
+			}
+		}
+	}
+
+	var blocks []core.Widget
+	for _, p := range pages {
+		opts := editors.PrintOptions{
+			Name:         p.name,
+			NewPage:      p.page.NewSheet,
+			OutlineLevel: 1,
+			Callouts:     lang.Callouts,
+			Link:         links.resolver(p.name),
+		}
+		blocks = append(blocks, editors.PrintBlocks(p.root, flavor, opts)...)
+
+		if len(p.page.Signed) > 0 && !doc.Draft {
+			signed := flavor.Parse(signatureMarkdown(p.page.Signed, lang, clampLevel(p.level+1)))
+			blocks = append(blocks, editors.PrintBlocks(signed, flavor, editors.PrintOptions{
+				Name:     p.name + "#/signed",
+				Callouts: lang.Callouts,
+			})...)
+		}
 	}
 
 	facts := make([]book.Fact, 0, len(doc.Facts)+1)
@@ -172,346 +157,78 @@ func Build(doc Document) ([]byte, error) {
 		facts = append(facts, book.Fact{Label: f.Label, Value: f.Value})
 	}
 	if doc.Stamp != "" {
-		facts = append(facts, book.Fact{Label: "", Value: doc.Stamp})
-	}
-
-	pagePlaces := map[string]string{}
-	for _, pg := range doc.Pages {
-		if pg.Place != "" {
-			pagePlaces[pg.Place] = pg.Place
-		}
-		if pg.Title != "" {
-			pagePlaces[pg.Title] = pg.Place
-		}
-	}
-
-	flavor := editors.MarkdownFlavor{
-		OnLoadImage: func(url string) image.Image {
-			if b, ok := doc.Images[url]; ok {
-				return newEncodedImage(b)
-			}
-			return nil
-		},
-	}
-
-	var allPages []core.Widget
-	var contents []book.Entry
-
-	for _, pg := range doc.Pages {
-		titleLevel := pg.Level
-		if titleLevel < 1 {
-			titleLevel = 1
-		}
-		if titleLevel > 6 {
-			titleLevel = 6
-		}
-
-		d := flavor.Parse(pg.Markdown)
-
-		// Drop a first heading that repeats the title.
-		if len(d.Children()) > 0 {
-			if p, ok := d.Children()[0].(*editors.ParagraphNode); ok {
-				if hl, _ := p.Attr("headerLevel").(int); hl > 0 {
-					if normalizeText(paragraphText(p)) == normalizeText(pg.Title) {
-						d.RemoveChildAt(0)
-					}
-				}
-			}
-		}
-
-		shiftHeadings(d, titleLevel)
-
-		titlePara := editors.NewParagraphNode()
-		titlePara.SetAttr("headerLevel", titleLevel)
-		titlePara.AppendChild(editors.NewTextRunNode(pg.Title))
-		d.InsertChildAt(0, titlePara)
-
-		place := pg.Place
-		opts := editors.PrintOptions{
-			Name:         pg.Place,
-			NewPage:      pg.NewSheet,
-			OutlineLevel: 1,
-			Callouts:     lang.Callouts,
-			Link: func(href string) (string, string) {
-				t := core.ClassifyLink(href)
-				if t.Kind == core.LinkExternal {
-					return href, ""
-				}
-				if t.Kind == core.LinkAnchor {
-					frag := anchorFragment(href)
-					if frag == "" {
-						return "", ""
-					}
-					return "", place + "#" + slugifyHeading(frag)
-				}
-				base := href
-				frag := ""
-				if i := strings.Index(href, "#"); i >= 0 {
-					base = href[:i]
-					frag = href[i:]
-				}
-				if targetPlace, ok := pagePlaces[strings.TrimSpace(base)]; ok {
-					if frag != "" {
-						f := strings.TrimPrefix(frag, "#")
-						if f != "" {
-							return "", targetPlace + "#" + slugifyHeading(f)
-						}
-					}
-					return "", targetPlace
-				}
-				return "", ""
-			},
-		}
-
-		blocks := editors.PrintBlocks(d, flavor, opts)
-
-		if len(pg.Signed) > 0 && !doc.Draft {
-			sigMD := buildSignatureMarkdown(pg, lang, titleLevel+1)
-			sigDoc := flavor.Parse(sigMD)
-			sigBlocks := editors.PrintBlocks(sigDoc, flavor, editors.PrintOptions{
-				Name:         "",
-				NewPage:      false,
-				OutlineLevel: 0,
-				Callouts:     lang.Callouts,
-				Link:         opts.Link,
-			})
-			blocks = append(blocks, sigBlocks...)
-		}
-
-		allPages = append(allPages, blocks...)
-
-		for _, h := range editors.PrintOutline(d, pg.Place) {
-			contents = append(contents, book.Entry{Level: h.Level, Title: h.Title, Place: h.Place})
-		}
-	}
-
-	year := yearString(doc.Year)
-
-	note := ""
-	if doc.Draft {
-		note = lang.Draft
+		facts = append(facts, book.Fact{Value: doc.Stamp})
 	}
 
 	bk := book.Book{
 		Title:       doc.Title,
 		Description: doc.Description,
-		Brand:       brand,
-		Facts:       facts,
-		Year:        year,
-		Note:        note,
-		Contents:    contents,
-		Numbered:    doc.Numbered,
-		Pages:       allPages,
-		Words: book.Words{
-			Contents: lang.Contents,
-			Page:     lang.Page,
-			Legal:    lang.Legal,
+		Brand: book.Brand{
+			Name:         doc.Brand.Name,
+			LegalName:    doc.Brand.LegalName,
+			Website:      doc.Brand.Website,
+			Confidential: doc.Brand.Confidential,
+			Logo:         readPicture(doc.Brand.Logo),
+			Mark:         readPicture(doc.Brand.Mark),
+			Cover:        doc.Brand.Cover,
+			Accent:       doc.Brand.Accent,
 		},
+		Facts:    facts,
+		Contents: contents,
+		Numbered: doc.Numbered,
+		Pages:    blocks,
+		Words:    book.Words{Contents: lang.Contents, Page: lang.Page, Legal: lang.Legal},
+		Info:     canvas.PDFInfo{Title: doc.Title, Subject: doc.Description},
+	}
+	if doc.Year > 0 {
+		bk.Year = strconv.Itoa(doc.Year)
+	}
+	if doc.Draft {
+		bk.Note = lang.Draft
 	}
 
 	letter, k := print.Letter(), themes.PrintScale
-	spec := print.PageSpec{
+	sheets, err := bk.Render(print.PageSpec{
 		PageW:  letter.PageW * k,
 		PageH:  letter.PageH * k,
 		DPI:    themes.PrintDPI,
 		Margin: render.Box{Left: 64 * k, Right: 64 * k, Top: 40 * k, Bottom: 36 * k},
-	}
-
-	pdfDoc, err := bk.Render(spec)
+	})
 	if err != nil {
 		return nil, err
 	}
 	var buf bytes.Buffer
-	if err := print.WriteVectorPDF(&buf, pdfDoc); err != nil {
+	if err := print.WriteVectorPDF(&buf, sheets); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
 }
 
-// Render runs Build in a child process.
-func Render(ctx context.Context, doc Document) ([]byte, error) {
-	select {
-	case renderSem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	defer func() { <-renderSem }()
-
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-
-	data, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > 256*1024*1024 {
-		return nil, fmt.Errorf("pdf: input exceeds 256 MiB")
-	}
-
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.CommandContext(ctx, exe, "render-pdf")
-	cmd.Env = []string{}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	go func() {
-		stdin.Write(data)
-		stdin.Close()
-	}()
-	out, err := io.ReadAll(stdout)
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if waitErr != nil {
-		return nil, fmt.Errorf("pdf: render failed: %v: %s", waitErr, stderr.String())
-	}
-	return out, nil
-}
-
-// --- helpers ---
-
-func normalizeText(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
-func paragraphText(p *editors.ParagraphNode) string {
+// signatureMarkdown is the section that ends a signed page.
+func signatureMarkdown(signed []Signature, lang langWords, level int) string {
 	var b strings.Builder
-	for _, c := range p.Children() {
-		b.WriteString(c.Text())
+	row := func(cells ...string) {
+		b.WriteString("|")
+		for _, c := range cells {
+			b.WriteString(" " + escapeCell(c) + " |")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(strings.Repeat("#", level) + " " + lang.SignatureHeading + "\n\n")
+	row(lang.SigName, lang.SigTitle, lang.SigMeaning, lang.SigDate)
+	b.WriteString("| --- | --- | --- | --- |\n")
+	for _, s := range signed {
+		row(s.Name, s.Title, s.Meaning, s.Date)
 	}
 	return b.String()
 }
 
-func shiftHeadings(n editors.Node, by int) {
-	if p, ok := n.(*editors.ParagraphNode); ok {
-		if hl, ok := p.Attr("headerLevel").(int); ok && hl > 0 {
-			nl := hl + by
-			if nl > 6 {
-				nl = 6
-			}
-			if nl < 1 {
-				nl = 1
-			}
-			p.SetAttr("headerLevel", nl)
-		}
-	}
-	for _, c := range n.Children() {
-		shiftHeadings(c, by)
-	}
-}
+// cellEscapes keeps a signer's text from being read as markdown.
+var cellEscapes = strings.NewReplacer(
+	"\r", " ", "\n", " ",
+	`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "~", `\~`,
+	"[", `\[`, "]", `\]`, "<", `\<`, ">", `\>`, "!", `\!`,
+	"|", `\|`, "&", `\&`,
+)
 
-func anchorFragment(s string) string {
-	frag := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#"))
-	if frag == "" {
-		return ""
-	}
-	// url unescape best effort
-	return frag
-}
-
-func slugifyHeading(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		switch {
-		case r == ' ':
-			b.WriteByte('-')
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-			b.WriteRune(r)
-		default:
-			// keep unicode letters/digits
-			if (r >= 'a' && r <= 'z') == false {
-				// fall through handled below
-			}
-		}
-	}
-	// redo with unicode awareness
-	var b2 strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		switch {
-		case r == ' ':
-			b2.WriteByte('-')
-		case isLetterOrDigit(r) || r == '-' || r == '_':
-			b2.WriteRune(r)
-		}
-	}
-	return b2.String()
-}
-
-func isLetterOrDigit(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-func yearString(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case int:
-		return strconv.Itoa(t)
-	case int8:
-		return strconv.Itoa(int(t))
-	case int16:
-		return strconv.Itoa(int(t))
-	case int32:
-		return strconv.Itoa(int(t))
-	case int64:
-		return strconv.FormatInt(t, 10)
-	case float64:
-		return strconv.Itoa(int(t))
-	case float32:
-		return strconv.Itoa(int(t))
-	case string:
-		return t
-	default:
-		return fmt.Sprintf("%v", t)
-	}
-}
-
-func buildSignatureMarkdown(pg Page, lang langWords, level int) string {
-	if level < 1 {
-		level = 1
-	}
-	if level > 6 {
-		level = 6
-	}
-	cols := []string{lang.SigName, lang.SigTitle, lang.SigMeaning, lang.SigDate}
-	var b strings.Builder
-	b.WriteString("\n\n")
-	b.WriteString(strings.Repeat("#", level))
-	b.WriteString(" ")
-	b.WriteString(lang.SignatureHeading)
-	b.WriteString("\n\n")
-	b.WriteString("| " + strings.Join(cols, " | ") + " |\n")
-	sep := make([]string, len(cols))
-	for i := range sep {
-		sep[i] = "---"
-	}
-	b.WriteString("| " + strings.Join(sep, " | ") + " |\n")
-	for _, s := range pg.Signed {
-		cells := []string{escapeCell(s.Name), escapeCell(s.Title), escapeCell(s.Meaning), escapeCell(s.Date)}
-		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
-	}
-	return b.String()
-}
-
-func escapeCell(s string) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "|", "\\|")
-	return s
-}
-
-// ensure imports used
+func escapeCell(s string) string { return cellEscapes.Replace(s) }
