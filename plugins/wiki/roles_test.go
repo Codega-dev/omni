@@ -47,6 +47,9 @@ func wikiRoles(t *testing.T) (map[string]map[string]bool, []string) {
 	for _, h := range (&server{}).handlers() {
 		announced = append(announced, h.name)
 	}
+	for _, sp := range wikiToolSpecs() {
+		announced = append(announced, sp.Name)
+	}
 	tmpls, err := plugin.LoadRoles("roles.txt")
 	if err != nil {
 		t.Fatal(err)

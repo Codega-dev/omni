@@ -55,6 +55,8 @@
 //	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
 //	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
 //	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
+//	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
+//	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
 // beside the plugin (pages/) — real glimmer files garnish designs and
@@ -225,6 +227,7 @@ func main() {
 	for _, h := range srv.handlers() {
 		p.Handle(h.name, h.fn)
 	}
+	registerWikiTools(p, srv)
 
 	// Refresh strategy by backend — both event-driven, neither polls. Reload
 	// is incremental, so an event only downloads the file that changed.

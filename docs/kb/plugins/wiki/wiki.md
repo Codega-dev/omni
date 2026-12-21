@@ -290,6 +290,26 @@ plugin for storage, with the server authenticating the hop.
   page, already? }`: the caller takes back their own signature.
 - `wiki.refresh {}` — rebuild from the backend now.
 
+## Model tools
+
+The plugin also advertises model-facing tools on `/mcp` (listed as
+`wiki_find_pages` and `wiki_get_page`). They read the default branch only and
+print page links in the form `/<slug>`.
+
+- `wiki.find_pages { query (required), k? }` — find pages whose title or slug
+  contains `query` (case-insensitive). Title matches are listed first, then
+  slug-only matches, each group sorted by slug; hidden pages are left out;
+  `k` defaults to 10 and is capped at 25. Output is plain text, one line per
+  page: `N. [<title>](/<slug>) — `<path>`` (a blank title falls back to the
+  slug). Returns `No wiki page title or path matches "<query>".` when nothing
+  matches.
+- `wiki.get_page { slug | path }` — read one page as text: `# <title>`, a
+  blank line, `Page link: [<title>](/<slug>)`, a blank line, then the page
+  body as stored. A slug copied from a link is normalised (spaces, `#fragment`,
+  leading `/`, trailing `/`, trailing `.md` are stripped); a folder link
+  (`setup`) reads `setup/_index`. Hidden pages are readable. An unknown slug is
+  an error.
+
 There is no API key to manage: the plugin runs on the server's host and
 takes an ephemeral key from the loopback-only `/plugin/bootstrap`
 endpoint at startup.
