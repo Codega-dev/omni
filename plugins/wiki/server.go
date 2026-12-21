@@ -37,6 +37,12 @@ type server struct {
 	src          backend.ContentSource
 	searchClient *searchClient // nil if WIKI_SEARCH_REPO_ID is "-"
 
+	// callerBearer names the token a request made under ctx carries: the
+	// delegated caller token under plugin.AsCaller, the plugin's own key
+	// otherwise. main sets it to p.Client.Bearer. Nil makes wiki.search
+	// refuse rather than send an unauthenticated request.
+	callerBearer func(ctx context.Context) string
+
 	// gitAt opens a draft-capable source bound to worktree for draft-aware
 	// reads and comments. Nil on the server backend.
 	gitAt func(worktree string) (draftStore, error)
@@ -743,7 +749,21 @@ func (c *searchClient) delete(ctx context.Context, slug string) error {
 	}, nil)
 }
 
+// query runs one search.query against the search plugin. The caller decides
+// whose principal runs it: bearer is the token the Authorization header
+// carries, so a search on a person's behalf passes their delegated token and
+// sees only what they may see.
+func (c *searchClient) query(ctx context.Context, bearer string, body, result any) error {
+	return c.callWith(ctx, bearer, "search.query", body, result)
+}
+
 func (c *searchClient) call(ctx context.Context, handler string, body, result any) error {
+	return c.callWith(ctx, c.apiKey, handler, body, result)
+}
+
+// callWith posts one handler call to the search plugin under bearer, the token
+// the Authorization header carries.
+func (c *searchClient) callWith(ctx context.Context, bearer, handler string, body, result any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("wiki: search call encode: %w", err)
@@ -754,7 +774,7 @@ func (c *searchClient) call(ctx context.Context, handler string, body, result an
 		return fmt.Errorf("wiki: search call build: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("wiki: search %s: %w", handler, err)

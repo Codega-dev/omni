@@ -57,6 +57,9 @@
 //	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
 //	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
 //	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
+//	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
+//	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
+//	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
 //
 // Card and page views (drafts, history) are <kind>.glimmer.go files
 // beside the plugin (pages/) — real glimmer files garnish designs and
@@ -203,6 +206,10 @@ func main() {
 	}
 
 	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}}
+	// wiki.search runs as the caller: hand-built search requests carry the
+	// token Bearer chooses for their context, the caller's delegated token
+	// under plugin.AsCaller.
+	srv.callerBearer = p.Client.Bearer
 	if cfg.Backend == "git" {
 		endpoint, apiKey := creds.Endpoint, creds.APIKey
 		srv.gitAt = func(worktree string) (draftStore, error) {
@@ -241,6 +248,7 @@ func main() {
 	for _, h := range srv.handlers() {
 		p.Handle(h.name, h.fn)
 	}
+	registerWikiTools(p, srv)
 
 	// Refresh strategy by backend — both event-driven, neither polls. Reload
 	// is incremental, so an event only downloads the file that changed.

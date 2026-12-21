@@ -333,6 +333,43 @@ plugin for storage, with the server authenticating the hop.
    1 day. The sweep needs the `delete files` grant.
 - `wiki.refresh {}` — rebuild from the backend now.
 
+## Model tools
+
+The plugin also advertises model-facing tools on `/mcp` (listed as
+`wiki_find_pages`, `wiki_get_page` and `wiki_search`). The first two read the
+default branch only and print page links in the form `/<slug>`.
+
+- `wiki.find_pages { query (required), k? }` — find pages whose title or slug
+  contains `query` (case-insensitive). Title matches are listed first, then
+  slug-only matches, each group sorted by slug; hidden pages are left out;
+  `k` defaults to 10 and is capped at 25. Output is plain text, one line per
+  page: `N. [<title>](/<slug>) — `<path>`` (a blank title falls back to the
+  slug). Returns `No wiki page title or path matches "<query>".` when nothing
+  matches.
+- `wiki.get_page { slug | path }` — read one page as text: `# <title>`, a
+  blank line, `Page link: [<title>](/<slug>)`, a blank line, then the page
+  body as stored. A slug copied from a link is normalised (spaces, `#fragment`,
+  leading `/`, trailing `/`, trailing `.md` are stripped); a folder link
+  (`setup`) reads `setup/_index`. Hidden pages are readable. An unknown slug is
+  an error.
+- `wiki.search { query (required), k?, mode? }` — search the wiki's indexed
+  pages with the search plugin's hybrid retrieval, over the wiki repository
+  only (`allowed_repos` names the repository the plugin indexes into, so the
+  model need not know its id). `k` defaults to 8 and is capped at 20; `mode` is
+  `hybrid` (the default), `semantic`, `text` or `filename`, and anything else is
+  an error. It **runs as the caller**: the request carries the person's
+  delegated token, never the plugin's own key, so the person needs their own
+  grant to invoke `search.query` and sees only what they may see. A request with
+  no caller token — a plugin caller, a server dispatch — is refused `NOT_ALLOWED`
+  without sending anything, and `WIKI_SEARCH_REPO_ID = "-"` (no search client)
+  is reported as a configuration error. The text lists each hit as
+  `### <rank>. <breadcrumb>`, then `Page link: [<same label>](<url>)`, then the
+  excerpt, then a `Read a whole page with wiki_get_page {"slug": ...}` pointer
+  for the top hit, and **ends with the search plugin's own `## Sources` list**
+  (`results_glfm`) passed through verbatim, so the consumer renders the same
+  citations it renders for `search_find`. Zero hits answer
+  `No wiki page matches "<query>".` with no sources section.
+
 There is no API key to manage: the plugin runs on the server's host and
 takes an ephemeral key from the loopback-only `/plugin/bootstrap`
 endpoint at startup.

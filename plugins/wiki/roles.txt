@@ -12,6 +12,11 @@
 # block marked below grants editors exactly the publisher handlers; to
 # narrow, give the chosen people wiki_publisher, delete the block and
 # re-enable the module for each group.
+#
+# wiki.search is a model tool, not a handler: every role holds it
+# explicitly because the model tools are named one by one. It runs the
+# search plugin as the caller, so the person still needs their own grant
+# to invoke search.query.
 
 [wiki_reader]
 invoke wiki.tree
@@ -31,6 +36,9 @@ invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.views.describe
 invoke wiki.image.read
+invoke wiki.find_pages
+invoke wiki.get_page
+invoke wiki.search
 
 [wiki_editor]
 invoke wiki.tree
@@ -60,6 +68,9 @@ invoke wiki.signatures.request
 invoke wiki.signatures.unrequest
 invoke wiki.image.read
 invoke wiki.image.save
+invoke wiki.find_pages
+invoke wiki.get_page
+invoke wiki.search
 # BEGIN editors-also-publish (day-one decision; delete to narrow)
 invoke wiki.draft.publish
 invoke wiki.draft.discard_any
@@ -68,3 +79,6 @@ invoke wiki.can_publish
 
 [wiki_publisher]
 invoke wiki.*
+invoke wiki.find_pages
+invoke wiki.get_page
+invoke wiki.search
