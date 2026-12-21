@@ -18,6 +18,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
+	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
@@ -55,6 +56,12 @@ type server struct {
 
 	// pdfs stores drawn PDFs in a group's file storage.
 	pdfs pdfStore
+
+	// drawPDF draws a document; nil is pdf.Render, in a child process.
+	drawPDF func(context.Context, pdf.Document) ([]byte, error)
+
+	// pdfSizes holds the pdfSize of stored PDFs by group and file id.
+	pdfSizes sync.Map
 
 	// brand is the configured brand for printed documents.
 	brand brand.Brand

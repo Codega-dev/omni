@@ -26,6 +26,10 @@
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
 //	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
+//	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang? }
+//	                                                     -> { file_id, name, pages, bytes, partial, left_out }
+//	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
+//	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
 //	                                                     signatures: {needed, waiting, people, any_of?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the

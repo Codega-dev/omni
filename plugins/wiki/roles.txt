@@ -23,7 +23,6 @@ invoke wiki.tree
 invoke wiki.page
 invoke wiki.pdf
 invoke wiki.pdf.outline
-invoke wiki.pdf
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
