@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
+	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
@@ -50,6 +52,15 @@ type server struct {
 	// files reads Files uploads for image saves. Nil when the plugin has no
 	// Files access; image.save reports that instead of nil-dereferencing.
 	files fileStore
+
+	// pdfs stores drawn PDFs in a group's file storage.
+	pdfs pdfStore
+
+	// brand is the configured brand for printed documents.
+	brand brand.Brand
+
+	// scope describes the repository's language folders.
+	scope sign.Scope
 
 	// imgGit writes images into drafts. Nil on the server backend.
 	imgGit imageGit

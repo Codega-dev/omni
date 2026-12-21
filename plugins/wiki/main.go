@@ -205,7 +205,7 @@ func main() {
 		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
 	}
 
-	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, brand: cfg.Brand, scope: cfg.SignScope}
 	// wiki.search runs as the caller: hand-built search requests carry the
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.
@@ -335,6 +335,8 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.inbound", s.inbound},
 		{"wiki.image.read", s.imageRead},
 		{"wiki.image.save", s.imageSave},
+		{"wiki.pdf", s.pdf},
+		{"wiki.pdf.outline", s.pdfOutline},
 		{"wiki.drafts.list", s.draftsList},
 		{"wiki.draft.details", s.draftDetails},
 		{"wiki.draft.assign", s.draftAssign},
