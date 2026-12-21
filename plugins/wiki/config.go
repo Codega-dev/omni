@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"path"
 	"strings"
 
+	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni/plugin"
 )
@@ -53,8 +55,8 @@ func wikiBases() []string {
 // Config is the validated runtime configuration.
 //
 // Separation rule: every field comes from the config file (or a hardcoded
-// default) — never from the environment. There are no secrets in the wiki
-// plugin.
+// default), or from the brand folder that file names — never from the
+// environment. There are no secrets in the wiki plugin.
 type Config struct {
 	Endpoint     string
 	Backend      string
@@ -64,6 +66,12 @@ type Config struct {
 	// means for signatures. The zero SignScope covers every page.
 	LanguageFolders string
 	SignScope       sign.Scope
+	// BrandDir is WIKI_BRAND_DIR as written: the folder holding brand.json and
+	// its pictures, or empty for no brand.
+	BrandDir string
+	// Brand is the brand loaded from BrandDir. It is the zero Brand when
+	// BrandDir is unset or its folder could not be read.
+	Brand brand.Brand
 }
 
 // loadWikiConfig reads the config file and applies dev defaults. A non-empty
@@ -103,6 +111,19 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if err != nil {
 		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_LANGUAGE_FOLDERS: %v", err)
 	}
+	brandDir := get("WIKI_BRAND_DIR")
+	var loadedBrand brand.Brand
+	if brandDir != "" {
+		b, err := brand.Load(brandDir)
+		if err != nil {
+			// A brand folder is optional decoration: a fault is logged once
+			// and the plugin goes on with no brand, never registering as
+			// unconfigured.
+			log.Printf("wiki plugin: WIKI_BRAND_DIR: %v — continuing with no brand", err)
+		} else {
+			loadedBrand = b
+		}
+	}
 	return Config{
 		Endpoint:        endpoint,
 		Backend:         backend,
@@ -110,6 +131,8 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		SearchRepoID:    searchRepoID,
 		LanguageFolders: folders,
 		SignScope:       scope,
+		BrandDir:        brandDir,
+		Brand:           loadedBrand,
 	}, ""
 }
 
@@ -171,7 +194,24 @@ func declareConfig(p *plugin.Plugin, cfg Config) error {
 // TestDeclareValues_MatchIniSchema instead of silently ignoring saves.
 func configSchema() ([]plugin.ConfigField, error) {
 	files := plugin.ResolveIniFiles(wikiConfigProd, wikiOverlayPaths, nil, wikiBases())
-	return plugin.ParseIniSchema(files.Schema, plugin.WithRestartDefault(true))
+	fields, err := plugin.ParseIniSchema(files.Schema, plugin.WithRestartDefault(true))
+	if err != nil {
+		return nil, err
+	}
+	// WIKI_BRAND_DIR is optional and empty by default; declare it here when
+	// the shipped ini does not carry it yet.
+	for _, f := range fields {
+		if f.Name == "WIKI_BRAND_DIR" {
+			return fields, nil
+		}
+	}
+	return append(fields, plugin.ConfigField{
+		Name:            "WIKI_BRAND_DIR",
+		Label:           "Brand folder",
+		Type:            plugin.ConfigString,
+		Doc:             "Folder holding brand.json and up to two PNG pictures for printed documents. Leave empty for no brand.",
+		RestartRequired: true,
+	}), nil
 }
 
 // declareValues maps the running Config onto the schema's value wire form.
@@ -186,5 +226,6 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_SEARCH_REPO_ID": cfg.SearchRepoID,
 
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
+		"WIKI_BRAND_DIR":        cfg.BrandDir,
 	}
 }

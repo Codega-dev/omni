@@ -172,6 +172,55 @@ keys like everything else. A tunable that only exists as an env var is a
 review failure: it is uneditable from the UI, invisible to validation, and
 lost on the next rebuild of the environment.
 
+### Wiki brand folder
+
+The wiki plugin reads the brand of printed documents from an optional folder,
+set by its config key `WIKI_BRAND_DIR` (in `/etc/omni/wiki-plugin.ini` or the
+plugins page). Unset means no brand. A folder fault is logged once with its
+reason and the plugin keeps running with no brand.
+
+The folder holds a `brand.json` file and up to two PNG pictures it names.
+Every key of `brand.json` is optional, and an unknown key is an error:
+
+| Key | Meaning |
+|---|---|
+| `name` | The short name of the organisation. |
+| `legal_name` | The full name in the legal line, e.g. `Harbour Ferry Company Ltd`. |
+| `website` | The website, printed as written. |
+| `confidential` | An object from language code to text. The notice of the requested language is used, else `en`, else nothing. |
+| `logo` | File name in the folder of the PNG at the head of the cover. |
+| `mark` | File name in the folder of the PNG beside the title in the running header. |
+| `colors` | An object with `cover` and `accent`, each a `#rrggbb` colour. |
+
+Picture names must stay inside the folder (no absolute path and no `..`
+component), and each picture is a PNG of at most 2 MiB and 4000 pixels a side.
+
+Invented example for a harbour ferry service:
+
+```ini
+WIKI_BRAND_DIR = /etc/omni/wiki-brand
+```
+
+`/etc/omni/wiki-brand/brand.json`:
+
+```json
+{
+  "name": "Harbour Ferry",
+  "legal_name": "Harbour Ferry Company Ltd",
+  "website": "https://harbour-ferry.example",
+  "confidential": {
+    "en": "Internal — Harbour Ferry only",
+    "de": "Intern — nur für den Fährdienst"
+  },
+  "logo": "logo.png",
+  "mark": "mark.png",
+  "colors": {
+    "cover": "#0b3d5c",
+    "accent": "#e08a1e"
+  }
+}
+```
+
 ## Core server
 
 | Name | Meaning | Default |
