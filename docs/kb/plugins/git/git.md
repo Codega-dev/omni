@@ -50,6 +50,18 @@ rejected. Commit authorship comes from the server-vouched identity
   write starts a new draft named `<user>-<slug of the message's first line>`
   (or the slug of `draft_name`), with `-2`, `-3` appended when the name is
   taken locally or on origin.
+- `git.write { worktree?, path, content_b64 | file_id, message }` — a write
+  with no worktree branches off the default branch and returns the new
+  worktree id. Exactly one of `content_b64` and `file_id` must be set. With
+  `file_id` the bytes come from a confirmed Files upload instead of the
+  request body.
+- `git.stat { worktree?, path } -> { exists, size, sha256 }` — whether a path
+  exists, its size and the lower-case hex sha256 of its bytes, without
+  sending them. A missing file answers `{ exists: false }`; a directory is an
+  error.
+- `git.export { worktree?, path, group_id } -> { file_id, sha256, size }` or
+  `{ missing: true }` — copies a file into Files storage. `group_id` is
+  required. A missing file answers `{ missing: true }`.
 - `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
   `git.worktrees.delete { worktree }`, `git.worktrees.merge { worktree,
   delete_after? }` — draft lifecycle. A merge first fetches origin and
@@ -74,10 +86,30 @@ The repo is a partial clone (`--filter=blob:none`): full history, blobs
 fetched on demand. A shallow clone from an earlier version is converted in
 place on startup.
 
-File content is base64 in both directions, so any file type round-trips
-byte-exact. Draft branches push to origin under a configurable prefix
-(`garnish-draft/<id>` by default) so drafts survive a plugin restart
+File content is base64 in the request and answer bodies, so any file type
+round-trips byte-exact. Draft branches push to origin under a configurable
+prefix (`garnish-draft/<id>` by default) so drafts survive a plugin restart
 without backing up the plugin's disk.
+
+`file_id` and `git.export` move bytes the federated way: the caller sends a
+Files id (or a group to export into), and the plugin mints its own presigned
+URL and talks to the blob store directly. The bytes never cross the plugin
+channel, which is capped at 8 MiB per message, and both paths are capped
+instead at omni's 50 MB upload limit for one file.
+
+Exports are content-addressed per group: a file is stored as
+`<sha256><extension>` in the group's root `.git-export` folder, so the same
+image uploads once per group and later exports reuse the row for 6 days.
+Exports live 7 days: an hourly sweep deletes every copy older than that,
+and a later read exports again. A delete that fails is skipped and retried
+on the next sweep.
+
+### Who may read a file's bytes
+
+A caller whose identity kind is `plugin` or the server is trusted to have
+checked its own user already (the server hands plugin callers every group).
+Any other caller must belong to the group that owns the file, or the call
+fails with `git: that file belongs to a group you are not in`.
 
 ## Cuts (v1)
 
@@ -97,6 +129,13 @@ shows: plugins calling plugins, with the server authenticating every hop.
 What this plugin may touch is declared in
 [`plugins/git/permissions.txt`](../../../../plugins/git/permissions.txt):
 one `<action> <resource>` grant per line, announced at registration and recorded as `declared_permissions`, materialised when an operator approves the AccessRequests ticket the server files (see [Plugins](../../plugins.md) (Permissions)).
+
+The `file_id` and export paths need `read files`, `write files`,
+`read folders` and `write folders` on top of the `write channel:git.changed`
+grant, and the hourly sweep that deletes export copies older than 7 days
+holds `delete files`. A new grant takes effect only after an operator
+approves the AccessRequests ticket the server files for the changed
+manifest.
 
 ## See also
 

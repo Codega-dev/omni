@@ -41,6 +41,13 @@ type server struct {
 	// reads and comments. Nil on the server backend.
 	gitAt func(worktree string) (draftStore, error)
 
+	// files reads Files uploads for image saves. Nil when the plugin has no
+	// Files access; image.save reports that instead of nil-dereferencing.
+	files fileStore
+
+	// imgGit writes images into drafts. Nil on the server backend.
+	imgGit imageGit
+
 	// val answers wiki.validate and wiki.inbound and validates every save and
 	// publish; it indexes links per tree commit. Nil on the server backend,
 	// which cannot save.
@@ -503,6 +510,15 @@ type draftStore interface {
 	Write(ctx context.Context, worktree, path string, content []byte, message string) (string, error)
 	History(ctx context.Context, worktree, path string, limit int) ([]backend.HistoryEntry, error)
 	Head(ctx context.Context) (string, error)
+}
+
+// imageGit is the slice of the git backend an image save needs: stat to see
+// whether a name is taken and by which bytes, writeFile to commit an upload's
+// bytes. *backend.GitContentSource is the production implementation; tests
+// substitute a fake.
+type imageGit interface {
+	Stat(ctx context.Context, worktree, path string) (exists bool, sha256 string, err error)
+	WriteFile(ctx context.Context, worktree, path, fileID, message string) (string, error)
 }
 
 // draftSource opens a draft-capable source bound to a draft worktree.

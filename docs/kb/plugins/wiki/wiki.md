@@ -288,6 +288,49 @@ plugin for storage, with the server authenticating the hop.
   else the first page's reason.
 - `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
   page, already? }`: the caller takes back their own signature.
+- `wiki.image.read { slug, ref, draft? }` -> `{ path, file_id }` or
+  `{ path, missing: true }` — answer a Files id for a page image, from the
+  default branch or the draft named by `draft`. The page's file path is its
+  slug plus `.md`, so no page lookup is needed and a page that exists only in
+  a draft still resolves its images. `ref` is the markdown image reference
+  (`images/x.png` resolves beside the page, e.g. `dept/images/x.png` for
+  `dept/page`; `/images/x.png` resolves under `static/images/`) and only
+  references `images.ResolveRef` accepts are exported, so no other repository
+  file is served. The file is copied into Files storage through the git
+  plugin's `git.export`, which picks the caller's billing group when it has
+  one and otherwise the first of its groups in sorted order, so the caller can
+  download it and repeated reads reuse the same export. No image byte crosses
+  the plugin channel: the caller reads the bytes with `filesDownloadURL(file_id)`
+  as the user. A path that does not exist answers `{ path, missing: true }`.
+  Requires the git backend. Readers may call it: `wiki_reader` holds
+  `invoke wiki.image.read`.
+- `wiki.image.save { slug, ref, file_id, draft? }` ->
+  `{ draft, path, ref, written }` — commit an uploaded image into the draft,
+  numbering the name on a clash. The caller uploads the bytes to Files
+  storage first (`requestUploadFiles`, PUT, `confirmUploadFiles`) and sends
+  the upload's `file_id` here; no image byte crosses the plugin channel,
+  because the git plugin pulls them from the blob store itself. `ref` is the
+  markdown reference the page will use and must name a file directly under
+  `images/` or `/images/`: `images/x.png` lands beside the page (e.g.
+  `dept/images/x.png` for `dept/page`), `/images/x.png` lands in the shared
+  `static/images/`. PNG, JPEG, GIF and the other image formats `images.Check`
+  accepts are allowed, up to 25 MiB. The upload must be confirmed, belong to
+  one of the caller's groups (the plugin's own key reaches every group, so
+  the handler checks the user's memberships itself), and be within the size
+  limit before anything is fetched. A name already holding the same bytes is
+  reused, not written again (`written` false); a name holding other bytes is
+  saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
+   request's prefix plus the name that landed, so the page links to the file
+   actually saved. Each image is its own commit (`Add image <path>`). The
+   answer's `draft` is the worktree the image landed in, forked off the
+   default branch when the request had none; the page save rides it. Images
+   are not pages, so nothing reloads. Requires the git backend, and only
+   `wiki_editor` (`invoke wiki.*`) may call it.
+   The upload itself goes into the caller's `.wiki-images/uploads` group
+   folder, and the save copies the bytes into git and leaves the upload in
+   place. An hourly sweep, which also runs once at startup, then deletes
+   staging rows older than 1 day, so the staging folder holds an upload for
+   1 day. The sweep needs the `delete files` grant.
 - `wiki.refresh {}` — rebuild from the backend now.
 
 ## Model tools

@@ -30,6 +30,7 @@ invoke wiki.signatures.history
 invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.views.describe
+invoke wiki.image.read
 invoke wiki.find_pages
 invoke wiki.get_page
 
@@ -59,6 +60,8 @@ invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.signatures.request
 invoke wiki.signatures.unrequest
+invoke wiki.image.read
+invoke wiki.image.save
 invoke wiki.find_pages
 invoke wiki.get_page
 # BEGIN editors-also-publish (day-one decision; delete to narrow)

@@ -238,6 +238,75 @@ func (g *GitContentSource) Write(ctx context.Context, worktree, path string, con
 	return resp.Worktree, nil
 }
 
+// Stat reports whether path exists in worktree and, when it does, the
+// lower-case hex sha256 of its bytes, via git.stat (no bytes sent).
+func (g *GitContentSource) Stat(ctx context.Context, worktree, path string) (exists bool, sha256 string, err error) {
+	var resp struct {
+		Exists bool   `json:"exists"`
+		Sha256 string `json:"sha256"`
+	}
+	if err := g.call(ctx, "git.stat", map[string]any{
+		"worktree": worktree,
+		"path":     path,
+	}, &resp); err != nil {
+		return false, "", err
+	}
+	return resp.Exists, resp.Sha256, nil
+}
+
+// WriteFile has the git plugin commit the bytes of the Files upload fileID
+// as path (git.write with file_id), so no image byte crosses the plugin
+// channel. It forwards the author as Write does and answers the worktree the
+// content landed in, forking one off the default branch when worktree is "".
+func (g *GitContentSource) WriteFile(ctx context.Context, worktree, path, fileID, message string) (string, error) {
+	var resp struct {
+		Worktree string `json:"worktree"`
+		Commit   string `json:"commit"`
+	}
+	body := map[string]any{
+		"worktree": worktree,
+		"path":     path,
+		"file_id":  fileID,
+		"message":  message,
+	}
+	// Forward the end-user identity so commits carry their authorship, not
+	// the wiki plugin's. The git plugin falls back to its own derivation
+	// when these are absent.
+	if name, email := authorOf(ctx); name != "" || email != "" {
+		body["author_name"] = name
+		body["author_email"] = email
+	}
+	if err := g.call(ctx, "git.write", body, &resp); err != nil {
+		return "", err
+	}
+	if resp.Worktree == "" {
+		return worktree, nil
+	}
+	return resp.Worktree, nil
+}
+
+// Export has the git plugin copy path's bytes from worktree into Files
+// storage in groupID (git.export), answering the Files row id. missing
+// reports a path that does not exist in that worktree; no bytes cross the
+// plugin channel.
+func (g *GitContentSource) Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error) {
+	var resp struct {
+		FileID  string `json:"file_id"`
+		Missing bool   `json:"missing"`
+	}
+	if err := g.call(ctx, "git.export", map[string]any{
+		"worktree": worktree,
+		"path":     path,
+		"group_id": groupID,
+	}, &resp); err != nil {
+		return "", false, err
+	}
+	if resp.Missing {
+		return "", true, nil
+	}
+	return resp.FileID, false, nil
+}
+
 func (g *GitContentSource) Delete(ctx context.Context, path string) error {
 	return g.call(ctx, "git.remove", map[string]any{
 		"worktree": g.worktree,

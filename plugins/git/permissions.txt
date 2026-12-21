@@ -2,4 +2,13 @@
 # omni tables and subscribes to none; clients reach it through the proxy.
 # Publishes git.changed events for subscribers such as wiki; its fragment
 # declares the channel and the approval grants it, the manifest states it.
+# Files and Folders back the two federated paths: git.write with file_id
+# fetches a Files upload's bytes, and git.export stores a file content-
+# addressed in its group's .git-export folder. The hourly sweep deletes
+# export copies older than 7 days, so it needs delete files too.
+read files
+write files
+read folders
+write folders
+delete files
 write channel:git.changed

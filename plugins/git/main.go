@@ -17,7 +17,9 @@
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
 //	git.commit            { worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }
 //	                      -> { status: "committed"|"stale"|"moved", ... } (see gitrepo.CommitResult)
-//	git.write             { worktree?, path, content_b64, message, author_name?, author_email? } -> { worktree, commit, version }
+//	git.write             { worktree?, path, content_b64 | file_id, message, author_name?, author_email? } -> { worktree, commit, version }
+//	git.stat              { worktree?, path }                 -> { exists, size, sha256 }
+//	git.export            { worktree?, path, group_id }       -> { file_id, sha256, size } | { missing: true }
 //	git.remove            { worktree, path }                  -> { ok }
 //	git.rename            { worktree, oldPath, newPath }      -> { ok }
 //	git.drafts.list       {}                                  -> { drafts: [{ id, branch, head, updated, ahead, pushed, meta_version, details? }] }
@@ -64,6 +66,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -164,7 +167,7 @@ func main() {
 	}
 	log.Printf("git plugin: ready on branch %q", repo.DefaultBranch())
 
-	srv := &server{repo: repo, changed: func(ctx context.Context) {
+	srv := &server{repo: repo, files: pluginFileStore{p: p}, changed: func(ctx context.Context) {
 		publishChanged(ctx, p, repo)
 	}}
 	p.Handle("git.read", srv.read)
@@ -185,6 +188,8 @@ func main() {
 	p.Handle("git.publish", srv.publish)
 	p.Handle("git.log", srv.log)
 	p.Handle("git.show", srv.show)
+	p.Handle("git.stat", srv.stat)
+	p.Handle("git.export", srv.export)
 	p.Handle("git.views.describe", serveGitViews)
 
 	// Periodic fast-forward pull — assume many editors upstream. Publishes
@@ -192,15 +197,37 @@ func main() {
 	// (e.g. the wiki plugin) refresh on real changes without polling.
 	go pullLoop(ctx, p, repo, pullInterval(cfg))
 
+	// Sweep expired exports: one sweep at startup, then every hour until
+	// the plugin's context ends. Runs in its own goroutine so startup is
+	// never blocked on Files storage.
+	go func() {
+		for {
+			n, err := sweepExports(ctx, srv.files, time.Now())
+			if err != nil {
+				log.Printf("git plugin: export sweep: %v", err)
+			}
+			if n > 0 {
+				log.Printf("git plugin: export sweep deleted %d row(s)", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+
 	log.Printf("git plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("git plugin: %v", err)
 	}
 }
 
-// server holds the shared repo the handlers operate on.
+// server holds the shared repo the handlers operate on and the Files
+// storage surface the file_id and export paths move bytes through.
 type server struct {
-	repo *gitrepo.Repo
+	repo  *gitrepo.Repo
+	files fileStore
 	// changed, when set, publishes gitChangedEvent; the merge handler calls
 	// it after a publish lands, since the timed pull will not see it.
 	changed func(ctx context.Context)
@@ -414,19 +441,48 @@ func (s *server) commit(ctx context.Context, body []byte) ([]byte, error) {
 
 func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Worktree    string `json:"worktree"`
-		Path        string `json:"path"`
-		ContentB64  string `json:"content_b64"`
-		Message     string `json:"message"`
-		AuthorName  string `json:"author_name"`
-		AuthorEmail string `json:"author_email"`
+		Worktree    string  `json:"worktree"`
+		Path        string  `json:"path"`
+		ContentB64  *string `json:"content_b64"`
+		FileID      *string `json:"file_id"`
+		Message     string  `json:"message"`
+		AuthorName  string  `json:"author_name"`
+		AuthorEmail string  `json:"author_email"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	content, err := base64.StdEncoding.DecodeString(req.ContentB64)
-	if err != nil {
-		return nil, err
+	if (req.ContentB64 == nil) == (req.FileID == nil) {
+		return nil, fmt.Errorf("git: give exactly one of content_b64 or file_id")
+	}
+	var content []byte
+	if req.FileID != nil {
+		if s.files == nil {
+			return nil, fmt.Errorf("git: file storage is not configured")
+		}
+		meta, err := s.files.meta(ctx, *req.FileID)
+		if err != nil {
+			return nil, err
+		}
+		if !meta.confirmed {
+			return nil, fmt.Errorf("git: file %s is not confirmed", *req.FileID)
+		}
+		if meta.size > maxFileBytes {
+			return nil, fmt.Errorf("git: file %s is %d bytes, over the %d byte limit", *req.FileID, meta.size, maxFileBytes)
+		}
+		if err := callerMayAccess(ctx, meta.groupID); err != nil {
+			return nil, err
+		}
+		content, err = s.files.fetch(ctx, *req.FileID, meta.size)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		content, err = base64.StdEncoding.DecodeString(*req.ContentB64)
+		if err != nil {
+			return nil, err
+		}
 	}
 	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
 	res, err := s.repo.Write(req.Worktree, req.Path, content, name, email, req.Message)
@@ -434,6 +490,75 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	return jsonResp(res)
+}
+
+// stat reports a path's presence, size and sha256 without sending its
+// bytes: a missing file answers {exists: false}, a directory is an error.
+func (s *server) stat(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+		Path     string `json:"path"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if req.Path == "" {
+		return nil, fmt.Errorf("git: path is required")
+	}
+	data, err := s.repo.Read(req.Worktree, req.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return jsonResp(map[string]any{"exists": false})
+		}
+		return nil, err
+	}
+	return jsonResp(map[string]any{
+		"exists": true,
+		"size":   len(data),
+		"sha256": sha256Hex(data),
+	})
+}
+
+// export copies a file's bytes into Files storage, content-addressed in
+// the group's .git-export folder, and answers the Files row id.
+func (s *server) export(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Worktree string `json:"worktree"`
+		Path     string `json:"path"`
+		GroupID  string `json:"group_id"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if req.GroupID == "" {
+		return nil, fmt.Errorf("git: group_id is required")
+	}
+	if err := callerMayAccess(ctx, req.GroupID); err != nil {
+		return nil, err
+	}
+	if s.files == nil {
+		return nil, fmt.Errorf("git: file storage is not configured")
+	}
+	data, err := s.repo.Read(req.Worktree, req.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return jsonResp(map[string]any{"missing": true})
+		}
+		return nil, err
+	}
+	if len(data) > maxFileBytes {
+		return nil, fmt.Errorf("git: %s is %d bytes, over the %d byte limit", req.Path, len(data), maxFileBytes)
+	}
+	ext := strings.ToLower(filepath.Ext(req.Path))
+	id, err := s.files.export(ctx, req.GroupID, exportName(req.Path, data), mimeForExt(ext), data)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(map[string]any{
+		"file_id": id,
+		"sha256":  sha256Hex(data),
+		"size":    len(data),
+	})
 }
 
 func (s *server) readdir(ctx context.Context, body []byte) ([]byte, error) {

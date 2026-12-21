@@ -7,6 +7,8 @@ invoke handler:git.ls
 invoke handler:git.read
 invoke handler:git.commit
 invoke handler:git.write
+invoke handler:git.stat
+invoke handler:git.export
 invoke handler:git.remove
 invoke handler:git.worktrees.list
 invoke handler:git.changes
@@ -24,6 +26,9 @@ invoke handler:search.delete
 # people asked to sign are emailed.
 read users
 invoke handler:comms.send
+# Staging sweep: deletes the image uploads wiki.image.save has already
+# copied into git, once at startup and then hourly.
+delete files
 
 # missing grants added by mci perms check -fix
 read files

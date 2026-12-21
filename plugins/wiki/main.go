@@ -24,6 +24,8 @@
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
+//	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
+//	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
 //	                                                     signatures: {needed, waiting, people, any_of?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
@@ -193,12 +195,17 @@ func main() {
 		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
 	}
 
-	srv := &server{src: src, searchClient: sc}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}}
 	if cfg.Backend == "git" {
 		endpoint, apiKey := creds.Endpoint, creds.APIKey
 		srv.gitAt = func(worktree string) (draftStore, error) {
 			return backend.NewGitContentSource(endpoint, apiKey, worktree)
 		}
+		gitSrc, err := backend.NewGitContentSource(endpoint, apiKey, "")
+		if err != nil {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		srv.imgGit = gitSrc
 		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey}, validate.WithSchema(validateSchema()))
 		gate, ok := src.(*backend.GitContentSource)
 		if !ok {
@@ -266,6 +273,26 @@ func main() {
 		go srv.retryInitialLoad(ctx)
 	}
 
+	// Sweep expired staging uploads: one sweep at startup, then every hour
+	// until the plugin's context ends. Runs in its own goroutine so startup
+	// is never blocked on Files storage.
+	go func() {
+		for {
+			n, err := sweepStaging(ctx, pluginFileStore{p: p}, time.Now())
+			if err != nil {
+				log.Printf("wiki plugin: staging sweep: %v", err)
+			}
+			if n > 0 {
+				log.Printf("wiki plugin: staging sweep deleted %d row(s)", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+
 	log.Printf("wiki plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("wiki plugin: %v", err)
@@ -292,6 +319,8 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.page_path", s.pagePath},
 		{"wiki.validate", s.validate},
 		{"wiki.inbound", s.inbound},
+		{"wiki.image.read", s.imageRead},
+		{"wiki.image.save", s.imageSave},
 		{"wiki.drafts.list", s.draftsList},
 		{"wiki.draft.details", s.draftDetails},
 		{"wiki.draft.assign", s.draftAssign},
