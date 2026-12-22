@@ -72,7 +72,7 @@ func TestMCPToolSet(t *testing.T) {
 	for _, tl := range (&mcpTools{}).list() {
 		names = append(names, tl.Name)
 	}
-	want := "schema_get schema_plan schema_apply query mutate schema_guide"
+	want := "schema_get schema_plan schema_apply query mutate schema_guide app_upload app_publish"
 	if got := strings.Join(names, " "); got != want {
 		t.Fatalf("tools = %q, want %q", got, want)
 	}

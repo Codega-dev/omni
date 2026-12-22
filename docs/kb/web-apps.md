@@ -48,6 +48,27 @@ live only through the publish route; the trail is the only writer.
 group's app: the main app from the root group, or a [group app](#group-apps)
 from any group once `OMNI_APPS_DOMAIN` is set. The refusal order is the contract:
 
+| Status | When |
+|---|---|
+| `405` | not a POST |
+| `401` | no caller |
+| `503` | `OMNI_APPS_DIR` unset (publishing disabled) or no file storage wired |
+| `400` | missing `version_id` |
+| `404` | the version does not exist |
+| `403` | the caller lacks `write` on `webapps` reaching the version's group |
+| `400` | the version belongs to a group other than the root group and `OMNI_APPS_DOMAIN` is empty — only the main app can be published |
+| `400` | an unsafe path (traversal, absolute, backslash, empty), a path claimed by two rows, an unconfirmed upload, or a set with no `index.html` |
+
+### Through MCP
+
+Through MCP: an MCP client publishes by calling `app_upload` (creating a
+version and minting a presigned upload address per file), PUTting each
+file's bytes to the address it returns with the listed headers, then
+calling `app_publish` with the `version_id`. The caller is the person
+signed in to the MCP session — no key or environment variable. The
+`group` handle names the target (empty or omitted means the main app). A
+publish through MCP records `source = mcp` on the `app.publish` row.
+
 From a build machine, use the CLI instead of calling the route by hand:
 
     OMNI_API_KEY=<key> omni app publish -server https://codega.io -dir web/dist [-group <handle>] [-label <text>]
@@ -62,17 +83,6 @@ and prints the version id and the reply's `url`.
 To roll back, publish again with an earlier build directory, or call
 `POST /apps/publish` with the earlier version id.
 
-| Status | When |
-|---|---|
-| `405` | not a POST |
-| `401` | no caller |
-| `503` | `OMNI_APPS_DIR` unset (publishing disabled) or no file storage wired |
-| `400` | missing `version_id` |
-| `404` | the version does not exist |
-| `403` | the caller lacks `write` on `webapps` reaching the version's group |
-| `400` | the version belongs to a group other than the root group and `OMNI_APPS_DOMAIN` is empty — only the main app can be published |
-| `400` | an unsafe path (traversal, absolute, backslash, empty), a path claimed by two rows, an unconfirmed upload, or a set with no `index.html` |
-
 On success, in order: the version's confirmed files are downloaded out of
 the app bucket into a staging directory, each file's bytes checked against
 the row's `size_bytes` (a truncated download never goes live), and the
@@ -86,6 +96,8 @@ group's `WebApps` row with the new `live_version_id` and stamps
 
 A failed publish leaves the previous version live: the stage is discarded,
 the transaction never commits, and serving is untouched.
+
+---
 
 ---
 

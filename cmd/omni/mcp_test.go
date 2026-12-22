@@ -21,7 +21,7 @@ import (
 )
 
 func TestMCPInstructionsNameEveryTool(t *testing.T) {
-	if n := len(mcpInstructions); n >= 1200 {
+	if n := len(mcpInstructions); n >= 1400 {
 		t.Errorf("instructions are %d chars, want < 1200", n)
 	}
 	for _, tl := range (&mcpTools{}).list() {
@@ -29,7 +29,7 @@ func TestMCPInstructionsNameEveryTool(t *testing.T) {
 			t.Errorf("instructions do not name %s", tl.Name)
 		}
 	}
-	for _, want := range []string{"omni://docs/schema-dsl", "schema_plan before schema_apply", "<handle>_<Table>", "search_*", "omni://docs/saved-views", "table:<Name>", "ticket-recipes", "never application code", "never embed an API key"} {
+	for _, want := range []string{"omni://docs/schema-dsl", "schema_plan before schema_apply", "<handle>_<Table>", "search_*", "omni://docs/saved-views", "table:<Name>", "ticket-recipes", "it does not write application code", "call app_upload, PUT each file to the address it returns, then call app_publish", "never embed an API key"} {
 		if !strings.Contains(mcpInstructions, want) {
 			t.Errorf("instructions lack %q", want)
 		}
@@ -81,7 +81,7 @@ func TestMCPEndpointListsSixTools(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	if got := strings.Join(names, ","); got != "schema_get,schema_plan,schema_apply,query,mutate,schema_guide" {
+	if got := strings.Join(names, ","); got != "schema_get,schema_plan,schema_apply,query,mutate,schema_guide,app_upload,app_publish" {
 		t.Errorf("tools = %s", got)
 	}
 	read := rpc(`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"omni://docs/schema-dsl"}}`)

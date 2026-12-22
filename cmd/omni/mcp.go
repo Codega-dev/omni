@@ -17,7 +17,7 @@ import (
 
 // mcpInstructions is what the server tells a connecting model about itself.
 // It names no plugin that may not be installed.
-const mcpInstructions = `omni is a schema-driven datastore. Tools: schema_get reads the schema DSL; schema_plan dry-runs a fragment; schema_apply applies it; query reads rows (GraphQL); mutate writes rows; schema_guide returns the reference pages. Read the omni://docs/schema-dsl resource (or schema_guide) before writing DSL. Always schema_plan before schema_apply. Your tables live in your group's fragment and are named <handle>_<Table>. If a search_* tool is listed, use it for questions about this deployment's data before guessing. To give someone a screen, write a saved view and read omni://docs/saved-views first. For one table's fields and examples call schema_guide with page table:<Name>; ticket-recipes covers filing, commenting and moving tickets. This server changes data, tables and views, never application code. Generated programs must sign the user in and never embed an API key or this session's token.`
+const mcpInstructions = `omni is a schema-driven datastore. Tools: schema_get reads the schema DSL; schema_plan dry-runs a fragment; schema_apply applies it; query reads rows (GraphQL); mutate writes rows; schema_guide returns the reference pages. Read the omni://docs/schema-dsl resource (or schema_guide) before writing DSL. Always schema_plan before schema_apply. Your tables live in your group's fragment and are named <handle>_<Table>. If a search_* tool is listed, use it for questions about this deployment's data before guessing. To give someone a screen, write a saved view and read omni://docs/saved-views first. For one table's fields and examples call schema_guide with page table:<Name>; ticket-recipes covers filing, commenting and moving tickets. This server changes data, tables and views; it does not write application code. To put an already built web app on this server call app_upload, PUT each file to the address it returns, then call app_publish. Generated programs must sign the user in and never embed an API key or this session's token.`
 
 // mcpServer builds omni's MCP endpoint: the protocol server over the fixed
 // tool set. It is a second wire format over the engine, like the OpenAI
@@ -89,8 +89,23 @@ func mcpHandler(srv *mcp.Server) http.Handler {
 
 // newMCPTools wires the live tools over the engine and the schema server.
 // ss may be nil when the schema routes are disabled.
-func newMCPTools(eng *engine.Engine, ss *schemaServer, cfg serverConfig, readDSL func(context.Context, string) (string, *schemaFailure)) *mcpTools {
+func newMCPTools(eng *engine.Engine, ss *schemaServer, cfg serverConfig, args ...any) *mcpTools {
+	var readDSL func(context.Context, string) (string, *schemaFailure)
+	var pub *appPublisher
+	for _, a := range args {
+		switch v := a.(type) {
+		case func(context.Context, string) (string, *schemaFailure):
+			readDSL = v
+		case *appPublisher:
+			pub = v
+		}
+	}
 	t := &mcpTools{schema: ss, exec: eng.Execute, limit: cfg.MCPResultLimit, guide: makeGuide(readDSL), readDSL: readDSL}
+	if pub != nil {
+		t.publisher = pub
+		t.appPublisher = pub
+		t.apps = pub
+	}
 	if ss != nil {
 		t.plan = ss.plan
 		t.apply = ss.apply

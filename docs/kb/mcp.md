@@ -52,7 +52,7 @@ whole identity until you delete it.
 
 ## Tools
 
-`tools/list` shows these six engine tools, then any [plugin tools](#plugin-tools) the caller may call.
+`tools/list` shows these eight engine tools, then any [plugin tools](#plugin-tools) the caller may call.
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -62,8 +62,10 @@ whole identity until you delete it.
 | `query` | `query: string`, `variables?: object` | Runs a GraphQL document as the caller. A document with a mutation is refused: "use mutate". |
 | `mutate` | `query: string`, `variables?: object` | The same executor, mutations allowed. |
 | `schema_guide` | `page?: string` | The reference pages: the six static pages below (default `schema-dsl`), plus `tables` (one line per live table) and `table:<Name>` (one table's fields and copy-ready examples). |
+| `app_upload` | `group?: string`, `label?: string`, `files: [{path, size_bytes, mime_type?}]` | Creates a web app version and mints a presigned upload address per file. Result: `{"version_id","group_id","files":[{"path","url","method","headers","expires_at"}]}`. Never clipped. |
+| `app_publish` | `version_id: string` | Confirms every uploaded file of the version and publishes it live. Result: `{"version_id","group_id","url"}`. |
 
-Read-only tools carry the standard MCP annotation in `tools/list`: `annotations: {"readOnlyHint": true}`. It is set on `schema_get`, `schema_plan`, `query` and `schema_guide`, and on a plugin tool whose spec marks it read-only; `mutate` and `schema_apply` carry no hint, so a client can decide which calls need a person's approval.
+Read-only tools carry the standard MCP annotation in `tools/list`: `annotations: {"readOnlyHint": true}`. It is set on `schema_get`, `schema_plan`, `query` and `schema_guide`, and on a plugin tool whose spec marks it read-only; `mutate`, `schema_apply`, `app_upload` and `app_publish` carry no hint, so a client can decide which calls need a person's approval.
 
 `schema_plan` and `schema_apply` run the same code as `POST /schema/plan` and
 `/schema/apply`, and the same gate: a group's fragment is named for its handle, and a user
@@ -113,7 +115,7 @@ fields with their GraphQL names, the directives a caller must honor, and copy-re
 The `initialize` reply carries short instructions: read `omni://docs/schema-dsl` before
 writing DSL, plan before apply, and name your tables `<handle>_<Table>`. It also says to give someone a screen by writing a
 saved view (read `omni://docs/saved-views` first), that `table:<Name>` gives one table's fields and examples and
-`ticket-recipes` covers tickets, that this server changes data, tables and views and never application code, and that
+`ticket-recipes` covers tickets, that this server changes data, tables and views and does not write application code, and that
 generated programs sign the user in and never embed an API key or the session's token.
 
 ## Sessions and attribution
