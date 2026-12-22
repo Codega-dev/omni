@@ -89,23 +89,8 @@ func mcpHandler(srv *mcp.Server) http.Handler {
 
 // newMCPTools wires the live tools over the engine and the schema server.
 // ss may be nil when the schema routes are disabled.
-func newMCPTools(eng *engine.Engine, ss *schemaServer, cfg serverConfig, args ...any) *mcpTools {
-	var readDSL func(context.Context, string) (string, *schemaFailure)
-	var pub *appPublisher
-	for _, a := range args {
-		switch v := a.(type) {
-		case func(context.Context, string) (string, *schemaFailure):
-			readDSL = v
-		case *appPublisher:
-			pub = v
-		}
-	}
+func newMCPTools(eng *engine.Engine, ss *schemaServer, cfg serverConfig, readDSL func(context.Context, string) (string, *schemaFailure)) *mcpTools {
 	t := &mcpTools{schema: ss, exec: eng.Execute, limit: cfg.MCPResultLimit, guide: makeGuide(readDSL), readDSL: readDSL}
-	if pub != nil {
-		t.publisher = pub
-		t.appPublisher = pub
-		t.apps = pub
-	}
 	if ss != nil {
 		t.plan = ss.plan
 		t.apply = ss.apply

@@ -21,7 +21,7 @@ import (
 )
 
 func TestMCPInstructionsNameEveryTool(t *testing.T) {
-	if n := len(mcpInstructions); n >= 1400 {
+	if n := len(mcpInstructions); n >= 1200 {
 		t.Errorf("instructions are %d chars, want < 1200", n)
 	}
 	for _, tl := range (&mcpTools{}).list() {
@@ -63,7 +63,7 @@ func TestMCPResourcesMatchGuide(t *testing.T) {
 	}
 }
 
-func TestMCPEndpointListsSixTools(t *testing.T) {
+func TestMCPEndpointListsEightTools(t *testing.T) {
 	srv := mcpServer(&mcpTools{guide: mcpGuide}, mcpResources())
 	h := mcpHandler(srv)
 	rpc := func(body string) map[string]any {

@@ -44,6 +44,27 @@ live only through the publish route; the trail is the only writer.
 
 ## Publishing
 
+### Through MCP
+
+An MCP client publishes with two calls and one upload between them:
+
+1. `app_upload` takes the files' paths and sizes (and, optionally, a `group`
+   handle and a `label`). It creates the version and returns, per file, a
+   presigned `url`, its `method` (`PUT`) and `headers`.
+2. The client PUTs each file's bytes to its `url` with those headers.
+3. `app_publish` takes the `version_id`, confirms every uploaded file and
+   publishes the version through the same code as the route below.
+
+The caller is the person signed in to the MCP session: every row and the
+publish run under their grants, and no key or environment variable is
+involved. The `group` handle names the target; omitted or empty means the
+main app, the root group's. A reply carries presigned addresses, so one
+that would exceed `MCP_RESULT_LIMIT` is an error rather than cut. A publish
+through MCP records `source = mcp` on the `app.publish` row, with the
+client's name in its message; the route records `admin`. See [MCP](mcp.md).
+
+### Through the route and the command line
+
 `POST /apps/publish {"version_id": "<uuid>"}` publishes one version of a
 group's app: the main app from the root group, or a [group app](#group-apps)
 from any group once `OMNI_APPS_DOMAIN` is set. The refusal order is the contract:
@@ -58,16 +79,6 @@ from any group once `OMNI_APPS_DOMAIN` is set. The refusal order is the contract
 | `403` | the caller lacks `write` on `webapps` reaching the version's group |
 | `400` | the version belongs to a group other than the root group and `OMNI_APPS_DOMAIN` is empty — only the main app can be published |
 | `400` | an unsafe path (traversal, absolute, backslash, empty), a path claimed by two rows, an unconfirmed upload, or a set with no `index.html` |
-
-### Through MCP
-
-Through MCP: an MCP client publishes by calling `app_upload` (creating a
-version and minting a presigned upload address per file), PUTting each
-file's bytes to the address it returns with the listed headers, then
-calling `app_publish` with the `version_id`. The caller is the person
-signed in to the MCP session — no key or environment variable. The
-`group` handle names the target (empty or omitted means the main app). A
-publish through MCP records `source = mcp` on the `app.publish` row.
 
 From a build machine, use the CLI instead of calling the route by hand:
 
@@ -96,8 +107,6 @@ group's `WebApps` row with the new `live_version_id` and stamps
 
 A failed publish leaves the previous version live: the stage is discarded,
 the transaction never commits, and serving is untouched.
-
----
 
 ---
 

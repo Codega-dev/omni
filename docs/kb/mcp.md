@@ -115,8 +115,9 @@ fields with their GraphQL names, the directives a caller must honor, and copy-re
 The `initialize` reply carries short instructions: read `omni://docs/schema-dsl` before
 writing DSL, plan before apply, and name your tables `<handle>_<Table>`. It also says to give someone a screen by writing a
 saved view (read `omni://docs/saved-views` first), that `table:<Name>` gives one table's fields and examples and
-`ticket-recipes` covers tickets, that this server changes data, tables and views and does not write application code, and that
-generated programs sign the user in and never embed an API key or the session's token.
+`ticket-recipes` covers tickets, that this server changes data, tables and views and does not write application code, that to put an
+already built web app on it a client calls `app_upload`, PUTs each file to the address it returns, then calls
+`app_publish`, and that generated programs sign the user in and never embed an API key or the session's token.
 
 ## Sessions and attribution
 

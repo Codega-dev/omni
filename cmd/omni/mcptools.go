@@ -18,6 +18,7 @@ import (
 	"github.com/graphql-go/graphql/language/ast"
 	"github.com/graphql-go/graphql/language/parser"
 	"github.com/graphql-go/graphql/language/source"
+	"github.com/jackc/pgx/v5"
 
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/engine"
@@ -53,24 +54,9 @@ type mcpTools struct {
 	plugins *mcpPlugins
 	// limit cuts a result at this many bytes (MCP_RESULT_LIMIT).
 	limit int
-	// publisher is the shared appPublisher (nil disables app tools).
-	publisher    *appPublisher
-	appPublisher *appPublisher
-	apps         *appPublisher
-}
-
-// appPublisher returns the shared publisher, whichever alias a caller set.
-func (t *mcpTools) appPub() *appPublisher {
-	if t == nil {
-		return nil
-	}
-	if t.publisher != nil {
-		return t.publisher
-	}
-	if t.appPublisher != nil {
-		return t.appPublisher
-	}
-	return t.apps
+	// publisher is the appPublisher the route also uses; nil (a test) makes
+	// the app tools refuse with "web app publishing is not available".
+	publisher *appPublisher
 }
 
 // mcpSource is the audit source of every row written under a tool call.
@@ -141,16 +127,9 @@ func (t *mcpTools) list() []mcp.Tool {
 			gqlArgsSchema, t.mutate),
 		t.tool("schema_guide", "The reference pages (the same text served as omni://docs/<page> resources).", true,
 			`{"type":"object","properties":{"page":{"type":"string","description":"schema-dsl (default), queries-and-filtering, mutations, user-tables, saved-views, ticket-recipes, tables (one line per table) or table:<Name> (one table's fields and examples)"}}}`, t.schemaGuide),
-		{
-			Name:        "app_upload",
-			Description: "Create a web app version and mint a presigned upload address per file. PUT each file's bytes to the address it returns with the listed headers, then call app_publish with the version_id.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","description":"group handle; empty or omitted means the main app (root group)"},"label":{"type":"string","description":"stored on the version"},"files":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string","description":"path inside the app with forward slashes"},"size_bytes":{"type":"integer","description":"file size in bytes"},"mime_type":{"type":"string","description":"optional MIME type; chosen by extension when omitted"}},"required":["path","size_bytes"]}}},"required":["files"]}`),
-			ReadOnly:    false,
-			Call: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return t.appUpload(ctx, args)
-			},
-		},
-		t.tool("app_publish", "Confirm every uploaded file of a version and publish it live. Returns version_id, group_id and url.", false,
+		t.tool("app_upload", "Create a web app version and request an upload address per file. Next: PUT each file's bytes to its url with the listed headers, then call app_publish with the version_id. The reply is never cut: a reply over the result limit is an error.", false,
+			`{"type":"object","properties":{"group":{"type":"string","description":"group handle; omitted or empty means the main app (the root group)"},"label":{"type":"string","description":"stored on the version"},"files":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string","description":"path inside the app, forward slashes; one must be index.html"},"size_bytes":{"type":"integer","minimum":0},"mime_type":{"type":"string","description":"chosen by extension when omitted"}},"required":["path","size_bytes"]}}},"required":["files"]}`, t.appUpload),
+		t.tool("app_publish", "Confirm every uploaded file of a version and make it the live app. Call it after the PUTs of app_upload. Returns version_id, group_id and url.", false,
 			`{"type":"object","properties":{"version_id":{"type":"string"}},"required":["version_id"]}`, t.appPublish),
 	}
 }
@@ -408,8 +387,32 @@ func (t *mcpTools) callPlugin(ctx context.Context, handler string, args json.Raw
 	return "", err
 }
 
-func mimeTypeForPath(p string) string {
-	mt := mime.TypeByExtension(filepathExt(p))
+// errAppPublishingUnavailable is what the app tools answer when no
+// appPublisher is wired (a test, or a server without the publish plane).
+var errAppPublishingUnavailable = errors.New("web app publishing is not available")
+
+// appPublishingOff refuses with the route's messages when publishing is off on
+// this server (OMNI_APPS_DIR empty, or no file storage), and returns the
+// publisher otherwise.
+func (t *mcpTools) appPublishingOff() (*appPublisher, error) {
+	p := t.publisher
+	if p == nil {
+		return nil, errAppPublishingUnavailable
+	}
+	if p.appsDir == "" {
+		return nil, errors.New("OMNI_APPS_DIR is not set; publishing is disabled")
+	}
+	if p.store == nil {
+		return nil, errors.New("web app file storage is not configured")
+	}
+	return p, nil
+}
+
+// appMimeType is the type a file is stored under when the caller names none:
+// by extension with parameters stripped, application/octet-stream otherwise
+// (the choice `omni app publish` makes).
+func appMimeType(rel string) string {
+	mt := mime.TypeByExtension(path.Ext(rel))
 	if mt == "" {
 		mt = "application/octet-stream"
 	}
@@ -419,30 +422,33 @@ func mimeTypeForPath(p string) string {
 	return mt
 }
 
-func filepathExt(p string) string {
-	// reuse path.Ext? mime expects leading dot; path.Ext returns it.
-	return path.Ext(p)
-}
-
-func toString(v any) string {
-	if s, ok := v.(string); ok {
-		return s
+// engineAs runs a document through the engine as the caller, with the trail
+// stamped source = mcp and the client's name, and returns the result's data.
+// An engine error is returned as an error carrying the first message.
+func (t *mcpTools) engineAs(ctx context.Context, query string, vars map[string]any) (map[string]any, error) {
+	ctx = engine.WithAuditRequest(ctx, mcpRequest(ctx).RemoteAddr, mcpSource)
+	ctx = engine.WithAuditMessage(ctx, mcpClientNote(ctx))
+	res := t.exec(ctx, query, vars)
+	if res == nil {
+		return nil, errors.New("engine unavailable")
 	}
-	return fmt.Sprintf("%v", v)
+	if res.HasErrors() {
+		if len(res.Errors) > 0 {
+			return nil, errors.New(res.Errors[0].Message)
+		}
+		return nil, errors.New("engine error")
+	}
+	data, _ := res.Data.(map[string]any)
+	return data, nil
 }
 
+// appUpload creates a web app version for a group and requests one upload
+// address per file, all through the engine as the caller. Every check that
+// needs no row runs first, so a refused call writes nothing.
 func (t *mcpTools) appUpload(ctx context.Context, raw json.RawMessage) (string, error) {
-	p := t.appPub()
-	if p == nil {
-		return "", errors.New("web app publishing is not available")
+	if _, err := t.appPublishingOff(); err != nil {
+		return "", err
 	}
-	if p.appsDir == "" {
-		return "", errors.New("OMNI_APPS_DIR is not set; publishing is disabled")
-	}
-	if p.store == nil {
-		return "", errors.New("web app file storage is not configured")
-	}
-
 	var a struct {
 		Group string `json:"group"`
 		Label string `json:"label"`
@@ -456,31 +462,28 @@ func (t *mcpTools) appUpload(ctx context.Context, raw json.RawMessage) (string, 
 		return "", err
 	}
 	if len(a.Files) == 0 {
-		return "", errors.New("files is required")
+		return "", errors.New("files is required: name at least one file")
 	}
-
-	appFiles := make([]appFile, len(a.Files))
+	set := make([]appFile, len(a.Files))
 	for i, f := range a.Files {
-		appFiles[i] = appFile{Path: f.Path, Confirmed: true}
+		set[i] = appFile{Path: f.Path, Confirmed: true}
 	}
-	if err := validateVersionFiles(appFiles); err != nil {
+	if err := validateVersionFiles(set); err != nil {
 		return "", err
 	}
 	for _, f := range a.Files {
 		if f.SizeBytes == nil {
-			return "", fmt.Errorf("size_bytes is required")
+			return "", fmt.Errorf("file %q: size_bytes is required", f.Path)
 		}
 		if *f.SizeBytes < 0 {
-			return "", fmt.Errorf("size_bytes must be non-negative")
+			return "", fmt.Errorf("file %q: size_bytes must not be negative", f.Path)
 		}
 	}
-
 	u, ok := auth.UserFromContext(ctx)
 	if !ok {
 		return "", errors.New("sign in required")
 	}
-
-	groupID, err := t.resolveGroupID(ctx, a.Group)
+	groupID, err := t.appGroupID(ctx, a.Group)
 	if err != nil {
 		return "", err
 	}
@@ -489,152 +492,109 @@ func (t *mcpTools) appUpload(ctx context.Context, raw json.RawMessage) (string, 
 	if a.Label != "" {
 		input["label"] = a.Label
 	}
-	res := t.exec(ctx, `mutation($input: WebAppVersionsCreateInput!) { createWebAppVersions(input: $input) { id } }`, map[string]any{"input": input})
-	if res == nil {
-		return "", errors.New("engine unavailable")
+	data, err := t.engineAs(ctx, `mutation($input: WebAppVersionsCreateInput!) { createWebAppVersions(input: $input) { id } }`, map[string]any{"input": input})
+	if err != nil {
+		return "", err
 	}
-	if res.HasErrors() {
-		if len(res.Errors) > 0 {
-			return "", errors.New(res.Errors[0].Message)
-		}
-		return "", errors.New("engine error")
-	}
-	data, _ := res.Data.(map[string]any)
-	v, _ := data["createWebAppVersions"].(map[string]any)
-	versionID, _ := v["id"].(string)
+	created, _ := data["createWebAppVersions"].(map[string]any)
+	versionID, _ := created["id"].(string)
 	if versionID == "" {
 		return "", errors.New("create version returned no id")
 	}
 
-	filesResult := make([]map[string]any, 0, len(a.Files))
+	files := make([]map[string]any, 0, len(a.Files))
 	for _, f := range a.Files {
 		mt := f.MimeType
 		if mt == "" {
-			mt = mimeTypeForPath(f.Path)
+			mt = appMimeType(f.Path)
 		}
-		size := int64(0)
-		if f.SizeBytes != nil {
-			size = *f.SizeBytes
+		data, err := t.engineAs(ctx, `mutation($input: RequestUploadWebAppFilesInput!) { requestUploadWebAppFiles(input: $input) { id presignedURL method headers { name value } expiresAt } }`,
+			map[string]any{"input": map[string]any{
+				"groupId":   groupID,
+				"versionId": versionID,
+				"path":      f.Path,
+				"filename":  path.Base(f.Path),
+				"mimeType":  mt,
+				"sizeBytes": *f.SizeBytes,
+			}})
+		if err != nil {
+			return "", fmt.Errorf("file %q: %w", f.Path, err)
 		}
-		filename := path.Base(f.Path)
-		uploadInput := map[string]any{
-			"groupId":   groupID,
-			"versionId": versionID,
-			"path":      f.Path,
-			"filename":  filename,
-			"mimeType":  mt,
-			"sizeBytes": size,
-		}
-		ures := t.exec(ctx, `mutation($input: RequestUploadWebAppFilesInput!) { requestUploadWebAppFiles(input: $input) { id presignedURL method headers { name value } expiresAt } }`, map[string]any{"input": uploadInput})
-		if ures == nil {
-			return "", errors.New("engine unavailable")
-		}
-		if ures.HasErrors() {
-			if len(ures.Errors) > 0 {
-				return "", errors.New(ures.Errors[0].Message)
-			}
-			return "", errors.New("engine error")
-		}
-		udata, _ := ures.Data.(map[string]any)
-		upload, _ := udata["requestUploadWebAppFiles"].(map[string]any)
-		method, _ := upload["method"].(string)
+		up, _ := data["requestUploadWebAppFiles"].(map[string]any)
+		method, _ := up["method"].(string)
 		if method == "" {
 			method = http.MethodPut
 		}
-		headers := make([]map[string]string, 0)
-		if hs, ok := upload["headers"].([]interface{}); ok {
+		headers := []map[string]any{}
+		if hs, ok := up["headers"].([]any); ok {
 			for _, h := range hs {
 				if hm, ok := h.(map[string]any); ok {
-					headers = append(headers, map[string]string{"name": toString(hm["name"]), "value": toString(hm["value"])})
+					headers = append(headers, map[string]any{"name": hm["name"], "value": hm["value"]})
 				}
 			}
 		}
-		filesResult = append(filesResult, map[string]any{
+		files = append(files, map[string]any{
 			"path":       f.Path,
-			"url":        upload["presignedURL"],
+			"url":        up["presignedURL"],
 			"method":     method,
 			"headers":    headers,
-			"expires_at": upload["expiresAt"],
+			"expires_at": up["expiresAt"],
 		})
 	}
 
-	result := map[string]any{
-		"version_id": versionID,
-		"group_id":   groupID,
-		"files":      filesResult,
-	}
-	text, err := jsonText(result)
+	// The reply carries presigned addresses: cut, they are broken, so an
+	// oversized reply is an error and never goes through clip().
+	b, err := json.Marshal(map[string]any{"version_id": versionID, "group_id": groupID, "files": files})
 	if err != nil {
 		return "", err
 	}
-	if t.limit > 0 && len(text) > t.limit {
-		return "", fmt.Errorf("app_upload result for %d files is %d bytes, exceeding the limit of %d", len(a.Files), len(text), t.limit)
+	if t.limit > 0 && len(b) > t.limit {
+		return "", fmt.Errorf("app_upload result for %d files is %d bytes, over the result limit of %d; the version %s is created but unpublished", len(a.Files), len(b), t.limit, versionID)
 	}
-	return text, nil
+	return string(b), nil
 }
 
-func (t *mcpTools) resolveGroupID(ctx context.Context, handle string) (string, error) {
+// appGroupID resolves the group an upload targets: the root group when the
+// handle is empty, the group with that handle otherwise.
+func (t *mcpTools) appGroupID(ctx context.Context, handle string) (string, error) {
 	if handle == "" {
-		res := t.exec(ctx, `query { groups(filter: {kind: {_eq: "system"}}) { id path } }`, nil)
-		if res == nil {
-			return "", errors.New("engine unavailable")
+		data, err := t.engineAs(ctx, `query { groups(filter: {kind: {_eq: "system"}}) { id path } }`, nil)
+		if err != nil {
+			return "", err
 		}
-		if res.HasErrors() {
-			if len(res.Errors) > 0 {
-				return "", errors.New(res.Errors[0].Message)
-			}
-			return "", errors.New("engine error")
-		}
-		data, _ := res.Data.(map[string]any)
-		groups, _ := data["groups"].([]interface{})
+		groups, _ := data["groups"].([]any)
 		for _, g := range groups {
 			gm, _ := g.(map[string]any)
-			path, _ := gm["path"].(string)
-			if path != rootGroupPath {
+			if p, _ := gm["path"].(string); p != rootGroupPath {
 				continue
 			}
-			id, _ := gm["id"].(string)
-			if id != "" {
+			if id, _ := gm["id"].(string); id != "" {
 				return id, nil
 			}
 		}
 		return "", errors.New("root group not found")
 	}
-	res := t.exec(ctx, `query($h: String!) { groups(filter: {handle: {_eq: $h}}) { id } }`, map[string]any{"h": handle})
-	if res == nil {
-		return "", errors.New("engine unavailable")
+	data, err := t.engineAs(ctx, `query($h: String!) { groups(filter: {handle: {_eq: $h}}) { id } }`, map[string]any{"h": handle})
+	if err != nil {
+		return "", err
 	}
-	if res.HasErrors() {
-		if len(res.Errors) > 0 {
-			return "", errors.New(res.Errors[0].Message)
+	groups, _ := data["groups"].([]any)
+	if len(groups) > 0 {
+		gm, _ := groups[0].(map[string]any)
+		if id, _ := gm["id"].(string); id != "" {
+			return id, nil
 		}
-		return "", errors.New("engine error")
 	}
-	data, _ := res.Data.(map[string]any)
-	groups, _ := data["groups"].([]interface{})
-	if len(groups) == 0 {
-		return "", fmt.Errorf("unknown group %q", handle)
-	}
-	gm, _ := groups[0].(map[string]any)
-	id, _ := gm["id"].(string)
-	if id == "" {
-		return "", fmt.Errorf("unknown group %q", handle)
-	}
-	return id, nil
+	return "", fmt.Errorf("unknown group %q", handle)
 }
 
+// appPublish confirms every unconfirmed file of the version as the caller,
+// then runs the publish the route runs, with audit source mcp.
 func (t *mcpTools) appPublish(ctx context.Context, raw json.RawMessage) (string, error) {
-	p := t.appPub()
-	if p == nil {
-		return "", errors.New("web app publishing is not available")
+	p, err := t.appPublishingOff()
+	if err != nil {
+		return "", err
 	}
-	if p.appsDir == "" {
-		return "", errors.New("OMNI_APPS_DIR is not set; publishing is disabled")
-	}
-	if p.store == nil {
-		return "", errors.New("web app file storage is not configured")
-	}
-
 	var a struct {
 		VersionID string `json:"version_id"`
 	}
@@ -644,52 +604,42 @@ func (t *mcpTools) appPublish(ctx context.Context, raw json.RawMessage) (string,
 	if a.VersionID == "" {
 		return "", errors.New("version_id is required")
 	}
-
 	u, ok := auth.UserFromContext(ctx)
 	if !ok {
 		return "", errors.New("sign in required")
 	}
-
-	// Confirm unconfirmed files.
-	cres := t.exec(ctx, `query($v: ID!) { webAppFiles(filter: {versionId: {_eq: $v}, confirmedAt: {_is_null: true}}) { id path } }`, map[string]any{"v": a.VersionID})
-	if cres == nil {
-		return "", errors.New("engine unavailable")
-	}
-	if cres.HasErrors() {
-		if len(cres.Errors) > 0 {
-			return "", errors.New(cres.Errors[0].Message)
+	if _, err := p.versionGroup(ctx, a.VersionID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", errors.New("unknown version")
 		}
-		return "", errors.New("engine error")
-	}
-	cdata, _ := cres.Data.(map[string]any)
-	unconfirmed, _ := cdata["webAppFiles"].([]interface{})
-	for _, x := range unconfirmed {
-		xm, _ := x.(map[string]any)
-		id, _ := xm["id"].(string)
-		path, _ := xm["path"].(string)
-		cr := t.exec(ctx, `mutation($id: ID!) { confirmUploadWebAppFiles(id: $id) { id } }`, map[string]any{"id": id})
-		if cr == nil {
-			return "", errors.New("engine unavailable")
-		}
-		if cr.HasErrors() {
-			if len(cr.Errors) > 0 {
-				return "", fmt.Errorf("file %q: %s", path, cr.Errors[0].Message)
-			}
-			return "", fmt.Errorf("file %q: engine error", path)
-		}
+		return "", errors.New("version lookup failed")
 	}
 
-	versionID, groupID, url, err := p.publish(ctx, u.ID, a.VersionID, mcpRequest(ctx).RemoteAddr, "mcp")
+	vid, _ := json.Marshal(a.VersionID)
+	data, err := t.engineAs(ctx, `query { webAppFiles(filter: {versionId: {_eq: `+string(vid)+`}}) { id path confirmedAt } }`, nil)
 	if err != nil {
-		if pe, ok := err.(*appPublishFailure); ok {
-			return "", errors.New(pe.Message)
+		return "", err
+	}
+	rows, _ := data["webAppFiles"].([]any)
+	for _, r := range rows {
+		row, _ := r.(map[string]any)
+		if row["confirmedAt"] != nil {
+			continue
+		}
+		id, _ := row["id"].(string)
+		rel, _ := row["path"].(string)
+		if _, err := t.engineAs(ctx, `mutation($id: ID!) { confirmUploadWebAppFiles(id: $id) { id } }`, map[string]any{"id": id}); err != nil {
+			return "", fmt.Errorf("file %q was not confirmed: %w", rel, err)
+		}
+	}
+
+	versionID, groupID, url, err := p.publish(ctx, u.ID, a.VersionID, mcpRequest(ctx).RemoteAddr, mcpSource)
+	if err != nil {
+		var pf *appPublishFailure
+		if errors.As(err, &pf) {
+			return "", errors.New(pf.Message)
 		}
 		return "", err
 	}
-	result := map[string]any{
-		"version_id": versionID,
-		"group_id":   groupID,
-		"url":        url,
-	}
-	return jsonText(result)
+	return jsonText(map[string]any{"version_id": versionID, "group_id": groupID, "url": url})
 }

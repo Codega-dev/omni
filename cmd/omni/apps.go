@@ -215,13 +215,13 @@ func appPublishHandler(p *appPublisher) http.Handler {
 		var body struct {
 			VersionID string `json:"version_id"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.VersionID == "" {
-			http.Error(w, `{"error":"version_id is required"}`, http.StatusBadRequest)
-			return
+		// A body that does not decode leaves the id empty: publish refuses
+		// it after the 503 checks, which keeps the refusal order.
+		if json.NewDecoder(req.Body).Decode(&body) != nil {
+			body.VersionID = ""
 		}
-		ctx := req.Context()
 
-		versionID, groupID, url, err := p.publish(ctx, u.ID, body.VersionID, req.RemoteAddr, "admin")
+		versionID, groupID, url, err := p.publish(req.Context(), u.ID, body.VersionID, req.RemoteAddr, "admin")
 		if err != nil {
 			if pe, ok := err.(*appPublishFailure); ok {
 				w.WriteHeader(pe.Status)
@@ -240,12 +240,21 @@ func appPublishHandler(p *appPublisher) http.Handler {
 	})
 }
 
+// publish is the whole publish after authentication, shared by the route and
+// the MCP app_publish tool: userID is the caller, requestAddr the address the
+// trail row records and source its audit source ("admin" on the route, "mcp"
+// through a tool). It returns the reply values (version id, group id, url) or
+// an *appPublishFailure carrying the HTTP status and message, in the refusal
+// order documented on appPublishHandler.
 func (p *appPublisher) publish(ctx context.Context, userID, versionID, requestAddr, source string) (string, string, string, error) {
 	if p.appsDir == "" {
 		return "", "", "", &appPublishFailure{Status: http.StatusServiceUnavailable, Message: "OMNI_APPS_DIR is not set; publishing is disabled"}
 	}
 	if p.store == nil {
 		return "", "", "", &appPublishFailure{Status: http.StatusServiceUnavailable, Message: "web app file storage is not configured"}
+	}
+	if versionID == "" {
+		return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: "version_id is required"}
 	}
 
 	groupID, err := p.versionGroup(ctx, versionID)
@@ -332,7 +341,6 @@ func (p *appPublisher) publish(ctx context.Context, userID, versionID, requestAd
 		Message:      msg,
 		Source:       source,
 		RequestIP:    requestAddr,
-		ActorID:      userID,
 	})
 	replyURL := p.appURL()
 	if groupApp {
