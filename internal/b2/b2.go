@@ -25,6 +25,9 @@ type Client struct {
 	appKey string
 	bucket string
 
+	// authURL is where Authorize signs in; tests point it at a fake.
+	authURL string
+
 	apiURL      string
 	dlURL       string
 	authToken   string
@@ -42,11 +45,74 @@ type File struct {
 }
 
 func New(keyID, appKey, bucket string) *Client {
-	return &Client{keyID: keyID, appKey: appKey, bucket: bucket}
+	return &Client{keyID: keyID, appKey: appKey, bucket: bucket, authURL: authorizeURL}
+}
+
+const authorizeURL = "https://api.backblazeb2.com/b2api/v2/b2_authorize_account"
+
+// send runs the request build makes. B2 sign-ins last 24 hours, so a 401
+// signs in again and sends a newly built request once more; build must read
+// the client's addresses and token each time it is called. Any status other
+// than 200 is returned to the caller as a response, never as an empty result.
+func (c *Client) send(build func() (*http.Request, error)) (*http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		req, err := build()
+		if err != nil {
+			return nil, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusUnauthorized || attempt > 0 {
+			return resp, nil
+		}
+		resp.Body.Close()
+		if err := c.Reauthorize(); err != nil {
+			return nil, fmt.Errorf("sign in again after 401: %w", err)
+		}
+	}
+}
+
+// api posts a JSON call to the B2 API and decodes a 200 answer into out (nil
+// to ignore it). body is called per attempt: a new sign-in can change it.
+func (c *Client) api(name string, body func() any, out any) error {
+	resp, err := c.send(func() (*http.Request, error) { return c.apiRequest(name, body()) })
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return readAPI(name, resp, out)
+}
+
+func (c *Client) apiRequest(name string, body any) (*http.Request, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest("POST", c.apiURL+"/b2api/v2/"+name, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", c.authToken)
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
+}
+
+// readAPI closes the answer, and turns any status but 200 into an error.
+func readAPI(name string, resp *http.Response, out any) error {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("%s: %s: %s", name, resp.Status, body)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func (c *Client) Authorize() error {
-	req, _ := http.NewRequest("GET", "https://api.backblazeb2.com/b2api/v2/b2_authorize_account", nil)
+	req, _ := http.NewRequest("GET", c.authURL, nil)
 	req.SetBasicAuth(c.keyID, c.appKey)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -73,25 +139,24 @@ func (c *Client) Authorize() error {
 	return c.resolveBucketID()
 }
 
+// resolveBucketID is part of signing in, so it does not go through send: a
+// 401 here must not sign in again.
 func (c *Client) resolveBucketID() error {
-	body, _ := json.Marshal(map[string]string{
-		"accountId":  c.accountID,
-		"bucketName": c.bucket,
-	})
-	req, _ := http.NewRequest("POST", c.apiURL+"/b2api/v2/b2_list_buckets", bytes.NewReader(body))
-	req.Header.Set("Authorization", c.authToken)
-	req.Header.Set("Content-Type", "application/json")
+	const name = "b2_list_buckets"
+	req, err := c.apiRequest(name, map[string]string{"accountId": c.accountID, "bucketName": c.bucket})
+	if err != nil {
+		return err
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	var out struct {
 		Buckets []struct {
 			BucketID string `json:"bucketId"`
 		} `json:"buckets"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := readAPI(name, resp, &out); err != nil {
 		return err
 	}
 	if len(out.Buckets) == 0 {
@@ -102,61 +167,72 @@ func (c *Client) resolveBucketID() error {
 }
 
 func (c *Client) refreshUploadURL() error {
-	body, _ := json.Marshal(map[string]string{"bucketId": c.bucketID})
-	req, _ := http.NewRequest("POST", c.apiURL+"/b2api/v2/b2_get_upload_url", bytes.NewReader(body))
-	req.Header.Set("Authorization", c.authToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
 	var out struct {
 		UploadURL          string `json:"uploadUrl"`
 		AuthorizationToken string `json:"authorizationToken"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	err := c.api("b2_get_upload_url", func() any { return map[string]string{"bucketId": c.bucketID} }, &out)
+	if err != nil {
 		return err
+	}
+	if out.UploadURL == "" {
+		return fmt.Errorf("b2_get_upload_url: the answer names no upload address")
 	}
 	c.uploadURL = out.UploadURL
 	c.uploadToken = out.AuthorizationToken
 	return nil
 }
 
+// Upload stores data under key. The upload address has a token of its own
+// that expires too: a 401 gets a new address and tries once more.
 func (c *Client) Upload(key string, data []byte) error {
-	if c.uploadURL == "" {
-		if err := c.refreshUploadURL(); err != nil {
+	sha1hex := fmt.Sprintf("%x", sha1.Sum(data))
+	for attempt := 0; ; attempt++ {
+		if c.uploadURL == "" {
+			if err := c.refreshUploadURL(); err != nil {
+				return err
+			}
+		}
+		status, err := c.uploadOnce(key, data, sha1hex)
+		if err == nil {
+			return nil
+		}
+		c.uploadURL = "" // a failed address is not used again
+		if status != http.StatusUnauthorized || attempt > 0 {
 			return err
 		}
 	}
-	h := sha1.New()
-	h.Write(data)
-	sha1hex := fmt.Sprintf("%x", h.Sum(nil))
+}
 
-	req, _ := http.NewRequest("POST", c.uploadURL, bytes.NewReader(data))
+// uploadOnce sends data to the current upload address and returns the status
+// (0 when no answer came).
+func (c *Client) uploadOnce(key string, data []byte, sha1hex string) (int, error) {
+	req, err := http.NewRequest("POST", c.uploadURL, bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
 	req.Header.Set("Authorization", c.uploadToken)
 	req.Header.Set("X-Bz-File-Name", key)
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Bz-Content-Sha1", sha1hex)
-	req.ContentLength = int64(len(data))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		c.uploadURL = "" // force refresh on next call
-		return err
+		return 0, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		c.uploadURL = ""
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("b2 upload %s: %s: %s", key, resp.Status, body)
+	return resp.StatusCode, readAPI("b2 upload "+key, resp, nil)
+}
+
+func (c *Client) downloadRequest(ctx context.Context, key string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.dlURL+"/file/"+c.bucket+"/"+key, nil)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	req.Header.Set("Authorization", c.authToken)
+	return req, nil
 }
 
 func (c *Client) Download(key string) ([]byte, error) {
-	req, _ := http.NewRequest("GET", c.dlURL+"/file/"+c.bucket+"/"+key, nil)
-	req.Header.Set("Authorization", c.authToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.send(func() (*http.Request, error) { return c.downloadRequest(context.Background(), key) })
 	if err != nil {
 		return nil, err
 	}
@@ -173,9 +249,7 @@ func (c *Client) Download(key string) ([]byte, error) {
 // DownloadToFile streams an object to dest rather than buffering it in memory —
 // used for plugin RPMs, which are far larger than the DB dumps Download handles.
 func (c *Client) DownloadToFile(ctx context.Context, key, dest string) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", c.dlURL+"/file/"+c.bucket+"/"+key, nil)
-	req.Header.Set("Authorization", c.authToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.send(func() (*http.Request, error) { return c.downloadRequest(ctx, key) })
 	if err != nil {
 		return err
 	}
@@ -196,41 +270,24 @@ func (c *Client) DownloadToFile(ctx context.Context, key, dest string) error {
 }
 
 func (c *Client) List(prefix string) ([]File, error) {
-	body, _ := json.Marshal(map[string]interface{}{
-		"bucketId":     c.bucketID,
-		"prefix":       prefix,
-		"maxFileCount": 1000,
-	})
-	req, _ := http.NewRequest("POST", c.apiURL+"/b2api/v2/b2_list_file_names", bytes.NewReader(body))
-	req.Header.Set("Authorization", c.authToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
 	var out struct {
 		Files []File `json:"files"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	err := c.api("b2_list_file_names", func() any {
+		return map[string]any{"bucketId": c.bucketID, "prefix": prefix, "maxFileCount": 1000}
+	}, &out)
+	if err != nil {
 		return nil, err
 	}
 	return out.Files, nil
 }
 
 func (c *Client) DeleteFile(fileID, fileName string) error {
-	body, _ := json.Marshal(map[string]string{"fileId": fileID, "fileName": fileName})
-	req, _ := http.NewRequest("POST", c.apiURL+"/b2api/v2/b2_delete_file_version", bytes.NewReader(body))
-	req.Header.Set("Authorization", c.authToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	err := c.api("b2_delete_file_version", func() any {
+		return map[string]string{"fileId": fileID, "fileName": fileName}
+	}, nil)
 	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("b2 delete %s: %s: %s", fileName, resp.Status, body)
+		return fmt.Errorf("b2 delete %s: %w", fileName, err)
 	}
 	return nil
 }
@@ -251,7 +308,7 @@ func (c *Client) LatestFile(prefix string) (*File, error) {
 	return &files[0], nil
 }
 
-// Reauthorize refreshes the auth token; call when requests start returning 401.
+// Reauthorize signs in again. Every call does this by itself on a 401.
 func (c *Client) Reauthorize() error {
 	c.uploadURL = ""
 	return c.Authorize()
