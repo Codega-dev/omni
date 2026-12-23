@@ -397,3 +397,57 @@ func TestMCPToolsListReadOnlyHints(t *testing.T) {
 		}
 	}
 }
+
+// tools/list names each tool's owner: omni for its own tools, the
+// identity's resolved plugin name for a plugin tool (even one named
+// mci.x), and no _meta when the identity or resolved name is unknown.
+func TestMCPToolsListOwnerMeta(t *testing.T) {
+	specs := []engine.ListedTool{
+		{ToolSpec: pluginproto.ToolSpec{Name: "search.query", Description: "search"}, Identity: "id-search"},
+		{ToolSpec: pluginproto.ToolSpec{Name: "mci.x", Description: "mci"}, Identity: "id-other"},
+		{ToolSpec: pluginproto.ToolSpec{Name: "unknown.y", Description: "unknown"}, Identity: "id-unknown"},
+		{ToolSpec: pluginproto.ToolSpec{Name: "shadow.z", Description: "omni plugin"}, Identity: "id-omni"},
+	}
+	tools := &mcpTools{guide: mcpGuide, plugins: &mcpPlugins{
+		listed: func() []engine.ListedTool { return specs },
+		owner: func(_ context.Context, id string) string {
+			return map[string]string{"id-search": "search", "id-other": "other", "id-omni": "omni"}[id]
+		},
+		authorize: func(context.Context, string, string) error { return nil },
+	}}
+	h := mcpHandler(mcpServer(tools, nil))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]map[string]any{}
+	for _, x := range out["result"].(map[string]any)["tools"].([]any) {
+		m := x.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	ownerOf := func(name string) (string, bool) {
+		meta, ok := byName[name]["_meta"].(map[string]any)
+		if !ok {
+			return "", false
+		}
+		v, ok := meta["omni/owner"].(string)
+		return v, ok
+	}
+	for _, name := range []string{"schema_get", "schema_plan", "schema_apply", "query", "mutate", "schema_guide", "app_upload", "app_publish"} {
+		if got, ok := ownerOf(name); !ok || got != "omni" {
+			t.Errorf("%s owner = %q (ok=%v), want omni", name, got, ok)
+		}
+	}
+	for name, want := range map[string]string{"search_query": "search", "mci_x": "other"} {
+		if got, ok := ownerOf(name); !ok || got != want {
+			t.Errorf("%s owner = %q (ok=%v), want %q", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"unknown_y", "shadow_z"} {
+		if meta, ok := byName[name]["_meta"]; ok {
+			t.Errorf("%s carries _meta = %v, want none", name, meta)
+		}
+	}
+}

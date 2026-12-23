@@ -361,6 +361,34 @@ func TestPluginRouter_ToolLifecycle(t *testing.T) {
 	}
 }
 
+// TestPluginRouter_ToolsCarryHandlerIdentity: each listing carries the
+// authenticated identity of the connection holding the handler, and a
+// re-registration from the same connection keeps it while updating the spec.
+func TestPluginRouter_ToolsCarryHandlerIdentity(t *testing.T) {
+	r := NewPluginRouter()
+	conn := &fakePluginConn{id: "p1", identity: "plugin-owner", router: r}
+	if err := r.Register(conn, RegisterPayload{
+		Handlers: []string{"search.query"},
+		Tools:    []pluginproto.ToolSpec{toolSpec("search.query", "old")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := r.Tools()
+	if len(got) != 1 || got[0].Identity != "plugin-owner" || got[0].Name != "search.query" {
+		t.Fatalf("Tools = %+v, want one listing with identity plugin-owner", got)
+	}
+	if err := r.Register(conn, RegisterPayload{
+		Handlers: []string{"search.query"},
+		Tools:    []pluginproto.ToolSpec{toolSpec("search.query", "new")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = r.Tools()
+	if len(got) != 1 || got[0].Identity != "plugin-owner" || got[0].Description != "new" {
+		t.Fatalf("after re-registration Tools = %+v, want identity kept and spec updated", got)
+	}
+}
+
 func TestPluginRouter_DarkRegistrationListsNothing(t *testing.T) {
 	r := NewPluginRouter()
 	conn := &fakePluginConn{id: "p1", identity: "plugin-test", router: r}

@@ -1341,7 +1341,8 @@ func main() {
 	}
 	pluginRouter.SetReservedToolNames(reserved)
 	mcpTools.plugins = &mcpPlugins{
-		tools:      pluginRouter.Tools,
+		listed:     pluginRouter.Tools,
+		owner:      registrations.PluginNameForIdentity,
 		authorize:  pluginShim.Authorize,
 		call:       pluginShim.Call,
 		budget:     pluginShim.Budget,

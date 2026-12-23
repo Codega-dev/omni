@@ -69,11 +69,17 @@ const (
 // marks tools that only read: tools/list advertises it as the standard
 // annotations.readOnlyHint so a client can decide which calls need a
 // person's approval.
+//
+// **invariant:** Owner comes from the authenticated identity that holds the
+// tool — "omni" for the server's own tools, or the owner resolved from the
+// connection's authenticated identity — and never from a plugin's own text.
+// tools/list writes it as _meta["omni/owner"]; empty omits _meta.
 type Tool struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage
 	ReadOnly    bool
+	Owner       string
 	Call        func(ctx context.Context, args json.RawMessage) (string, error)
 }
 
@@ -319,6 +325,9 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 			entry := map[string]any{"name": t.Name, "description": t.Description, "inputSchema": schema}
 			if t.ReadOnly {
 				entry["annotations"] = map[string]any{"readOnlyHint": true}
+			}
+			if t.Owner != "" {
+				entry["_meta"] = map[string]any{"omni/owner": t.Owner}
 			}
 			out = append(out, entry)
 		}

@@ -62,6 +62,9 @@ type mcpTools struct {
 // mcpSource is the audit source of every row written under a tool call.
 const mcpSource = "mcp"
 
+// mcpOwner is the owner reported for omni's own tools.
+const mcpOwner = "omni"
+
 // mcpClientNote is the audit message naming the MCP client, "" when unknown.
 func mcpClientNote(ctx context.Context) string {
 	if c := mcp.ClientName(ctx); c != "" {
@@ -101,7 +104,7 @@ func (t *mcpTools) clip(text string) string {
 
 func (t *mcpTools) tool(name, desc string, readOnly bool, schema string, fn func(ctx context.Context, args json.RawMessage) (string, error)) mcp.Tool {
 	return mcp.Tool{
-		Name: name, Description: desc, InputSchema: json.RawMessage(schema), ReadOnly: readOnly,
+		Name: name, Description: desc, InputSchema: json.RawMessage(schema), ReadOnly: readOnly, Owner: mcpOwner,
 		Call: func(ctx context.Context, args json.RawMessage) (string, error) {
 			out, err := fn(ctx, args)
 			if err != nil {
@@ -286,12 +289,36 @@ func jsonText(v any) (string, error) {
 // the one relay the /plugin proxy also uses. main wires the live router and
 // shim; tests wire fakes.
 type mcpPlugins struct {
-	tools     func() []pluginproto.ToolSpec
+	// tools is the unpaired spec seam; listed carries each handler's
+	// authenticated identity and supersedes it.
+	tools  func() []pluginproto.ToolSpec
+	listed func() []engine.ListedTool
+	// owner resolves an authenticated plugin identity to its approved
+	// plugin name; empty reports no owner.
+	owner     func(ctx context.Context, identity string) string
 	authorize func(ctx context.Context, action, resource string) error
 	call      func(ctx context.Context, handler string, body []byte) ([]byte, error)
 	budget    func(handler string) time.Duration
 	// serverOnly are handler prefixes never listed (auth.*).
 	serverOnly []string
+}
+
+// listedTools returns the advertised tools with the identity that holds
+// each handler. When only the legacy spec seam is set the identity is
+// unknown ("").
+func (p *mcpPlugins) listedTools() []engine.ListedTool {
+	if p.listed != nil {
+		return p.listed()
+	}
+	if p.tools == nil {
+		return nil
+	}
+	specs := p.tools()
+	out := make([]engine.ListedTool, len(specs))
+	for i, spec := range specs {
+		out[i] = engine.ListedTool{ToolSpec: spec}
+	}
+	return out
 }
 
 func (p *mcpPlugins) isServerOnly(handler string) bool {
@@ -314,12 +341,28 @@ type mcpCallKey struct{}
 // does not filter, because the relay authorizes again.
 func (t *mcpTools) pluginTools(ctx context.Context) []mcp.Tool {
 	p := t.plugins
-	if p == nil || p.tools == nil {
+	if p == nil {
+		return nil
+	}
+	specs := p.listedTools()
+	if len(specs) == 0 {
 		return nil
 	}
 	calling, _ := ctx.Value(mcpCallKey{}).(bool)
+	owners := map[string]string{}
+	ownerOf := func(identity string) string {
+		if p.owner == nil || identity == "" {
+			return ""
+		}
+		if name, ok := owners[identity]; ok {
+			return name
+		}
+		name := p.owner(ctx, identity)
+		owners[identity] = name
+		return name
+	}
 	var out []mcp.Tool
-	for _, spec := range p.tools() {
+	for _, spec := range specs {
 		if p.isServerOnly(spec.Name) {
 			continue
 		}
@@ -327,11 +370,18 @@ func (t *mcpTools) pluginTools(ctx context.Context) []mcp.Tool {
 			continue
 		}
 		handler := spec.Name
+		owner := ownerOf(spec.Identity)
+		if owner == mcpOwner {
+			// A plugin that took the name "omni" is never reported as
+			// omni's own tool.
+			owner = ""
+		}
 		out = append(out, mcp.Tool{
 			Name:        engine.MCPToolName(handler),
 			Description: spec.Description,
 			InputSchema: spec.InputSchema,
 			ReadOnly:    spec.ReadOnly,
+			Owner:       owner,
 			Call: func(ctx context.Context, args json.RawMessage) (string, error) {
 				return t.callPlugin(ctx, handler, args)
 			},

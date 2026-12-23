@@ -148,6 +148,32 @@ func (s *pluginStore) AttachmentForName(name string) engine.Attachment {
 	return engine.Attachment{Approval: normalizeVerdict(verdict), Enabled: enabled}
 }
 
+// pluginByIdentity reads the plugins row (id, name) bound to an
+// authenticated plugin identity. It is the lookup that names the plugin's
+// per-plugin role, reused for the owner of tools the identity holds.
+func (s *pluginStore) pluginByIdentity(ctx context.Context, identity string) (id, name string, err error) {
+	err = s.pool.QueryRow(ctx,
+		`SELECT id::text, name FROM plugins WHERE identity = $1`, identity).Scan(&id, &name)
+	return id, name, err
+}
+
+// PluginNameForIdentity returns the name of the plugin row bound to an
+// authenticated identity, or "" when no plugin holds that identity. It is
+// the same lookup the plugin's per-plugin role is named from; a plugin's
+// register-frame name is never used.
+func (s *pluginStore) PluginNameForIdentity(ctx context.Context, identity string) string {
+	if identity == "" {
+		return ""
+	}
+	bctx, cancel := context.WithTimeout(ctx, registrationDBTimeout)
+	defer cancel()
+	_, name, err := s.pluginByIdentity(bctx, identity)
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
 // AttachmentForIdentity reports the attachment answer for an
 // authenticated plugin principal id. Principals with no row
 // (bootstrapped but never registered) read as {pending, true} under a

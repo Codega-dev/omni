@@ -67,6 +67,8 @@ whole identity until you delete it.
 
 Read-only tools carry the standard MCP annotation in `tools/list`: `annotations: {"readOnlyHint": true}`. It is set on `schema_get`, `schema_plan`, `query` and `schema_guide`, and on a plugin tool whose spec marks it read-only; `mutate`, `schema_apply`, `app_upload` and `app_publish` carry no hint, so a client can decide which calls need a person's approval.
 
+`tools/list` also names each tool's owner in `_meta: {"omni/owner": "<name>"}`. omni's own tools report `omni`; a plugin tool reports the plugin's approved name, found from the authenticated identity of the connection that holds its handler — never from the name the plugin writes in its register frame. A tool whose owner cannot be found carries no `_meta` entry, and a plugin approved under the name `omni` is reported with no owner rather than as omni itself.
+
 `schema_plan` and `schema_apply` run the same code as `POST /schema/plan` and
 `/schema/apply`, and the same gate: a group's fragment is named for its handle, and a user
 needs the `schema` grant at that group's path. Errors are the HTTP handlers' messages
@@ -88,7 +90,9 @@ by `_`). A spec marked read-only lists with the read-only hint above.
 
 - **Listing by grant.** `tools/list` appends, after the engine tools, one tool per advertised
   spec for which the caller holds `invoke` on `handler:<name>`, so a caller lists only what
-  they may call. `auth.*` handlers are never listed.
+  they may call. `auth.*` handlers are never listed. Each carries its plugin's approved name
+  in `_meta` as `omni/owner` (see [Tools](#tools)), from the holding connection's identity
+  rather than the tool's name.
 - **Calling.** `tools/call` sends the arguments as the JSON body through the same relay as
   `POST /plugin/<name>`: server-only refusal, the invoke gate, identity and quota
   enrichment, the per-handler timeout. The plugin's response bytes are the text content.

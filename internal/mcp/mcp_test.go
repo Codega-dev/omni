@@ -92,6 +92,32 @@ func TestPingAndLists(t *testing.T) {
 	}
 }
 
+func TestToolsListOwnerMeta(t *testing.T) {
+	s := &Server{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Tools: []Tool{
+			{Name: "own", Owner: "omni"},
+			{Name: "other", Owner: "wiki"},
+			{Name: "anonymous"},
+		},
+	}
+	_, out := post(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, nil)
+	byName := map[string]map[string]any{}
+	for _, x := range out["result"].(map[string]any)["tools"].([]any) {
+		m := x.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	for name, want := range map[string]string{"own": "omni", "other": "wiki"} {
+		meta, _ := byName[name]["_meta"].(map[string]any)
+		if meta == nil || meta["omni/owner"] != want {
+			t.Errorf("%s _meta = %v, want omni/owner %q", name, meta, want)
+		}
+	}
+	if meta, ok := byName["anonymous"]["_meta"]; ok {
+		t.Errorf("anonymous tool carries _meta = %v, want none", meta)
+	}
+}
+
 func TestToolsFor(t *testing.T) {
 	s := testServer()
 	s.ToolsFor = func(context.Context) []Tool { return s.Tools[:1] }

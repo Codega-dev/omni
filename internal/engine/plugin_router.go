@@ -337,13 +337,23 @@ func (r *PluginRouter) checkTools(p RegisterPayload) error {
 	return nil
 }
 
-// Tools returns one spec per handler name that has an attached entry with
+// ListedTool is one advertised plugin tool paired with the authenticated
+// identity of the connection that holds its handler. Identity is set by
+// the router from PluginConn.Identity() at registration, never from the
+// register frame, so a plugin cannot choose the identity it is listed under.
+type ListedTool struct {
+	pluginproto.ToolSpec
+	Identity string
+}
+
+// Tools returns one listing per handler name that has an attached entry with
 // a spec, sorted by name. When instances disagree the most recent
-// registration's spec wins.
-func (r *PluginRouter) Tools() []pluginproto.ToolSpec {
+// registration's spec wins. Each listing carries the authenticated identity
+// of the connection holding that winning entry.
+func (r *PluginRouter) Tools() []ListedTool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var out []pluginproto.ToolSpec
+	var out []ListedTool
 	for name, entries := range r.handlers {
 		var best *handlerEntry
 		for _, e := range entries {
@@ -354,7 +364,7 @@ func (r *PluginRouter) Tools() []pluginproto.ToolSpec {
 		if best != nil {
 			t := *best.tool
 			t.Name = name
-			out = append(out, t)
+			out = append(out, ListedTool{ToolSpec: t, Identity: best.identity})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

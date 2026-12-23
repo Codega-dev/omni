@@ -285,9 +285,8 @@ func (s *pluginStore) approveNewRole(ctx context.Context, r *accessRequest) (map
 // the transition calls grantDeclared. A plugin request approved any
 // other way is refused by validation before this runs.
 func (s *pluginStore) approvePluginRequest(ctx context.Context, r *accessRequest, roleID string) (map[string]any, error) {
-	var pluginID, pluginName string
-	if err := s.pool.QueryRow(ctx,
-		`SELECT id::text, name FROM plugins WHERE identity = $1`, r.principalID).Scan(&pluginID, &pluginName); err != nil {
+	pluginID, pluginName, err := s.pluginByIdentity(ctx, r.principalID)
+	if err != nil {
 		return nil, errRequestNotFound
 	}
 	var wantRole string

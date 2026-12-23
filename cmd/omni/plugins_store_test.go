@@ -107,6 +107,22 @@ type pluginIdentityRow struct {
 	name string
 }
 
+func TestPluginNameForIdentity(t *testing.T) {
+	db := &recordingDB{pluginByIdentity: map[string]pluginIdentityRow{
+		"id-other": {id: "row-other", name: "other"},
+	}}
+	s := newPluginStore(db, slog.Default())
+	if got := s.PluginNameForIdentity(context.Background(), "id-other"); got != "other" {
+		t.Errorf("known identity = %q, want other", got)
+	}
+	if got := s.PluginNameForIdentity(context.Background(), "id-unknown"); got != "" {
+		t.Errorf("unknown identity = %q, want none", got)
+	}
+	if got := s.PluginNameForIdentity(context.Background(), ""); got != "" {
+		t.Errorf("empty identity = %q, want none", got)
+	}
+}
+
 // modulePluginRow is one plugins row for the module-enable path.
 type modulePluginRow struct {
 	name     string
