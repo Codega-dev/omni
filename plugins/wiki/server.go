@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
+	"example.com/omni-plugin-wiki/internal/pdf"
+	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
@@ -50,6 +53,23 @@ type server struct {
 	// files reads Files uploads for image saves. Nil when the plugin has no
 	// Files access; image.save reports that instead of nil-dereferencing.
 	files fileStore
+
+	// pdfs stores drawn PDFs in a group's file storage.
+	pdfs pdfStore
+
+	// drawPDF draws a document; main sets pdf.Render, a child process. When it
+	// is nil, wiki.pdf draws with that all the same, and a publish keeps no PDF
+	// archive: only a server built by hand, as in a test, has none.
+	drawPDF func(context.Context, pdf.Document) ([]byte, error)
+
+	// pdfSizes holds the pdfSize of stored PDFs by group and file id.
+	pdfSizes sync.Map
+
+	// brand is the configured brand for printed documents.
+	brand brand.Brand
+
+	// scope describes the repository's language folders.
+	scope sign.Scope
 
 	// imgGit writes images into drafts. Nil on the server backend.
 	imgGit imageGit
@@ -592,9 +612,16 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	for _, e := range entries {
 		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Diff: e.Diff})
 	}
+	snap, err := s.pdfSnapshotOf(ctx, "") // the archive is the published branch's
+	if err != nil {
+		return nil, fmt.Errorf("wiki: the page archive: %w", err)
+	}
 	return json.Marshal(struct {
 		History []row `json:"history"`
-	}{rows})
+		// Archived are the PDFs the page archive holds of the page, oldest
+		// first: what was published, and never changed since.
+		Archived []archivedPDF `json:"archived"`
+	}{rows, archivedIn(snap.versions, s.archiveFolder(path))})
 }
 
 // historySource finds the store that reads path's log: the served tree on

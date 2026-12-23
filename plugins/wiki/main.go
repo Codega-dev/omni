@@ -26,6 +26,10 @@
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
 //	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
+//	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang?, archived? }
+//	                                                     -> { file_id, name, pages, bytes, partial, left_out }
+//	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
+//	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
 //	                                                     signatures: {needed, waiting, people, any_of?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
@@ -56,7 +60,7 @@
 //	wiki.sign           { draft, title, pages: [{path, fingerprint}] } -> { status: signed | changed | not_required | not_requested |
 //	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
 //	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
-//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}] }
+//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}], archived: [{name, date, version, source}] }
 //	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
 //	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
@@ -114,6 +118,7 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
 )
@@ -122,6 +127,14 @@ import (
 var vocabulary string
 
 func main() {
+	// A render child draws one document and reads no configuration.
+	if len(os.Args) == 2 && os.Args[1] == pdf.ChildCommand {
+		if err := pdf.Child(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	repoAnchor = plugin.RepoDirFromArgs(os.Args[1:])
 
 	// Non-secret config first: ini file or hardcoded dev defaults.
@@ -196,7 +209,7 @@ func main() {
 		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
 	}
 
-	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope}
 	// wiki.search runs as the caller: hand-built search requests carry the
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.
@@ -326,6 +339,8 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.inbound", s.inbound},
 		{"wiki.image.read", s.imageRead},
 		{"wiki.image.save", s.imageSave},
+		{"wiki.pdf", s.pdf},
+		{"wiki.pdf.outline", s.pdfOutline},
 		{"wiki.drafts.list", s.draftsList},
 		{"wiki.draft.details", s.draftDetails},
 		{"wiki.draft.assign", s.draftAssign},

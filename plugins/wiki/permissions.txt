@@ -30,6 +30,9 @@ invoke handler:comms.send
 # copied into git, once at startup and then hourly.
 delete files
 
+# PDFs are stored in a group's .wiki-pdf folder through the Files/Folders tables.
+write files
+write folders
 # missing grants added by mci perms check -fix
 read files
 read folders

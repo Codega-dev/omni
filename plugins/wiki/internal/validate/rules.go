@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// Findings runs the rules over page p of the view: front matter, links and
-// images.
+// Findings runs the rules over page p of the view: front matter, links,
+// images and the text the page prints.
 //
 // **Ensures:** one finding per problem link, in document order; none for a
 // path that is not a page of the view. Rules:
@@ -16,13 +16,17 @@ import (
 //   - broken_link (error): a link to a file the tree does not hold, with a
 //     fix when one repair is unambiguous;
 //   - broken_anchor (error): a #anchor naming no heading of the page it
-//     leads to, with a fix when one heading is the obvious meant one.
+//     leads to, with a fix when one heading is the obvious meant one;
+//   - unprintable_character (warning): a character of the page's text no
+//     bundled font can draw, which prints as an empty box.
 //
-// External targets and links inside code are not checked.
+// External targets and links inside code are not checked. A character inside
+// code is not checked either.
 //
-// Images are checked by imageFindings (broken_image), and front matter by the
-// engine's schema, when it has one. The result lists the schema findings
-// first, then the links and images in document order.
+// Images are checked by imageFindings (broken_image), front matter by the
+// engine's schema, when it has one, and the page's text by printableFindings.
+// The result lists the schema findings first, then the links, images and
+// unprintable characters in document order.
 func (v *View) Findings(p string) []Finding {
 	pg := v.page(p)
 	if pg == nil {
@@ -39,6 +43,7 @@ func (v *View) Findings(p string) []Finding {
 		}
 	}
 	body = append(body, v.imageFindings(p, pg)...)
+	body = append(body, printableFindings(pg)...)
 	sort.SliceStable(body, func(i, j int) bool {
 		if body[i].Line != body[j].Line {
 			return body[i].Line < body[j].Line

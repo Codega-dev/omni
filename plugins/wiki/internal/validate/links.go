@@ -42,6 +42,12 @@ type Parsed struct {
 	// Headings maps each heading id the page renders with to the heading's
 	// visible text.
 	Headings map[string]string
+	// doc is the page's syntax tree and body the source it was parsed from:
+	// the front matter blanked, every newline kept, so a position in it is a
+	// position in the page as written. The printable-character rule reads the
+	// tree; the other rules read the fields above.
+	doc  ast.Node
+	body []byte
 }
 
 // pageMarkdown is the converter pages are parsed with: GFM tables and
@@ -63,7 +69,7 @@ func Parse(src []byte) *Parsed {
 	body := blankFrontMatter(src)
 	doc := pageMarkdown.Parser().Parse(text.NewReader(body))
 
-	p := &Parsed{Headings: headingIDs(doc, body), meta: parseMeta(src)}
+	p := &Parsed{Headings: headingIDs(doc, body), meta: parseMeta(src), doc: doc, body: body}
 	starts := lineStarts(src)
 	seen := map[string]int{}
 	seenImg := map[string]int{}

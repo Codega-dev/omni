@@ -145,6 +145,10 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, errors.New("wiki: save_many: message is required")
 	}
 	for i, f := range req.Files {
+		// Refused as the archive before as a path that is no page.
+		if p := strings.TrimSpace(f.Path); isArchived(p) {
+			return nil, errArchiveSave(p)
+		}
 		p, err := resolvePagePath(f.Slug, f.Path)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: file %d: %w", i, err)
@@ -155,6 +159,9 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		})
 	}
 	for i, d := range req.Deletes {
+		if p := strings.TrimSpace(d.Path); isArchived(p) {
+			return nil, errArchiveSave(p)
+		}
 		p, err := resolvePagePath(d.Slug, d.Path)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: delete %d: %w", i, err)
@@ -207,11 +214,17 @@ func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error
 		if seen[f.path] {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %s appears more than once", f.path)
 		}
+		if isArchived(f.path) {
+			return saveOutcome{}, errArchiveSave(f.path)
+		}
 		seen[f.path] = true
 	}
 	for _, d := range job.deletes {
 		if seen[d.path] {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %s appears more than once", d.path)
+		}
+		if isArchived(d.path) {
+			return saveOutcome{}, errArchiveSave(d.path)
 		}
 		seen[d.path] = true
 	}

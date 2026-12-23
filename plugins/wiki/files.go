@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ const stagingLife = 24 * time.Hour
 const (
 	stagingFolderName = ".wiki-images"
 	uploadsFolderName = "uploads"
+	pdfFolderName     = ".wiki-pdf"
 )
 
 // stagingRow is one upload waiting in a group's .wiki-images/uploads folder
@@ -60,6 +62,18 @@ type fileStore interface {
 	// fetch downloads id's bytes through a presigned GET, requiring
 	// exactly size of them.
 	fetch(ctx context.Context, id string, size int64) ([]byte, error)
+}
+
+// pdfStore is the Files-storage surface the pdf handlers use: find a
+// previously stored PDF in a group's folder, and store a freshly drawn one.
+// It is separate from fileStore, which the image handlers use.
+type pdfStore interface {
+	// findPDF returns the id of a confirmed PDF stored under filename in
+	// groupID's .wiki-pdf folder.
+	findPDF(ctx context.Context, groupID, filename string) (id string, ok bool, err error)
+	// storePDF uploads data as filename into groupID's .wiki-pdf folder and
+	// returns the new Files row id.
+	storePDF(ctx context.Context, groupID, filename string, data []byte) (id string, err error)
 }
 
 // pluginFileStore is the production fileStore: it talks to the Files table
@@ -219,4 +233,120 @@ func (f pluginFileStore) deleteStaging(ctx context.Context, id string) error {
 		return fmt.Errorf("wiki: delete staging %s: not deleted", id)
 	}
 	return nil
+}
+
+// pdfFolder finds or creates the group's root .wiki-pdf folder.
+func (f pluginFileStore) pdfFolder(ctx context.Context, groupID string) (string, error) {
+	var res struct {
+		Folders []struct {
+			ID string `json:"id"`
+		} `json:"folders"`
+	}
+	if err := f.p.Query(ctx,
+		`query($g: UUID!, $n: String!) { folders(filter: {groupId: {_eq: $g}, name: {_eq: $n}, parentId: {_is_null: true}}, limit: 1) { id } }`,
+		map[string]any{"g": groupID, "n": pdfFolderName}, &res); err != nil {
+		return "", fmt.Errorf("wiki: pdf folder: %w", err)
+	}
+	if len(res.Folders) > 0 {
+		return res.Folders[0].ID, nil
+	}
+	var created struct {
+		CreateFolders struct {
+			ID string `json:"id"`
+		} `json:"createFolders"`
+	}
+	if err := f.p.Mutate(ctx,
+		`mutation($input: FoldersCreateInput!) { createFolders(input: $input) { id } }`,
+		map[string]any{"input": map[string]any{"groupId": groupID, "name": pdfFolderName}}, &created); err != nil {
+		return "", fmt.Errorf("wiki: create pdf folder: %w", err)
+	}
+	return created.CreateFolders.ID, nil
+}
+
+// findPDF looks for a confirmed PDF stored under filename in groupID's
+// .wiki-pdf folder.
+func (f pluginFileStore) findPDF(ctx context.Context, groupID, filename string) (string, bool, error) {
+	folderID, err := f.pdfFolder(ctx, groupID)
+	if err != nil {
+		return "", false, err
+	}
+	var res struct {
+		Files []struct {
+			ID string `json:"id"`
+		} `json:"files"`
+	}
+	if err := f.p.Query(ctx,
+		`query($g: UUID!, $f: UUID!, $fn: String!) { files(filter: {groupId: {_eq: $g}, folderId: {_eq: $f}, filename: {_eq: $fn}, confirmedAt: {_is_null: false}}, limit: 1) { id } }`,
+		map[string]any{"g": groupID, "f": folderID, "fn": filename}, &res); err != nil {
+		return "", false, fmt.Errorf("wiki: pdf lookup %s: %w", filename, err)
+	}
+	if len(res.Files) > 0 {
+		return res.Files[0].ID, true, nil
+	}
+	return "", false, nil
+}
+
+// storePDF uploads data as filename into groupID's .wiki-pdf folder.
+func (f pluginFileStore) storePDF(ctx context.Context, groupID, filename string, data []byte) (string, error) {
+	folderID, err := f.pdfFolder(ctx, groupID)
+	if err != nil {
+		return "", err
+	}
+	var up struct {
+		RequestUploadFiles struct {
+			ID           string `json:"id"`
+			PresignedURL string `json:"presignedURL"`
+			Method       string `json:"method"`
+			Headers      []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"headers"`
+		} `json:"requestUploadFiles"`
+	}
+	if err := f.p.Mutate(ctx,
+		`mutation($input: RequestUploadFilesInput!) { requestUploadFiles(input: $input) { id presignedURL method headers { name value } } }`,
+		map[string]any{"input": map[string]any{
+			"filename": filename, "mimeType": "application/pdf", "sizeBytes": len(data),
+			"groupId": groupID, "folderId": folderID,
+		}}, &up); err != nil {
+		return "", fmt.Errorf("wiki: pdf request %s: %w", filename, err)
+	}
+	method := up.RequestUploadFiles.Method
+	if method == "" {
+		method = http.MethodPut
+	}
+	if method != http.MethodPut {
+		return "", fmt.Errorf("wiki: pdf needs a PUT storage adapter")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, up.RequestUploadFiles.PresignedURL, bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("wiki: pdf put %s: %w", filename, err)
+	}
+	req.Header.Set("Content-Type", "application/pdf")
+	for _, h := range up.RequestUploadFiles.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("wiki: pdf put %s: %w", filename, err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return "", fmt.Errorf("wiki: pdf put %s: HTTP %d", filename, resp.StatusCode)
+	}
+	var conf struct {
+		ConfirmUploadFiles struct {
+			ID string `json:"id"`
+		} `json:"confirmUploadFiles"`
+	}
+	if err := f.p.Mutate(ctx,
+		`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`,
+		map[string]any{"id": up.RequestUploadFiles.ID}, &conf); err != nil {
+		return "", fmt.Errorf("wiki: pdf confirm %s: %w", filename, err)
+	}
+	if conf.ConfirmUploadFiles.ID != "" {
+		return conf.ConfirmUploadFiles.ID, nil
+	}
+	return up.RequestUploadFiles.ID, nil
 }

@@ -699,6 +699,13 @@ func (brokenStore) Request(context.Context, ...string) ([]signRow, error) {
 // a signature), matched by its exact text so any new mutation still fails here.
 func TestSignaturesAreInsertOnly(t *testing.T) {
 	const stagingDelete = "`mutation($id: ID!) { deleteFiles(id: $id) }`"
+	// The owner approved three more Files mutations in files.go (2026-12-23):
+	// they store archived PDFs and touch no signature. Whole literals only.
+	filesStores := map[string]bool{
+		"`mutation($input: FoldersCreateInput!) { createFolders(input: $input) { id } }`":                                                      true,
+		"`mutation($input: RequestUploadFilesInput!) { requestUploadFiles(input: $input) { id presignedURL method headers { name value } } }`": true,
+		"`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`":                                                                          true,
+	}
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
 	mutations := 0
@@ -720,7 +727,7 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 					t.Errorf("%s: %s", path, lit.Value)
 				}
 				if mutation.MatchString(lit.Value) {
-					if path == "files.go" && lit.Value == stagingDelete {
+					if path == "files.go" && (lit.Value == stagingDelete || filesStores[lit.Value]) {
 						return true
 					}
 					mutations++

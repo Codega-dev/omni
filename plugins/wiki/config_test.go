@@ -1,9 +1,12 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
+	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni/plugin"
 )
 
@@ -70,6 +73,26 @@ func TestConfigSchema_ResolvesViaRepoDir(t *testing.T) {
 	}
 	if len(fields) == 0 {
 		t.Fatal("configSchema resolved no fields")
+	}
+}
+
+// TestLoadWikiConfig_BrokenBrandKeepsStarting pins the brand contract: a
+// WIKI_BRAND_DIR whose brand.json is broken is logged and the plugin goes on
+// with no brand; it never refuses to start.
+func TestLoadWikiConfig_BrokenBrandKeepsStarting(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "brand.json"), []byte(`{"name":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, reason := loadWikiConfigFrom(map[string]string{"WIKI_BRAND_DIR": dir})
+	if reason != "" {
+		t.Fatalf("loadWikiConfigFrom returned reason %q; a broken brand must not refuse to start", reason)
+	}
+	if cfg.BrandDir != dir {
+		t.Errorf("BrandDir = %q, want %q", cfg.BrandDir, dir)
+	}
+	if !reflect.DeepEqual(cfg.Brand, brand.Brand{}) {
+		t.Errorf("Brand = %+v, want the zero Brand on fault", cfg.Brand)
 	}
 }
 
