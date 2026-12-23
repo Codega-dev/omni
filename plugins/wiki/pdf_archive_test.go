@@ -466,3 +466,20 @@ func TestArchivedDownload(t *testing.T) {
 		t.Errorf("a page changed since: %d draws, %q", len(a.drawn)-draws, data)
 	}
 }
+
+// A draft written outside the wiki that adds a page under pdf/ would be served
+// by reload without ever being validated, so a publish refuses it.
+func TestPublishRefusesPageUnderPDF(t *testing.T) {
+	a := newArchiveRig(t)
+	trunk := a.repo.heads[""]
+	text := page("Timetable", "Sailings.")
+	a.repo.newDraft("sneak", "cam@example.com", map[string]*string{"pdf/x.md": &text})
+
+	out := a.publish(t, map[string]any{"draft": "sneak"})
+	if out.Status != statusInvalid || out.OK || !strings.Contains(out.Message, "pdf/x.md") {
+		t.Fatalf("%+v", out)
+	}
+	if a.repo.heads[""] != trunk || a.trunkFile("pdf/x.md") != "" || len(a.repo.published) != 0 {
+		t.Error("a refused publish published")
+	}
+}

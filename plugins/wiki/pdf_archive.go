@@ -300,6 +300,19 @@ func archiveTouched(t draftTrees) []string {
 	return out
 }
 
+// archivePages are the markdown files the draft adds or changes under pdf/.
+// The archive holds PDFs and no page, but reload would serve such a file, and
+// checkTrees skips the archive, so a publish refuses them instead.
+func archivePages(t draftTrees) []string {
+	var out []string
+	for _, f := range t.changes.Files {
+		if f.Status != "D" && isArchived(f.Path) && strings.HasSuffix(strings.ToLower(f.Path), ".md") {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
 // archiveGate is the gate's look at the archive in one pass, after the
 // signatures: the pages are then as they will be published. Like
 // signaturesGate it answers a refusal, or again after one commit to the draft,

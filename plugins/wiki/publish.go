@@ -264,6 +264,11 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 				"wiki: publish %s refused: the draft holds %s, and nothing under %s may reach the published pages; "+
 					"a publisher can discard the draft", draft, strings.Join(chk.legacy, ", "), legacyDraftsDir)
 		}
+		if pages := archivePages(chk.trees); len(pages) > 0 {
+			return publishOutcome{Status: statusInvalid, Draft: draft, Head: chk.head, Trunk: chk.trunk,
+				Message: "The draft adds or changes " + strings.Join(pages, ", ") +
+					" under " + pdfDir + "/, which holds archived PDFs and no pages."}, nil
+		}
 		if touched := archiveTouched(chk.trees); len(touched) > 0 {
 			return publishOutcome{Status: statusInvalid, Draft: draft, Head: chk.head, Trunk: chk.trunk,
 				Message: "The draft changes or deletes " + strings.Join(touched, ", ") +
