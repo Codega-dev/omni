@@ -67,6 +67,22 @@ never permissions — a one-off exception becomes a role tagged with its
 origin. See [Permissions & scoping](permissions-and-scoping.md) for the
 modes and [Plugins](plugins.md) for role templates.
 
+**The two edges of this workflow are not mutations.** A request changes
+state only through its approval routes: `POST /accessrequests/approve` or
+`POST /accessrequests/deny`, which write the membership, grant or role and
+only then move the row. An update that changes `state_id` on a request —
+through `updateAccessRequests` or through the generic `updateTickets` —
+is **refused**, whoever the caller is and however much `transition` they
+hold: the mutation cannot carry the approver's mode and role, so the
+ticket would read `approved` while nothing was granted. The refusal names
+the routes and files one `denied` `TicketLog` row, like every other
+refused move. A request is also filed in one state only: on create the
+state the caller names must be the entry, `requested` (naming no state
+stamps it). The edges stay in the workflow because the states and their
+history use them. Everything else about a request is an ordinary update —
+`title`, `grants`, `principal_id` — and naming the stored state is not a
+change, so it is allowed.
+
 ## Conversations — the chat ticket
 
 **Conversations** is a core typed kind for chat: a standalone chat is a
@@ -346,6 +362,12 @@ five rules. They narrow `transition`; they never grant it.
 When several transitions run between the same two states, the move is allowed
 if any one of them passes rules 3 and 4. Every caller — operator or not —
 is held to all five rules.
+
+One kind is decided nowhere near the workflow: **accessrequests**. A
+request's state changes never arrive as an ordinary update, so an update
+that changes `state_id` on one is refused before the five rules are read
+— see [AccessRequests](#accessrequests--the-access-ticket). Every other
+kind is moved by these rules alone.
 
 The template is resolved whichever mutation moves a templated ticket: the
 anchor `updateTickets` and the kind's own `update<Kind>` both check the edge

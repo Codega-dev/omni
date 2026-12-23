@@ -287,6 +287,15 @@ account, the operator token and a delegated token are all refused, so no
 plugin can approve a request (its own included) and every decision names the
 person who made it. The refusal is itself a `denied` trail row.
 
+The two edges are the **only** way a request changes state. An update that
+changes `state_id` on a request — `updateAccessRequests` or the generic
+`updateTickets` — is refused, whoever the caller is and however much
+`transition` they hold: the mutation cannot carry the approver's mode and
+role, so the ticket would read `approved` while no membership, grant or role
+was written. A request is also filed in one state only (`requested`). The
+grant is the decision; the state is its record. See
+[Tickets](tickets.md#accessrequests--the-access-ticket).
+
 - `membership` — a role request becomes one `Memberships` row. The only
   mode valid for a role request.
 - `extend_role` — a grants request folds into an existing role in that
