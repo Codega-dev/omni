@@ -1091,20 +1091,21 @@ func main() {
 	// answers an error for an app whose group was deleted or lost its
 	// handle, so its tokens stop working. Any other audience is not ok.
 	authenticator.SetBoundLookup(appBoundLookup(appHostRegistry, pool))
+	webAppPublisher := &appPublisher{
+		db:               pool,
+		gate:             writeScopeGate(pool, permEngine),
+		store:            appStore,
+		appsDir:          cfg.AppsDir,
+		origin:           cfg.OAuthRedirectBase,
+		live:             rootLive,
+		hosts:            appHostRegistry,
+		log:              obs.Logger,
+		appsDomain:       cfg.AppsDomain,
+		allowedRedirects: cfg.OAuthAllowedRedirects,
+	}
 	http.Handle("/apps/publish", obs.HTTPMiddleware("apps-publish",
 		authenticator.Middleware(rateLimit(limiter,
-			appPublishHandler(&appPublisher{
-				db:               pool,
-				gate:             writeScopeGate(pool, permEngine),
-				store:            appStore,
-				appsDir:          cfg.AppsDir,
-				origin:           cfg.OAuthRedirectBase,
-				live:             rootLive,
-				hosts:            appHostRegistry,
-				log:              obs.Logger,
-				appsDomain:       cfg.AppsDomain,
-				allowedRedirects: cfg.OAuthAllowedRedirects,
-			})))))
+			appPublishHandler(webAppPublisher)))))
 	http.Handle("/plugins/disable", obs.HTTPMiddleware("plugins-disable",
 		pluginDisableHandler(killGate, registrations, pluginReattach, pluginChanged)))
 	http.Handle("/plugins/restart", obs.HTTPMiddleware("plugins-restart",
@@ -1329,6 +1330,7 @@ func main() {
 	mcpTools := newMCPTools(eng, mcpSchema, cfg, func(ctx context.Context, fragment string) (string, *schemaFailure) {
 		return readSchemaDSL(ctx, ddlPool, fragment)
 	})
+	mcpTools.publisher = webAppPublisher
 	// Plugin-advertised tools ride the same endpoint: listed to callers the
 	// invoke grant admits, relayed through the proxy's own Call. Engine tool
 	// names are reserved so no plugin tool can shadow one.

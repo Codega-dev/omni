@@ -167,6 +167,14 @@ type appFile struct {
 	SizeBytes  int64
 }
 
+// appPublishFailure carries an HTTP status and message for a failed publish.
+type appPublishFailure struct {
+	Status  int
+	Message string
+}
+
+func (e *appPublishFailure) Error() string { return e.Message }
+
 // appPublishHandler serves POST /apps/publish {"version_id"}: the named
 // version of the group's app goes live. The refusal order is the
 // contract:
@@ -204,132 +212,141 @@ func appPublishHandler(p *appPublisher) http.Handler {
 			http.Error(w, `{"error":"sign in required"}`, http.StatusUnauthorized)
 			return
 		}
-		if p.appsDir == "" {
-			http.Error(w, `{"error":"OMNI_APPS_DIR is not set; publishing is disabled"}`, http.StatusServiceUnavailable)
-			return
-		}
-		if p.store == nil {
-			http.Error(w, `{"error":"web app file storage is not configured"}`, http.StatusServiceUnavailable)
-			return
-		}
 		var body struct {
 			VersionID string `json:"version_id"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.VersionID == "" {
-			http.Error(w, `{"error":"version_id is required"}`, http.StatusBadRequest)
-			return
-		}
-		ctx := req.Context()
-
-		groupID, err := p.versionGroup(ctx, body.VersionID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				http.Error(w, `{"error":"unknown version"}`, http.StatusNotFound)
-				return
-			}
-			http.Error(w, `{"error":"version lookup failed"}`, http.StatusInternalServerError)
-			return
-		}
-		groupPath, err := p.gate.groupPath(ctx, groupID)
-		if err != nil {
-			http.Error(w, `{"error":"group lookup failed"}`, http.StatusInternalServerError)
-			return
-		}
-		allowed, err := p.gate.authorize(ctx, u.ID, "webapps", "write", groupPath)
-		if err != nil {
-			http.Error(w, `{"error":"authorization failed"}`, http.StatusInternalServerError)
-			return
-		}
-		if !allowed {
-			http.Error(w, `{"error":"no write grant reaching the version's group"}`, http.StatusForbidden)
-			return
-		}
-		groupApp := p.appsDomain != "" && groupPath != rootGroupPath
-		if p.appsDomain == "" && groupPath != rootGroupPath {
-			http.Error(w, `{"error":"only the main app can be published"}`, http.StatusBadRequest)
-			return
-		}
-		var groupName, appOrigin, handle string
-		if groupApp {
-			groupName, handle, err = p.groupIdentity(ctx, groupID)
-			if err != nil {
-				http.Error(w, `{"error":"group lookup failed"}`, http.StatusInternalServerError)
-				return
-			}
-			var reason string
-			appOrigin, reason = p.groupAppOrigin(handle)
-			if reason != "" {
-				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": reason})
-				return
-			}
+		// A body that does not decode leaves the id empty: publish refuses
+		// it after the 503 checks, which keeps the refusal order.
+		if json.NewDecoder(req.Body).Decode(&body) != nil {
+			body.VersionID = ""
 		}
 
-		files, err := queryVersionFiles(ctx, p.db, body.VersionID)
+		versionID, groupID, url, err := p.publish(req.Context(), u.ID, body.VersionID, req.RemoteAddr, "admin")
 		if err != nil {
-			http.Error(w, `{"error":"file lookup failed"}`, http.StatusInternalServerError)
-			return
-		}
-		if err := validateVersionFiles(files); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
-			return
-		}
-
-		dest, err := stageVersionFiles(ctx, p.appsDir, body.VersionID, files, p.store)
-		if err != nil {
-			p.log.Error("web app publish: staging failed", "version", body.VersionID, "err", err)
-			http.Error(w, `{"error":"staging the version's files failed"}`, http.StatusInternalServerError)
-			return
-		}
-		var ensureClient func(context.Context, pgx.Tx) (string, error)
-		if groupApp {
-			ensureClient = func(ctx context.Context, tx pgx.Tx) (string, error) {
-				return p.appClient(ctx, tx, groupID, groupName, appOrigin)
+			if pe, ok := err.(*appPublishFailure); ok {
+				w.WriteHeader(pe.Status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": pe.Message})
+				return
 			}
-		}
-		clientID, err := p.commitPublish(ctx, groupID, body.VersionID, ensureClient)
-		if err != nil {
-			p.log.Error("web app publish: transaction failed", "version", body.VersionID, "err", err)
 			http.Error(w, `{"error":"publish failed"}`, http.StatusInternalServerError)
 			return
 		}
-		if groupApp {
-			p.live.SetGroup(groupID, dest)
-			// The app is routable from here on: its host names the
-			// group's handle, and the route carries what the app host
-			// serves — the manifest, the token guard, the audience.
-			if p.hosts != nil {
-				p.hosts.Set(appRoute{
-					groupID:  groupID,
-					handle:   handle,
-					name:     groupName,
-					clientID: clientID,
-					origin:   appOrigin,
-				})
-			}
-		} else {
-			p.live.Set(dest)
-		}
-		auditAdmin(ctx, p.db, p.log, adminAuditEvent{
-			Action:       "app.publish",
-			ResourceType: "webapps",
-			ResourceID:   groupID,
-			Message:      "version " + body.VersionID + " published",
-			Source:       "admin",
-			RequestIP:    req.RemoteAddr,
-		})
-		replyURL := p.appURL()
-		if groupApp {
-			replyURL = appOrigin + "/"
-		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"version_id": body.VersionID,
+			"version_id": versionID,
 			"group_id":   groupID,
-			"url":        replyURL,
+			"url":        url,
 		})
 	})
+}
+
+// publish is the whole publish after authentication, shared by the route and
+// the MCP app_publish tool: userID is the caller, requestAddr the address the
+// trail row records and source its audit source ("admin" on the route, "mcp"
+// through a tool). It returns the reply values (version id, group id, url) or
+// an *appPublishFailure carrying the HTTP status and message, in the refusal
+// order documented on appPublishHandler.
+func (p *appPublisher) publish(ctx context.Context, userID, versionID, requestAddr, source string) (string, string, string, error) {
+	if p.appsDir == "" {
+		return "", "", "", &appPublishFailure{Status: http.StatusServiceUnavailable, Message: "OMNI_APPS_DIR is not set; publishing is disabled"}
+	}
+	if p.store == nil {
+		return "", "", "", &appPublishFailure{Status: http.StatusServiceUnavailable, Message: "web app file storage is not configured"}
+	}
+	if versionID == "" {
+		return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: "version_id is required"}
+	}
+
+	groupID, err := p.versionGroup(ctx, versionID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", "", &appPublishFailure{Status: http.StatusNotFound, Message: "unknown version"}
+		}
+		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "version lookup failed"}
+	}
+	groupPath, err := p.gate.groupPath(ctx, groupID)
+	if err != nil {
+		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "group lookup failed"}
+	}
+	allowed, err := p.gate.authorize(ctx, userID, "webapps", "write", groupPath)
+	if err != nil {
+		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "authorization failed"}
+	}
+	if !allowed {
+		return "", "", "", &appPublishFailure{Status: http.StatusForbidden, Message: "no write grant reaching the version's group"}
+	}
+	groupApp := p.appsDomain != "" && groupPath != rootGroupPath
+	if p.appsDomain == "" && groupPath != rootGroupPath {
+		return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: "only the main app can be published"}
+	}
+	var groupName, appOrigin, handle string
+	if groupApp {
+		groupName, handle, err = p.groupIdentity(ctx, groupID)
+		if err != nil {
+			return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "group lookup failed"}
+		}
+		var reason string
+		appOrigin, reason = p.groupAppOrigin(handle)
+		if reason != "" {
+			return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: reason}
+		}
+	}
+
+	files, err := queryVersionFiles(ctx, p.db, versionID)
+	if err != nil {
+		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "file lookup failed"}
+	}
+	if err := validateVersionFiles(files); err != nil {
+		return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: err.Error()}
+	}
+
+	dest, err := stageVersionFiles(ctx, p.appsDir, versionID, files, p.store)
+	if err != nil {
+		p.log.Error("web app publish: staging failed", "version", versionID, "err", err)
+		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "staging the version's files failed"}
+	}
+	var ensureClient func(context.Context, pgx.Tx) (string, error)
+	if groupApp {
+		ensureClient = func(ctx context.Context, tx pgx.Tx) (string, error) {
+			return p.appClient(ctx, tx, groupID, groupName, appOrigin)
+		}
+	}
+	clientID, err := p.commitPublish(ctx, groupID, versionID, ensureClient)
+	if err != nil {
+		p.log.Error("web app publish: transaction failed", "version", versionID, "err", err)
+		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "publish failed"}
+	}
+	if groupApp {
+		p.live.SetGroup(groupID, dest)
+		if p.hosts != nil {
+			p.hosts.Set(appRoute{
+				groupID:  groupID,
+				handle:   handle,
+				name:     groupName,
+				clientID: clientID,
+				origin:   appOrigin,
+			})
+		}
+	} else {
+		p.live.Set(dest)
+	}
+	msg := "version " + versionID + " published"
+	if note := mcpClientNote(ctx); note != "" {
+		msg += "; " + note
+	}
+	auditAdmin(ctx, p.db, p.log, adminAuditEvent{
+		Action:       "app.publish",
+		ResourceType: "webapps",
+		ResourceID:   groupID,
+		Message:      msg,
+		Source:       source,
+		RequestIP:    requestAddr,
+	})
+	replyURL := p.appURL()
+	if groupApp {
+		replyURL = appOrigin + "/"
+	}
+	return versionID, groupID, replyURL, nil
 }
 
 // versionGroup reads the group a version belongs to; pgx.ErrNoRows when

@@ -44,9 +44,41 @@ live only through the publish route; the trail is the only writer.
 
 ## Publishing
 
+### Through MCP
+
+An MCP client publishes with two calls and one upload between them:
+
+1. `app_upload` takes the files' paths and sizes (and, optionally, a `group`
+   handle and a `label`). It creates the version and returns, per file, a
+   presigned `url`, its `method` (`PUT`) and `headers`.
+2. The client PUTs each file's bytes to its `url` with those headers.
+3. `app_publish` takes the `version_id`, confirms every uploaded file and
+   publishes the version through the same code as the route below.
+
+The caller is the person signed in to the MCP session: every row and the
+publish run under their grants, and no key or environment variable is
+involved. The `group` handle names the target; omitted or empty means the
+main app, the root group's. A reply carries presigned addresses, so one
+that would exceed `MCP_RESULT_LIMIT` is an error rather than cut. A publish
+through MCP records `source = mcp` on the `app.publish` row, with the
+client's name in its message; the route records `admin`. See [MCP](mcp.md).
+
+### Through the route and the command line
+
 `POST /apps/publish {"version_id": "<uuid>"}` publishes one version of a
 group's app: the main app from the root group, or a [group app](#group-apps)
 from any group once `OMNI_APPS_DOMAIN` is set. The refusal order is the contract:
+
+| Status | When |
+|---|---|
+| `405` | not a POST |
+| `401` | no caller |
+| `503` | `OMNI_APPS_DIR` unset (publishing disabled) or no file storage wired |
+| `400` | missing `version_id` |
+| `404` | the version does not exist |
+| `403` | the caller lacks `write` on `webapps` reaching the version's group |
+| `400` | the version belongs to a group other than the root group and `OMNI_APPS_DOMAIN` is empty — only the main app can be published |
+| `400` | an unsafe path (traversal, absolute, backslash, empty), a path claimed by two rows, an unconfirmed upload, or a set with no `index.html` |
 
 From a build machine, use the CLI instead of calling the route by hand:
 
@@ -61,17 +93,6 @@ and prints the version id and the reply's `url`.
 
 To roll back, publish again with an earlier build directory, or call
 `POST /apps/publish` with the earlier version id.
-
-| Status | When |
-|---|---|
-| `405` | not a POST |
-| `401` | no caller |
-| `503` | `OMNI_APPS_DIR` unset (publishing disabled) or no file storage wired |
-| `400` | missing `version_id` |
-| `404` | the version does not exist |
-| `403` | the caller lacks `write` on `webapps` reaching the version's group |
-| `400` | the version belongs to a group other than the root group and `OMNI_APPS_DOMAIN` is empty — only the main app can be published |
-| `400` | an unsafe path (traversal, absolute, backslash, empty), a path claimed by two rows, an unconfirmed upload, or a set with no `index.html` |
 
 On success, in order: the version's confirmed files are downloaded out of
 the app bucket into a staging directory, each file's bytes checked against
