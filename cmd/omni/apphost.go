@@ -350,9 +350,8 @@ func appQueryHandler(eng *engine.Engine, route appRoute, replyLimit int) http.Ha
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-		if err != nil {
-			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		body, ok := engine.ReadQueryBody(w, r)
+		if !ok {
 			return
 		}
 		var req struct {

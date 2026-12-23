@@ -327,6 +327,26 @@ func (e *Engine) FileStorage(table, adapter string) storage.Storage {
 	return nil
 }
 
+// maxQueryBody is the largest POST /query body the server reads.
+const maxQueryBody = 4 << 20
+
+// ReadQueryBody reads a POST /query body. When it cannot, it answers the
+// request and returns false: 413 naming the limit for a body over
+// maxQueryBody, which cut short would read as malformed JSON, and 400 for
+// one that could not be read.
+func ReadQueryBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxQueryBody+1))
+	if err != nil {
+		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		return nil, false
+	}
+	if len(body) > maxQueryBody {
+		http.Error(w, fmt.Sprintf("request body is over the %d byte limit", maxQueryBody), http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	return body, true
+}
+
 // HTTPHandler returns the http.Handler that serves POST /query (or
 // any other route the caller mounts it on). Requests must be POST
 // with a JSON body shaped {"query": "...", "variables": {...}}.
@@ -337,9 +357,8 @@ func (e *Engine) HTTPHandler() http.Handler {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-		if err != nil {
-			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		body, ok := ReadQueryBody(w, r)
+		if !ok {
 			return
 		}
 		var req struct {
