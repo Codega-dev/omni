@@ -40,6 +40,15 @@ import (
 //     that is not terminal (state_type not done or dropped) and has an
 //     empty handler.
 //
+// One kind is decided nowhere near the workflow, and its state changes
+// never arrive as an ordinary update: kind accessrequests. A request is
+// decided by its approval routes — POST /accessrequests/approve or
+// /accessrequests/deny — which write the membership, grant or role and
+// then move the row. An update that changes state_id on an
+// accessrequest is refused (see checkAccessRequestMove), whoever the
+// caller is, because the mutation cannot carry the approver's mode and
+// role: the ticket would read approved with nothing granted.
+//
 // With several transitions between the same two states the move is
 // allowed when any one of them passes rules 3 and 4. Every caller —
 // operator or not — is held to all five rules. On create
@@ -48,6 +57,11 @@ import (
 //
 // **invariant:** a read failure while building the guard context denies
 // with a message — it never allows.
+//
+// **invariant:** a request in state `approved` was put there by the
+// materialiser in cmd/omni/accessrequests.go — approval is the only
+// write that moves a request out of `requested`, so the state says a
+// grant exists.
 
 // moveDenied is a rule denial. Error() is the client-facing message,
 // which always names the rule that refused the move.
@@ -523,6 +537,9 @@ func resolveAnchorTemplateID(ctx context.Context, ds DataSource, s ir.Schema, de
 // that does not change the state, or a ticket table whose patch carries
 // no state_id, passes untouched. Every denial files one TicketLog
 // transition row (status denied) before it is returned.
+//
+// An accessrequests row is refused before any of the five rules apply
+// (see checkAccessRequestMove).
 func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHolders RoleHolderFunc, def ir.TableDef, flatKind string, flatKinds map[string]string, id any, patch map[string]any) (string, error) {
 	var stored map[string]any
 	targetID := canonicalTicketValue(patch["state_id"])
@@ -558,6 +575,15 @@ func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHold
 		return "", nil // not a change
 	}
 	fromID := canonicalTicketValue(stored["state_id"])
+
+	// The accessrequests rule comes first and outranks the five rules:
+	// the kind is read from the stored row, so both mutations that can
+	// carry a request (the typed update<Kind> and the generic anchor
+	// updateTickets) are covered, and no edge, role or guard is read —
+	// the route decides the request, not the workflow.
+	if err := checkAccessRequestMove(ctx, s, ds, def, flatKinds, id, stored, patch); err != nil {
+		return deny("", fromID, targetID, "", err)
+	}
 
 	templateID, kind := ticketOwner(def, flatKind, patch, stored)
 	if templateID == "" {
@@ -610,6 +636,11 @@ func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHold
 // ticket's workflow and must not strand the ticket in an unbound
 // non-terminal computer state. Denials file one TicketLog transition
 // row; filing a ticket is not a move, so an allowed create files none.
+//
+// An accessrequests request is filed in one state only — `requested`.
+// The approval routes move a request, so a create that names `approved`
+// or `denied` claims a decision nothing made; the refusal names the
+// rule and the way out, like the update's.
 func checkTicketCreate(ctx context.Context, s ir.Schema, ds DataSource, def ir.TableDef, flatKind string, input map[string]any) error {
 	targetID := canonicalTicketValue(input["state_id"])
 	if targetID == "" {
@@ -620,6 +651,9 @@ func checkTicketCreate(ctx context.Context, s ir.Schema, ds DataSource, def ir.T
 			to: targetID, actorID: moveActorID(ctx),
 			message: err.Error(), status: "denied"})
 		return err
+	}
+	if err := checkAccessRequestCreate(ctx, s, ds, def, flatKind, input, targetID); err != nil {
+		return deny(err)
 	}
 	templateID, kind := ticketOwner(def, flatKind, input, nil)
 	target, err := moveTargetState(ctx, ds, s, targetID)
@@ -699,6 +733,107 @@ func guardSubject(ctx context.Context, ds DataSource, s ir.Schema, def ir.TableD
 		merged[k] = v
 	}
 	return kindDef, merged, nil
+}
+
+// accessRequestMoveMessage is the one refusal for changing the state of
+// an access request: it names the rule and the way out.
+func accessRequestMoveMessage() string {
+	return "accessrequests: a request is approved or denied from its approval screen " +
+		"(POST /accessrequests/approve or /accessrequests/deny); changing its state does not grant anything"
+}
+
+// checkAccessRequestMove refuses a state change on an accessrequests row
+// when it arrives as an ordinary update. The five move rules never apply
+// to this kind: an approval writes a membership, a grant or a role and
+// only then moves the row, so a mutation that moves the state alone would
+// leave a ticket reading approved with nothing granted. The refusal
+// covers both mutations that can carry a request — the typed
+// update<Kind> (def is the flattened kind's def) and the generic anchor
+// updateTickets (def is the Tickets anchor) — because the kind is read
+// from the stored row, not from the input: an anchor update of a request
+// names the anchor's kind column, which the input may leave out.
+//
+// An update that names the stored state is not a change and passes, as
+// do updates of other fields (the caller checks that before this runs).
+// A read failure fails closed: an unreadable kind could be this kind.
+func checkAccessRequestMove(ctx context.Context, s ir.Schema, ds DataSource, def ir.TableDef, flatKinds map[string]string, id any, stored, patch map[string]any) error {
+	if !strings.EqualFold(accessRequestKind(ctx, s, ds, def, flatKinds, id, stored), AccessRequestsKind) {
+		return nil
+	}
+	return &moveDenied{msg: accessRequestMoveMessage()}
+}
+
+// checkAccessRequestCreate refuses a starting state other than the
+// workflow's entry for a request. The kind is the def's own flattened
+// kind (update<Kind> and create<Kind>), the discriminator the input
+// names on the anchor path (createTickets), or the flatKind the hook
+// was registered for. A create that names no state passes untouched:
+// the entry-state stamp owns that default, and the converged accessrequests
+// workflow marks `requested` as its entry, so no state is stamped.
+func checkAccessRequestCreate(ctx context.Context, s ir.Schema, ds DataSource, def ir.TableDef, flatKind string, input map[string]any, targetID string) error {
+	kind := flatKind
+	if v := canonicalTicketValue(input["kind"]); v != "" {
+		kind = v
+	}
+	if !strings.EqualFold(kind, AccessRequestsKind) {
+		return nil
+	}
+	if _, ok := input["template_id"]; ok {
+		return nil // a template workflow is not the kind's converged one
+	}
+	ws, ok := s.Tables["WorkflowStates"]
+	if !ok {
+		return nil
+	}
+	if _, hasState := def.FieldsByName["state_id"]; !hasState {
+		return nil
+	}
+	entry, err := lookupEntryStateID(ctx, ds, s, ws, "kind "+AccessRequestsKind,
+		Predicate{Op: OpEq, Column: "ticket_kind", Value: AccessRequestsKind})
+	if err != nil || entry == "" || entry == targetID {
+		// An entry that cannot be read is not this rule's business: the
+		// workflow rules below deny a starting state the kind's workflow
+		// does not carry.
+		return nil
+	}
+	return &moveDenied{msg: fmt.Sprintf("accessrequests: a request is filed in %q, never in %q — a decision comes from its approval screen "+
+		"(POST /accessrequests/approve or /accessrequests/deny), which is the only way out of %q",
+		AccessRequestsRequested, targetID, AccessRequestsRequested)}
+}
+
+// accessRequestKind resolves the kind of the row a move was asked for,
+// from the stored row and not from the input: an updateTickets patch may
+// leave the anchor's kind column out, and the typed mutation's def is
+// already the kind's own. An empty or unknown kind is no accessrequest
+// and passes; a read failure of the flattened def falls back to the
+// stored row's kind.
+func accessRequestKind(ctx context.Context, s ir.Schema, ds DataSource, def ir.TableDef, flatKinds map[string]string, id any, stored map[string]any) string {
+	if _, ok := def.FieldsByName["principal_id"]; ok {
+		// The flattened kind's def: updateAccessRequests reads it directly.
+		return canonicalTicketValue(stored["kind"])
+	}
+	if v := canonicalTicketValue(stored["kind"]); strings.EqualFold(v, AccessRequestsKind) {
+		return v
+	}
+	flatTable := ""
+	for table, value := range flatKinds {
+		if strings.EqualFold(value, AccessRequestsKind) {
+			flatTable = table
+			break
+		}
+	}
+	if flatTable == "" || flatTable == def.Name {
+		return ""
+	}
+	flatDef, ok := s.Tables[flatTable]
+	if !ok {
+		return ""
+	}
+	row, err := ds.GetByID(ctx, flatDef, moveTableCols(flatDef, "kind"), id)
+	if err != nil || row == nil {
+		return ""
+	}
+	return canonicalTicketValue(row["kind"])
 }
 
 // buildGuardContext assembles the workflow.Context for one move: the
