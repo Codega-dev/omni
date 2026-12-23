@@ -30,7 +30,7 @@ The signing key stays on the build box. GitHub only ever sees signed RPMs.
 ```bash
 rm -f dist/*.rpm; rm -rf repo          # build-repo.sh takes everything in dist/
 REL=$(git rev-list --count HEAD)
-bash build-rpm.sh 0.1.3 "$REL"         # dist/*.rpm (all eleven RPMs, omni-release among them)
+bash build-rpm.sh 0.1.3 "$REL"         # dist/*.rpm (all twelve RPMs, omni-release among them)
 bash build-repo.sh                     # signs them into repo/el10/x86_64/
 rpm -K repo/el10/x86_64/*.rpm          # each: digests signatures OK
 gh release create "v0.1.3-$REL" repo/el10/x86_64/*.rpm \
