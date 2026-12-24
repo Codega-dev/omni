@@ -2,10 +2,17 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"example.com/omni/gen/ir"
 )
+
+// errRowHidden is what an after_read hook returns for a row the caller may
+// not see. The single-row and relation resolvers answer it exactly as they
+// answer a missing row (null, no error), and list paths drop the row, so a
+// hidden row is indistinguishable from an id that does not exist.
+var errRowHidden = errors.New("row hidden from caller")
 
 // Phase identifies one hook invocation point. Phases come in two
 // families:
@@ -55,9 +62,9 @@ type (
 	// subscription. Open channels never run it.
 	BeforeChannelHook func(ctx context.Context, ch ir.ChannelDef, action string) error
 	AfterReadHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterCreateHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterUpdateHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterDeleteHook     func(ctx context.Context, t ir.TableDef, id any) error
+	AfterCreateHook   func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterUpdateHook   func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterDeleteHook   func(ctx context.Context, t ir.TableDef, id any) error
 )
 
 // Hooks is the engine's hook registry. Each phase carries a per-table

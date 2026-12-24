@@ -534,16 +534,16 @@ func TestIntegration_BootKeepsNewerPushOverStaleFile(t *testing.T) {
 
 // --- the boot line counts what changed ---
 
-// selfmigrateCaptureHandler is a slog.Handler that keeps every record,
-// so a test can assert on what a boot logged. (Distinct from
-// apps_test.go's captureHandler, which records formatted strings.)
-type selfmigrateCaptureHandler struct {
+// recordCaptureHandler is a slog.Handler that keeps every record, so a
+// test can assert on what a boot logged. (captureHandler in
+// apps_test.go collects formatted strings instead.)
+type recordCaptureHandler struct {
 	mu      *sync.Mutex
 	records *[]slog.Record
 }
 
 func newCaptureLogger() (*slog.Logger, func() []slog.Record) {
-	h := selfmigrateCaptureHandler{mu: &sync.Mutex{}, records: &[]slog.Record{}}
+	h := recordCaptureHandler{mu: &sync.Mutex{}, records: &[]slog.Record{}}
 	return slog.New(h), func() []slog.Record {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -551,15 +551,15 @@ func newCaptureLogger() (*slog.Logger, func() []slog.Record) {
 	}
 }
 
-func (h selfmigrateCaptureHandler) Enabled(context.Context, slog.Level) bool { return true }
-func (h selfmigrateCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+func (h recordCaptureHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h recordCaptureHandler) Handle(_ context.Context, r slog.Record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	*h.records = append(*h.records, r.Clone())
 	return nil
 }
-func (h selfmigrateCaptureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h selfmigrateCaptureHandler) WithGroup(string) slog.Handler      { return h }
+func (h recordCaptureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h recordCaptureHandler) WithGroup(string) slog.Handler      { return h }
 
 // bootLines returns the "self-migrated schema on boot" records.
 func bootLines(records []slog.Record) []slog.Record {

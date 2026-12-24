@@ -35,6 +35,7 @@ CREATE TABLE grouproles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id 
 CREATE TABLE rolepermissions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_role_id uuid, resource text, action text, effect text, conditions jsonb);
 CREATE TABLE memberships(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, group_id uuid, group_role_id uuid);
 CREATE TABLE signuprules(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, domain text, effect text, role_id uuid);
+CREATE TABLE groupmappings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), connection text, external_id text, external_name text, group_id uuid, group_role_id uuid);
 CREATE TABLE plugins(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE, identity text, version text,
   handlers jsonb, mode text, status text, status_message text, proposed_schema text, config_schema text,
   config jsonb, config_secrets_set jsonb, connected bool DEFAULT false, approved text DEFAULT 'pending',
@@ -376,8 +377,20 @@ func TestAuthz_Integration(t *testing.T) {
 
 	scope := writeScope{db: pool}
 	t.Run("write scope resolves anchors from the database", func(t *testing.T) {
-		paths, err := scope.TargetPaths(ctx, "memberships", azTeamMembership, map[string]any{"group_id": azOther})
-		if err != nil || len(paths) != 2 || paths[0] != "system.acme.team" || paths[1] != "system.other" {
+		// azTeamMembership holds acme's manager role, so moving it to
+		// azOther is refused by the role-group invariant before the
+		// anchor is resolved; the anchor behaviour is pinned with a
+		// membership whose role lives in the destination group.
+		if _, err := scope.TargetPaths(ctx, "memberships", azTeamMembership, map[string]any{"group_id": azOther}); err == nil ||
+			!strings.Contains(err.Error(), `"manager" is defined in group system.acme, not in system.other`) {
+			t.Errorf("moving a membership with a foreign role: %v", err)
+		}
+		var moveID string
+		if err := pool.QueryRow(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid, $2::uuid, $3::uuid) RETURNING id::text`, azAlice, azAcme, azAcmeRole).Scan(&moveID); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := scope.TargetPaths(ctx, "memberships", moveID, map[string]any{"group_id": azAcme})
+		if err != nil || len(paths) != 2 || paths[0] != "system.acme" || paths[1] != "system.acme" {
 			t.Errorf("membership move paths = %v, %v", paths, err)
 		}
 		if _, err := scope.TargetPaths(ctx, "grouproles", nil, map[string]any{"name": "system_admin", "group_id": azAcme}); err == nil {
@@ -393,9 +406,25 @@ func TestAuthz_Integration(t *testing.T) {
 		link := func(provider, email, subject string) (auth.User, error) {
 			return h.findOrLink(ctx, provider, auth.Identity{Subject: subject, Email: email, EmailVerified: true})
 		}
-		u, err := link("google", "MANAGER@Example.COM", "g-manager")
-		if err != nil || u.ID != azManager {
-			t.Errorf("an ordinary account must link case-insensitively: %+v, %v", u, err)
+		// findOrLink never links by email alone (oidc.go's invariant):
+		// an identity without a (provider, subject) link resolves only
+		// through an allow rule, and then to a newly created user. Seed
+		// an allow rule for a fresh address and check the case-folded
+		// creation; the existing manager's unlinked identity is
+		// refused, not linked by email.
+		if _, err := pool.Exec(ctx, `INSERT INTO signuprules(group_id, domain, effect) VALUES ($1::uuid, 'new@example.com', 'allow')`, azAcme); err != nil {
+			t.Fatal(err)
+		}
+		u, err := link("google", "NEW@Example.COM", "g-new")
+		if err != nil || u.ID == "" || u.Kind != "human" {
+			t.Errorf("an ordinary account must resolve case-insensitively: %+v, %v", u, err)
+		}
+		var stored string
+		if err := pool.QueryRow(ctx, `SELECT email FROM users WHERE id = $1::uuid`, u.ID).Scan(&stored); err != nil || stored != "new@example.com" {
+			t.Errorf("stored email = %q (%v), want lowercased", stored, err)
+		}
+		if _, err := link("google", "MANAGER@Example.COM", "g-manager"); !errors.Is(err, errSSONotAllowed) {
+			t.Errorf("an existing account was linked by email alone: %v", err)
 		}
 		for _, c := range []struct{ provider, email, why string }{
 			{"google", "admin@example.com", "a root-group member"},

@@ -79,7 +79,22 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 			return nil, err
 		}
 		return s.groupColumnPaths(ctx, table, id, values)
-	case table == "memberships" || table == "signuprules" || table == "accessrequests":
+	case table == "memberships":
+		if err := s.checkRoleInOwnGroup(ctx, table, id, values, "group_role_id"); err != nil {
+			return nil, err
+		}
+		return s.groupColumnPaths(ctx, table, id, values)
+	case table == "signuprules":
+		if err := s.checkRoleInOwnGroup(ctx, table, id, values, "role_id"); err != nil {
+			return nil, err
+		}
+		return s.groupColumnPaths(ctx, table, id, values)
+	case table == "groupmappings":
+		if err := s.checkRoleInOwnGroup(ctx, table, id, values, "group_role_id"); err != nil {
+			return nil, err
+		}
+		return s.groupColumnPaths(ctx, table, id, values)
+	case table == "accessrequests":
 		// AccessRequests anchors at the row's group like Memberships:
 		// the anchor's group_id routes the request, so a Sales admin
 		// sees Sales requests and a root admin sees system requests.
@@ -88,6 +103,9 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 		return s.groupColumnPaths(ctx, table, id, values)
 	case table == "grouproles":
 		if err := s.checkReservedRole(ctx, id, values); err != nil {
+			return nil, err
+		}
+		if err := s.checkRoleMove(ctx, id, values); err != nil {
 			return nil, err
 		}
 		if err := rejectServerColumns(values); err != nil {
@@ -330,6 +348,93 @@ func (s writeScope) checkReservedRole(ctx context.Context, id any, values map[st
 	}
 	if len(paths) != 1 || paths[0] != rootGroupPath {
 		return fmt.Errorf("the %s role exists only in the root group", reservedRoleName)
+	}
+	return nil
+}
+
+// checkRoleInOwnGroup refuses a membership, sign-up rule or group
+// mapping whose role is defined in another group than the row's
+// group_id. The message is a plain sentence naming the role and both
+// groups, e.g. `memberships: role "editor" is defined in group acme,
+// not in acme.sales`. A row naming no role, or (for a sign-up rule) no
+// group, has nothing to pair and passes; a role that does not exist is
+// left to the foreign key. The boot-installed trigger enforces the same
+// invariant on every non-GraphQL write path.
+func (s writeScope) checkRoleInOwnGroup(ctx context.Context, table string, id any, values map[string]any, roleCol string) error {
+	roleID := stringOrNil(values[roleCol])
+	groupID := stringOrNil(values["group_id"])
+	if id != nil {
+		var curGroup, curRole *string
+		// The row's current pairing is the fallback for a column the
+		// update does not set.
+		q := fmt.Sprintf(`SELECT group_id::text, %s::text FROM %s WHERE id = $1::uuid`, roleCol, table)
+		if err := s.db.QueryRow(ctx, q, fmt.Sprint(id)).Scan(&curGroup, &curRole); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check %s role group: %w", table, err)
+		}
+		if groupID == nil {
+			groupID = curGroup
+		}
+		if roleID == nil {
+			roleID = curRole
+		}
+	}
+	if roleID == nil || *roleID == "" || groupID == nil || *groupID == "" {
+		return nil
+	}
+	var roleGroupID, roleName *string
+	if err := s.db.QueryRow(ctx,
+		`SELECT group_id::text, name FROM grouproles WHERE id = $1::uuid`, *roleID).Scan(&roleGroupID, &roleName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("check %s role group: %w", table, err)
+	}
+	if roleGroupID == nil || *roleGroupID == *groupID {
+		return nil
+	}
+	paths, err := s.pathsOf(ctx, []*string{roleGroupID, groupID})
+	if err != nil {
+		return err
+	}
+	rolePath, rowPath := paths[0], paths[1]
+	name := ""
+	if roleName != nil {
+		name = *roleName
+	}
+	return fmt.Errorf(`%s: role "%s" is defined in group %s, not in %s`, table, name, rolePath, rowPath)
+}
+
+// checkRoleMove refuses moving a role to another group while any
+// membership, sign-up rule or group mapping names it, saying how many
+// rows hold it. The boot-installed trigger enforces the same rule on
+// direct SQL writes.
+func (s writeScope) checkRoleMove(ctx context.Context, id any, values map[string]any) error {
+	if id == nil {
+		return nil
+	}
+	groupID := stringOrNil(values["group_id"])
+	if groupID == nil || *groupID == "" {
+		return nil
+	}
+	var curGroup *string
+	if err := s.db.QueryRow(ctx,
+		`SELECT group_id::text FROM grouproles WHERE id = $1::uuid`, fmt.Sprint(id)).Scan(&curGroup); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("check grouproles move: %w", err)
+	}
+	if curGroup == nil || *curGroup == *groupID {
+		return nil
+	}
+	var n int
+	if err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM memberships WHERE group_role_id = $1::uuid)
+		+ (SELECT count(*) FROM signuprules WHERE role_id = $1::uuid)
+		+ (SELECT count(*) FROM groupmappings WHERE group_role_id = $1::uuid)`, fmt.Sprint(id)).Scan(&n); err != nil {
+		return fmt.Errorf("check grouproles move: %w", err)
+	}
+	if n > 0 {
+		return fmt.Errorf("grouproles: cannot move this role while %d row(s) hold it", n)
 	}
 	return nil
 }

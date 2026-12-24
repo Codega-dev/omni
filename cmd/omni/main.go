@@ -809,6 +809,15 @@ func main() {
 	if err := ensureGrantVersionTrigger(context.Background(), ddlPool); err != nil {
 		obs.Logger.Warn("grant-version trigger", "err", err)
 	}
+	// A role may only be held in its own group (rolegroup.go): the trigger
+	// enforces it on every write path, and the check reports pre-existing
+	// rows that break it without changing them.
+	if err := ensureRoleGroupTrigger(context.Background(), ddlPool); err != nil {
+		obs.Logger.Warn("role-group trigger", "err", err)
+	}
+	if err := checkRoleGroupInvariant(context.Background(), ddlPool, obs.Logger); err != nil {
+		obs.Logger.Warn("role-group invariant check", "err", err)
+	}
 
 	// AccessRequests workflow: converge the requested → approved |
 	// denied states at boot (idempotent), the same way the plugin-owned
