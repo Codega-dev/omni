@@ -13,6 +13,7 @@ import (
 	"example.com/omni/gen/ir"
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/eventbus"
+	"example.com/omni/internal/permissions"
 )
 
 // schemaBuilder is the per-build state shared across object/query/
@@ -32,6 +33,7 @@ type schemaBuilder struct {
 	// scoping inert on events, exactly as RegisterScopedHooks leaves it
 	// inert on rows without a resolver.
 	groups         GroupResolver
+	perms          *permissions.Engine
 	storages       FileStorages
 	extraQueries   graphql.Fields
 	extraMutations graphql.Fields

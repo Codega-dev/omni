@@ -256,7 +256,10 @@ for API-key callers ([MCP](mcp.md)).
 `DELETE /oauth/grants/{id}` revokes one of their own and answers 404 for anyone else's;
 `POST /auth/signout-everywhere` also revokes every grant. A revoked grant refuses refresh; the live
 access token dies at its one-hour expiry or at the next `permission_version` bump, whichever is
-first. Default-deny hides `OAuthClients` and `OAuthGrants` from everyone but `system_admin`.
+first. Row visibility for these tables follows the identity-tables rule: `OAuthClients` is
+visible to root readers only, and an `OAuthGrants` (or `OAuthIdentities` / `ApiKeys`) row is
+visible only to its own `user_id`. A grant held in the root group lists every row; a grant
+held in a group lists only the caller's own. See [Permissions & scoping](permissions-and-scoping.md#identity-tables).
 
 **Out of scope.** Scopes (the person's permissions are the scope), confidential clients, the device
 code flow, a third-party authorization server, and any change to how plugins or CLIs authenticate.

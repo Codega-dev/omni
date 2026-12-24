@@ -242,8 +242,9 @@ on every boot (`generated/bootstrap`, idempotent), seeding:
 ### Group-anchored writes
 
 Reads and subscribes authorize with an **empty target path**, so a grant held in
-any group reaches them; row-level isolation for reads comes from the `@scoped`
-layer below. Writes to the tables that decide identity and authority are anchored
+any group reaches the table-level gate; row-level isolation for reads then comes
+from the `@scoped` layer and, for the identity tables, from the rules in
+[Identity tables](#identity-tables). Writes to the tables that decide identity and authority are anchored
 instead (`writeScope` in `cmd/omni/writescope.go`, installed as the engine's
 `WriteScope`):
 
@@ -555,6 +556,57 @@ who is not the author may only unshare. Each person's default filter is a
 curator grant and the grants an ordinary role needs.
 
 ---
+
+
+## Identity tables
+
+The identity tables (`Groups`, `GroupRoles`, `RolePermissions`,
+`Memberships`, `SignupRules`, `Users`, `ApiKeys`, `OAuthIdentities`,
+`OAuthGrants`, `OAuthClients`) are not `@scoped` and have no group of
+their own to scope on, yet they are row-filtered on every read path the
+way `TicketComments` and saved tree filters are: `before_list` narrows
+lists, aggregates and grouped counts; `after_read` drops a hidden row as
+`<table>: not found` (covering by-id reads, relation traversal and
+prefetch); and the subscription gate drops events for rows a subscriber
+may not see. The table-level `read` grant stays the first gate — without
+it nothing is readable, as before. A caller with no identity sees nothing,
+and there is no bypass by caller kind: a plugin or service account passes
+because of the grants and memberships it holds, like a person.
+
+Three terms:
+
+- **Reach** — the caller's `Visible` groups together with their
+  `Ancestors` (what `savedFilterReach` computes): every group the caller
+  holds a membership in, every group beneath one, and every group above one.
+- **Orgs** — for each of the caller's *direct* groups, the group directly
+  under the root `system` group on its path; for a path that does not start
+  with `system.`, the top of its own tree. `system` itself belongs to no
+  org.
+- **Root reader** of a table — a caller the permission engine allows
+  `read` on that table with the root group's path as the target path, i.e.
+  a grant held in the root group.
+
+A root reader of a table sees every row. Otherwise a row is visible when:
+
+- **Groups** — its id is in the caller's reach; or it lies at or under one
+  of the caller's orgs and its `kind` is not `personal`; or its
+  `owner_user_id` is the caller.
+- **GroupRoles** — its `group_id` names a group visible under the
+  `Groups` rule.
+- **RolePermissions** — its role (`group_role_id`) is visible under the
+  `GroupRoles` rule.
+- **Memberships** — its `group_id` is in the caller's reach, or its
+  `user_id` is the caller.
+- **SignupRules** — its `group_id` is in the caller's reach. A rule with
+  no group is visible to root readers only.
+- **Users** — its id is the caller, or that user holds a membership in a
+  group in the caller's reach.
+- **ApiKeys**, **OAuthIdentities**, **OAuthGrants** — its `user_id` is the
+  caller.
+- **OAuthClients** — root readers only.
+
+`AuditEvents`, `Plans` and `Plugins` are not covered by these rules.
+
 
 ## FileAcls — file & folder grants
 
