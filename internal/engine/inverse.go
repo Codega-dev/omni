@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"example.com/omni/gen/ir"
@@ -372,15 +373,16 @@ func (b *schemaBuilder) runInverseBatch(ctx context.Context, parents []map[strin
 	// Group by FK value first so an AfterRead failure can fail only
 	// its own parent's field.
 	groups := map[string][]map[string]any{}
-	for _, row := range fetched {
-		k := fmt.Sprint(row[inv.fkCol])
-		groups[k] = append(groups[k], row)
-	}
 	parentErrs := map[string]error{}
 	for _, row := range fetched {
+		k := fmt.Sprint(row[inv.fkCol])
 		if err := b.hooks.RunAfterRead(ctx, inv.child, row); err != nil {
-			parentErrs[fmt.Sprint(row[inv.fkCol])] = err
+			if errors.Is(err, errRowHidden) {
+				continue
+			}
+			parentErrs[k] = err
 		}
+		groups[k] = append(groups[k], row)
 	}
 	for _, parentRow := range parents {
 		k := fmt.Sprint(parentRow[inv.refCol])

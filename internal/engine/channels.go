@@ -137,6 +137,9 @@ func (g *eventGate) visible(e eventbus.Event) bool {
 	if !g.b.savedFilterEventVisible(g.ctx, e) {
 		return false
 	}
+	if !g.b.identityEventVisible(g.ctx, e) {
+		return false
+	}
 	scoped := false
 	if t := g.b.tableForResourceType(e.ResourceType); t != nil {
 		scoped = t.Directives.Scoped

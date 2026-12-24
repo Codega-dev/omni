@@ -26,6 +26,7 @@ import (
 	"github.com/graphql-go/graphql"
 
 	"example.com/omni/gen/ir"
+	"example.com/omni/internal/permissions"
 	"example.com/omni/internal/storage"
 )
 
@@ -120,17 +121,22 @@ func BuildGraphQLSchemaWithExtras(s ir.Schema, ds DataSource, es EventSource, ho
 // group resolver that gates event delivery on @scoped tables and scoped
 // channels. The engine passes its configured resolver; a nil resolver
 // leaves event scoping inert, as it leaves row scoping inert.
-func BuildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries graphql.Fields) (graphql.Schema, error) {
-	sch, _, err := buildGraphQLSchemaWithGroups(s, ds, es, hooks, groups, storages, extraQueries, nil)
+func BuildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries graphql.Fields, perms ...*permissions.Engine) (graphql.Schema, error) {
+	var p *permissions.Engine
+	if len(perms) > 0 {
+		p = perms[0]
+	}
+	sch, _, err := buildGraphQLSchemaWithGroups(s, ds, es, hooks, groups, storages, extraQueries, nil, p)
 	return sch, err
 }
 
-func buildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields) (graphql.Schema, map[string]bool, error) {
+func buildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields, perms *permissions.Engine) (graphql.Schema, map[string]bool, error) {
 	b := newSchemaBuilder(s, ds, es, hooks)
 	b.groups = groups
 	b.storages = storages
 	b.extraQueries = extraQueries
 	b.extraMutations = extraMutations
+	b.perms = perms
 	return b.build()
 }
 

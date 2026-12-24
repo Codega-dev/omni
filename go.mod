@@ -1,6 +1,6 @@
 module example.com/omni
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.41.9
@@ -12,9 +12,8 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/graphql-go/graphql v0.8.1
 	github.com/jackc/pgx/v5 v5.9.2
-	golang.org/x/oauth2 v0.36.0
-
 	github.com/ricochet2200/glimmer v0.0.0
+	golang.org/x/oauth2 v0.36.0
 )
 
 // Local development checkout of glimmer. Replace with a real version
