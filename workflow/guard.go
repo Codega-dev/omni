@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -34,9 +33,9 @@ type Result struct {
 }
 
 // ParseGuard validates syntax only (server-side shape check). It returns
-// the canonical JSON on success, preserving the input envelope so
-// validation never migrates data by itself. Empty text means "no guard"
-// and is valid.
+// the predicate's own canonical text: a literal comparison keeps the v2
+// envelope, a field comparison (val_ref) carries v3. Empty text means
+// "no guard" and is valid.
 func ParseGuard(text string) (string, error) {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -46,11 +45,7 @@ func ParseGuard(text string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(n)
-	if err != nil {
-		return "", err
-	}
-	return predicate.Version + ":" + string(raw), nil
+	return n.Canonical(), nil
 }
 
 func validRef(r string) bool {
