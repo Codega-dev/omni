@@ -118,7 +118,7 @@ func (a *backupAlerter) recipients(ctx context.Context) ([]string, error) {
 }
 
 func (a *backupAlerter) latestNotice(ctx context.Context, severity string) (time.Time, bool, error) {
-	var ts time.Time
+	var ts *time.Time
 	err := a.db.QueryRow(ctx, `
 		SELECT max(created_at) FROM notifications
 		WHERE source = $1 AND resource_type = $2 AND severity = $3`,
@@ -129,10 +129,10 @@ func (a *backupAlerter) latestNotice(ctx context.Context, severity string) (time
 		}
 		return time.Time{}, false, fmt.Errorf("latest %s notice: %w", severity, err)
 	}
-	if ts.IsZero() {
+	if ts == nil {
 		return time.Time{}, false, nil
 	}
-	return ts, true, nil
+	return *ts, true, nil
 }
 
 func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known bool, unreadable bool) {
@@ -168,7 +168,7 @@ func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known 
 		body = fmt.Sprintf("The last good backup was taken on %s UTC. New data is not being backed up.",
 			newest.UTC().Format("2006-01-02 15:04"))
 	}
-	_ = a.writeNotice(ctx, ids, "error", title, body)
+	a.writeNotice(ctx, ids, "error", title, body)
 }
 
 func (a *backupAlerter) alertFresh(ctx context.Context, newest time.Time) {
@@ -201,7 +201,7 @@ func (a *backupAlerter) alertFresh(ctx context.Context, newest time.Time) {
 		return
 	}
 	body := fmt.Sprintf("The newest backup is from %s UTC.", newest.UTC().Format("2006-01-02 15:04"))
-	_ = a.writeNotice(ctx, ids, "success", backupSuccessTitle, body)
+	a.writeNotice(ctx, ids, "success", backupSuccessTitle, body)
 }
 
 func (a *backupAlerter) dismissOpenErrors(ctx context.Context) error {
@@ -238,7 +238,7 @@ func (a *backupAlerter) dismissOpenErrors(ctx context.Context) error {
 	return nil
 }
 
-func (a *backupAlerter) writeNotice(ctx context.Context, ids []string, severity, title, body string) error {
+func (a *backupAlerter) writeNotice(ctx context.Context, ids []string, severity, title, body string) {
 	broadcastID := uuid.NewString()
 	for _, id := range ids {
 		var rowID string
@@ -256,7 +256,6 @@ func (a *backupAlerter) writeNotice(ctx context.Context, ids []string, severity,
 		}
 		a.publish(ctx, "inserted", rowID, id)
 	}
-	return nil
 }
 
 func (a *backupAlerter) publish(ctx context.Context, action, id, recipient string) {

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type alertRow struct {
@@ -65,16 +66,38 @@ func (f *alertFake) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 		case strings.Contains(sql, "SELECT max(created_at)"):
 			severity := args[2].(string)
 			var latest time.Time
+			found := false
 			for _, r := range f.rows {
-				if r.source == "system" && r.resourceType == "backups" && r.severity == severity && r.createdAt.After(latest) {
-					latest = r.createdAt
+				if r.source == "system" && r.resourceType == "backups" && r.severity == severity {
+					if !found || r.createdAt.After(latest) {
+						latest = r.createdAt
+						found = true
+					}
 				}
 			}
-			if latest.IsZero() {
+			if !found {
+				return scanNullTime(dst[0])
+			}
+			return scanTime(dst[0], latest)
+		case strings.Contains(sql, "ORDER BY") && strings.Contains(sql, "LIMIT 1"):
+			severity := ""
+			if len(args) >= 3 {
+				severity = args[2].(string)
+			}
+			var latest time.Time
+			found := false
+			for _, r := range f.rows {
+				if r.source == "system" && r.resourceType == "backups" && r.severity == severity {
+					if !found || r.createdAt.After(latest) {
+						latest = r.createdAt
+						found = true
+					}
+				}
+			}
+			if !found {
 				return pgx.ErrNoRows
 			}
-			*dst[0].(*time.Time) = latest
-			return nil
+			return scanTime(dst[0], latest)
 		case strings.Contains(sql, "INSERT INTO notifications"):
 			row := alertRow{
 				id:           uuid.NewString(),
@@ -94,6 +117,38 @@ func (f *alertFake) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 		}
 		return errors.New("unhandled queryrow: " + sql)
 	}}
+}
+
+func scanTime(dst any, t time.Time) error {
+	switch d := dst.(type) {
+	case **time.Time:
+		tmp := t
+		*d = &tmp
+	case *pgtype.Timestamptz:
+		d.Time = t
+		d.Valid = true
+	case *time.Time:
+		*d = t
+	default:
+		return errors.New("unhandled destination type")
+	}
+	return nil
+}
+
+func scanNullTime(dst any) error {
+	switch d := dst.(type) {
+	case **time.Time:
+		*d = nil
+		return nil
+	case *pgtype.Timestamptz:
+		d.Valid = false
+		d.Time = time.Time{}
+		return nil
+	case *time.Time:
+		return errors.New("cannot scan NULL into *time.Time")
+	default:
+		return errors.New("unhandled destination type")
+	}
 }
 
 func (f *alertFake) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -296,6 +351,21 @@ func TestBackupAlert_NeverSucceeded(t *testing.T) {
 	}
 }
 
+func TestBackupAlert_FirstNoticeWithNoEarlierNotices(t *testing.T) {
+	now := time.Date(2026, 6, 20, 14, 30, 0, 0, time.UTC)
+	state := writeState(t, t.TempDir(), `{"lastBackupAt":{"5min":"2026-06-20T14:00:00Z"}}`)
+	f := &alertFake{users: []string{"u1", "u2"}}
+	a := newAlerter(f, state, now)
+	a.check(context.Background())
+	if len(f.rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (one per recipient)", len(f.rows))
+	}
+	for _, r := range f.rows {
+		if r.severity != "error" {
+			t.Fatalf("bad row: %+v", r)
+		}
+	}
+}
 func TestBackupAlert_PublishesInsertedAndUpdated(t *testing.T) {
 	now := time.Date(2026, 6, 20, 14, 30, 0, 0, time.UTC)
 	dir := t.TempDir()
