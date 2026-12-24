@@ -228,6 +228,7 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	// without a permission engine nobody is a curator.
 	RegisterSavedFilterHooks(expanded, hooks, src, cfg.Groups, cfg.Permissions)
 	RegisterPersonalHooks(expanded, hooks, src)
+	RegisterIdentityVisibility(expanded, hooks, src, cfg.Groups, cfg.Permissions)
 	rec := newAuditRecorder(cfg.Audit)
 	if cfg.Permissions != nil {
 		RegisterPermissionHooks(hooks, cfg.Permissions, rec, cfg.WriteScope, src, expanded)
@@ -242,7 +243,7 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	if err != nil {
 		return graphql.Schema{}, nil, nil, fmt.Errorf("build file storages: %w", err)
 	}
-	schema, allowed2, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations)
+	schema, allowed2, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations, cfg.Permissions)
 	if err != nil {
 		return graphql.Schema{}, nil, nil, fmt.Errorf("build schema: %w", err)
 	}

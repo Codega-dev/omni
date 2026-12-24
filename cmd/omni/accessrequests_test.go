@@ -90,6 +90,25 @@ func TestApprove_Membership(t *testing.T) {
 	}
 }
 
+// TestApprove_Membership_RoleInOtherGroup pins the role-group
+// invariant on approval: a request whose role is defined in another
+// group than the request's group is refused and writes nothing.
+func TestApprove_Membership_RoleInOtherGroup(t *testing.T) {
+	db := arRoleDB()
+	// The role now lives in another group than the request's group.
+	db.roleGroups[arRole] = roleGroupRow{groupID: "bbbbbbbb-0000-0000-0000-000000000099", name: "Editor"}
+	s := newPluginStore(db, slog.Default())
+
+	if _, err := s.approveAccessRequest(context.Background(), arTicket, "membership", ""); err == nil {
+		t.Fatal("approving a membership whose role is defined in another group was accepted")
+	}
+	for _, st := range db.stmts {
+		if strings.Contains(st, "INSERT INTO memberships") {
+			t.Errorf("refused approval wrote a membership: %v", db.kinds())
+		}
+	}
+}
+
 // TestApprove_NewRole pins the exception: a grants request approved as
 // new_role leaves a GroupRoles row with origin = the ticket, the rules,
 // and one membership.

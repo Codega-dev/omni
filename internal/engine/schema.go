@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"example.com/omni/gen/ir"
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/eventbus"
+	"example.com/omni/internal/permissions"
 )
 
 // schemaBuilder is the per-build state shared across object/query/
@@ -32,6 +34,7 @@ type schemaBuilder struct {
 	// scoping inert on events, exactly as RegisterScopedHooks leaves it
 	// inert on rows without a resolver.
 	groups         GroupResolver
+	perms          *permissions.Engine
 	storages       FileStorages
 	extraQueries   graphql.Fields
 	extraMutations graphql.Fields
@@ -222,6 +225,9 @@ func (b *schemaBuilder) fkOutField(f ir.FieldDef) *graphql.Field {
 						return nil, err
 					}
 					if err := b.hooks.RunAfterRead(p.Context, t, joined); err != nil {
+						if errors.Is(err, errRowHidden) {
+							return nil, nil
+						}
 						return nil, err
 					}
 					return joined, nil
@@ -239,6 +245,9 @@ func (b *schemaBuilder) fkOutField(f ir.FieldDef) *graphql.Field {
 				return fetched, err
 			}
 			if err := b.hooks.RunAfterRead(p.Context, t, fetched); err != nil {
+				if errors.Is(err, errRowHidden) {
+					return nil, nil
+				}
 				return nil, err
 			}
 			return fetched, nil
@@ -846,12 +855,17 @@ func (b *schemaBuilder) listField(t ir.TableDef, obj *graphql.Object) *graphql.F
 			if err := b.prefetchInverses(p, t, rows); err != nil {
 				return nil, err
 			}
+			kept := rows[:0:0]
 			for _, row := range rows {
 				if err := b.hooks.RunAfterRead(p.Context, t, row); err != nil {
+					if errors.Is(err, errRowHidden) {
+						continue
+					}
 					return nil, err
 				}
+				kept = append(kept, row)
 			}
-			return rows, nil
+			return kept, nil
 		},
 	}
 }
@@ -1029,6 +1043,9 @@ func (b *schemaBuilder) byIDField(t ir.TableDef, obj *graphql.Object) *graphql.F
 				}
 			}
 			if err := b.hooks.RunAfterRead(p.Context, t, row); err != nil {
+				if errors.Is(err, errRowHidden) {
+					return nil, nil
+				}
 				return nil, err
 			}
 			return row, nil

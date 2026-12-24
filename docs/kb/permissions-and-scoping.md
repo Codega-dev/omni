@@ -59,6 +59,15 @@ Groups nest arbitrarily. `ltree` makes "is X an ancestor of Y" a single indexed
 operator (`@>`), so a role granted on a parent group can apply to every
 descendant.
 
+A role is defined in exactly one group (`GroupRoles.group_id`), and it may
+only be held in that group: a `Memberships` row's role is defined in the
+row's `group_id`; a `SignupRules` row that names both a group and a role
+names a role defined in that group; and a `GroupMappings` row's role is
+defined in its `group_id`. A role may only move to another group while no
+membership, sign-up rule or group mapping names it. The server enforces
+the invariant on every write path — GraphQL and direct SQL alike — and
+reports pre-existing rows that break it at boot without changing them.
+
 `Memberships.origin` is null when a person granted it (UI, AccessRequest,
 CLI) and `connection:<name>` when that connection's SCIM sync manages it.
 The rule a sync lives by: it removes only what it created. A sweep
@@ -242,8 +251,9 @@ on every boot (`generated/bootstrap`, idempotent), seeding:
 ### Group-anchored writes
 
 Reads and subscribes authorize with an **empty target path**, so a grant held in
-any group reaches them; row-level isolation for reads comes from the `@scoped`
-layer below. Writes to the tables that decide identity and authority are anchored
+any group reaches the table-level gate; row-level isolation for reads then comes
+from the `@scoped` layer and, for the identity tables, from the rules in
+[Identity tables](#identity-tables). Writes to the tables that decide identity and authority are anchored
 instead (`writeScope` in `cmd/omni/writescope.go`, installed as the engine's
 `WriteScope`):
 
@@ -555,6 +565,66 @@ who is not the author may only unshare. Each person's default filter is a
 curator grant and the grants an ordinary role needs.
 
 ---
+
+
+## Identity tables
+
+The identity tables (`Groups`, `GroupRoles`, `RolePermissions`,
+`Memberships`, `SignupRules`, `Users`, `ApiKeys`, `OAuthIdentities`,
+`OAuthGrants`, `OAuthClients`) are not `@scoped` and have no group of
+their own to scope on, yet they are row-filtered on every read path the
+way `TicketComments` and saved tree filters are: `before_list` narrows
+lists, aggregates and grouped counts; `after_read` drops a hidden row as
+if it were absent (a by-id read or relation traversal answers `null` with
+no error, exactly as an id that does not exist does, and a list omits
+it); and the subscription gate drops events for rows a subscriber
+may not see. The table-level `read` grant stays the first gate — without
+it nothing is readable, as before. A caller with no identity sees nothing,
+and there is no bypass by caller kind: a plugin or service account passes
+because of the grants and memberships it holds, like a person.
+
+Three terms:
+
+- **Reach** — the caller's `Visible` groups together with their
+  `Ancestors` (what `savedFilterReach` computes): every group the caller
+  holds a membership in, every group beneath one, and every group above one.
+- **Orgs** — for each of the caller's *direct* groups, the group directly
+  under the root `system` group on its path; for a path that does not start
+  with `system.`, the top of its own tree. `system` itself belongs to no
+  org.
+- **Root reader** of a table — a caller the permission engine allows
+  `read` on that table with the root group's path as the target path, i.e.
+  a grant held in the root group.
+
+A root reader of a table sees every row. Otherwise a row is visible when:
+
+- **Groups** — its id is in the caller's reach; or it lies at or under one
+  of the caller's orgs and its `kind` is not `personal`; or its
+  `owner_user_id` is the caller.
+- **GroupRoles** — its `group_id` names a group visible under the
+  `Groups` rule.
+- **RolePermissions** — its role (`group_role_id`) is visible under the
+  `GroupRoles` rule.
+- **Memberships** — its `group_id` is in the caller's reach, or its
+  `user_id` is the caller.
+- **SignupRules** — its `group_id` is in the caller's reach. A rule with
+  no group is visible to root readers only.
+- **Users** — its id is the caller, or that user holds a membership in a
+  group in the caller's reach.
+- **ApiKeys**, **OAuthIdentities**, **OAuthGrants** — its `user_id` is the
+  caller.
+- **OAuthClients** — root readers only.
+
+The server's own paths are not narrowed: sign-in and `findOrLink`,
+access-request approval, SCIM, the delegation minter, `EnrichIdentity` and
+the operator commands read these tables through SQL or the data source
+underneath GraphQL, where no hook runs. The auth plugin reads through
+GraphQL as a plugin identity and is a root reader because its
+`plugin:<name>` role is held in the root group. A GraphQL call with no
+caller in context sees nothing.
+
+`AuditEvents`, `Plans` and `Plugins` are not covered by these rules.
+
 
 ## FileAcls — file & folder grants
 

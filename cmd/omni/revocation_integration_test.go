@@ -27,7 +27,9 @@ func TestRevocation_Integration(t *testing.T) {
 	}
 
 	// Before the schema change lands, nothing breaks: version 0, nobody
-	// disabled, and the trigger stays uninstalled.
+	// disabled, and the trigger stays uninstalled. (The shared authz
+	// fixture now ships permission_version, so only the disabled
+	// column is added below.)
 	if v, err := accountState(ctx, pool, azManager); err != nil || v != 0 {
 		t.Fatalf("pre-column account state = %d, %v", v, err)
 	}
@@ -36,7 +38,6 @@ func TestRevocation_Integration(t *testing.T) {
 	}
 
 	for _, ddl := range []string{
-		`ALTER TABLE users ADD COLUMN permission_version int NOT NULL DEFAULT 0`,
 		`ALTER TABLE users ADD COLUMN disabled bool NOT NULL DEFAULT false`,
 		`CREATE TABLE apikeys(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, key_hash text UNIQUE, name text,
 		   last_used timestamptz, expires_at timestamptz, created_at timestamptz DEFAULT now())`,

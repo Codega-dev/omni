@@ -22,6 +22,7 @@ type scopeDB struct {
 	personalGroup  map[string]bool       // groups.id -> personal
 	isPersonal     map[string]bool       // groups.id -> personal
 	memberGroup    map[string]string     // memberships.id -> group_id
+	roleHolders    map[string]int        // grouproles.id -> rows naming it
 	roles          map[string][2]*string // grouproles.id -> (name, group_id)
 	permRole       map[string]string     // rolepermissions.id -> group_role_id
 	groupColumns   map[string]bool       // table -> carries a group_id column
@@ -116,6 +117,34 @@ func (d *scopeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 			*dest[0].(**string) = p
 			return nil
 		})
+	case strings.Contains(sql, "SELECT group_id::text, name FROM grouproles"):
+		// The role's own (group_id, name) for checkRoleInOwnGroup.
+		return scan(func(dest ...any) error {
+			r, ok := d.roles[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string), *dest[1].(**string) = r[1], r[0]
+			return nil
+		})
+	case strings.Contains(sql, "SELECT group_id::text,") && strings.Contains(sql, "WHERE id"):
+		// Current (group_id, role-column) of a membership / signuprule /
+		// groupmapping row for checkRoleInOwnGroup.
+		return scan(func(dest ...any) error {
+			if d.memberGroup != nil {
+				if g, ok := d.memberGroup[key]; ok {
+					*dest[0].(**string) = strp(g)
+					*dest[1].(**string) = nil
+					return nil
+				}
+			}
+			return pgx.ErrNoRows
+		})
+	case strings.Contains(sql, "SELECT (SELECT count(*) FROM memberships"):
+		return scan(func(dest ...any) error {
+			*dest[0].(*int) = d.roleHolders[key]
+			return nil
+		})
 	case strings.Contains(sql, "FROM memberships"):
 		return scan(func(dest ...any) error {
 			g, ok := d.memberGroup[key]
@@ -132,6 +161,15 @@ func (d *scopeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 				return pgx.ErrNoRows
 			}
 			*dest[0].(**string), *dest[1].(**string) = r[0], r[1]
+			return nil
+		})
+	case strings.Contains(sql, "SELECT group_id::text, name FROM grouproles"):
+		return scan(func(dest ...any) error {
+			r, ok := d.roles[key]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(**string), *dest[1].(**string) = r[1], r[0]
 			return nil
 		})
 	case strings.Contains(sql, "group_id::text FROM grouproles"):
@@ -182,9 +220,12 @@ func testScope() writeScope {
 		},
 		groupKind:   map[string]string{},
 		memberGroup: map[string]string{"m-1": "g-team"},
+		roleHolders: map[string]int{"r-editor": 3},
 		roles: map[string][2]*string{
 			"r-admin":  {strp("system_admin"), strp("g-root")},
 			"r-editor": {strp("editor"), strp("g-acme")},
+			"r-root":   {strp("rootrole"), strp("g-root")},
+			"r-other":  {strp("otherrole"), strp("g-other")},
 		},
 		permRole: map[string]string{"p-1": "r-editor"},
 	}}
@@ -345,6 +386,64 @@ func TestWriteScopePersonalClosure(t *testing.T) {
 		if _, err := s.TargetPaths(ctx, c.table, c.id, c.values); err != nil {
 			t.Errorf("unexpected refusal: %s %v %v: %v", c.table, c.id, c.values, err)
 		}
+	}
+}
+
+// TestWriteScopeRoleMustBeInOwnGroup pins the role-group invariant at
+// the GraphQL layer: a membership, sign-up rule or group mapping whose
+// role is defined in another group is refused naming the role and both
+// groups, while a role from the row's own group passes. Moving a role
+// that rows hold is refused with the count; a role nothing names moves.
+func TestWriteScopeRoleMustBeInOwnGroup(t *testing.T) {
+	s := testScope()
+	ctx := context.Background()
+	// The fixture's editor role lives in g-acme (system.acme).
+	for _, c := range []struct {
+		why    string
+		table  string
+		values map[string]any
+	}{
+		{"a membership in a child group", "memberships", map[string]any{"group_id": "g-team", "group_role_id": "r-editor"}},
+		{"a membership in a sibling group", "memberships", map[string]any{"group_id": "g-other", "group_role_id": "r-editor"}},
+		{"a membership in the root group", "memberships", map[string]any{"group_id": "g-root", "group_role_id": "r-editor"}},
+		{"a sign-up rule naming another group's role", "signuprules", map[string]any{"group_id": "g-team", "role_id": "r-editor"}},
+		{"a group mapping naming another group's role", "groupmappings", map[string]any{"group_id": "g-other", "group_role_id": "r-editor"}},
+	} {
+		_, err := s.TargetPaths(ctx, c.table, nil, c.values)
+		if err == nil {
+			t.Errorf("%s: %s %v accepted", c.why, c.table, c.values)
+			continue
+		}
+		if !strings.Contains(err.Error(), `"editor" is defined in group system.acme, not in`) {
+			t.Errorf("%s: error %q does not name the role and both groups", c.why, err)
+		}
+		if !strings.Contains(err.Error(), c.table) {
+			t.Errorf("%s: error %q does not name the table", c.why, err)
+		}
+	}
+	// The row's own group accepts the role; a sign-up rule with no role
+	// (or no group) has nothing to pair.
+	for _, c := range []struct {
+		table  string
+		values map[string]any
+	}{
+		{"memberships", map[string]any{"group_id": "g-acme", "group_role_id": "r-editor"}},
+		{"signuprules", map[string]any{"group_id": "g-acme", "role_id": "r-editor"}},
+		{"groupmappings", map[string]any{"group_id": "g-acme", "group_role_id": "r-editor"}},
+		{"signuprules", map[string]any{"group_id": "g-acme"}},
+		{"signuprules", map[string]any{"role_id": "r-editor"}},
+	} {
+		if _, err := s.TargetPaths(ctx, c.table, nil, c.values); err != nil {
+			t.Errorf("%s %v refused: %v", c.table, c.values, err)
+		}
+	}
+	// Moving a held role is refused with the count; an unheld role moves.
+	if _, err := s.TargetPaths(ctx, "grouproles", "r-editor", map[string]any{"group_id": "g-other"}); err == nil ||
+		!strings.Contains(err.Error(), "3 row(s)") {
+		t.Errorf("moving a held role: %v, want refusal naming 3 row(s)", err)
+	}
+	if _, err := s.TargetPaths(ctx, "grouproles", "r-other", map[string]any{"group_id": "g-acme"}); err != nil {
+		t.Errorf("moving an unheld role refused: %v", err)
 	}
 }
 
