@@ -73,7 +73,7 @@ func Eval(text string, ctx Context) Result {
 	if t == "" {
 		return Result{Allowed: true}
 	}
-	if !strings.HasPrefix(t, predicate.Version+":") {
+	if !strings.HasPrefix(t, predicate.Version+":") && !strings.HasPrefix(t, predicate.VersionRefs+":") {
 		return Result{Allowed: false, Message: "unknown guard version"}
 	}
 	n, err := predicate.Decode(t)
