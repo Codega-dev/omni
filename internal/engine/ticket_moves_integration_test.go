@@ -34,12 +34,13 @@ table WorkflowTransitions {
   guard           text  ?
 }
 table Tickets {
-  id         uuid  pk  default(gen_random_uuid())
-  kind       text      filter sort default('ticket')
-  path       ltree     filter sort
-  parent_id  uuid  ?   ->Tickets.id  filter
-  title      text      filter sort
-  state_id   uuid  ?   ->WorkflowStates.id  filter
+  id          uuid  pk  default(gen_random_uuid())
+  kind        text      filter sort default('ticket')
+  path        ltree     filter sort
+  parent_id   uuid  ?   ->Tickets.id  filter
+  title       text      filter sort
+  state_id    uuid  ?   ->WorkflowStates.id  filter
+  assignee_id uuid  ?   filter
 }
 table TicketLog {
   id            uuid  pk  default(gen_random_uuid())
@@ -522,4 +523,105 @@ func TestIntegration_TicketMoveTypedGuardBothMutations(t *testing.T) {
 			t.Errorf("%s: denied rows = %d, want 1", name, n)
 		}
 	}
+}
+
+// TestIntegration_TicketTakeRace pins the conditional take: two callers
+// assigning themselves the same unassigned ticket with ifUnassigned:
+// true cannot both succeed. The anchor UPDATE carries AND assignee_id IS
+// NULL; exactly one wins, the other fails with the already-assigned
+// message, and the stored assignee is the winner. Both the anchor
+// (updateTickets) and the typed-kind (updateBugs) paths are covered.
+func TestIntegration_TicketTakeRace(t *testing.T) {
+	const (
+		userA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		userB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	)
+	ctx := context.Background()
+
+	race := func(t *testing.T, h *harness, updateMut, id string) {
+		t.Helper()
+		type outcome struct {
+			assignee string
+			err      string
+		}
+		for attempt := 0; attempt < 5; attempt++ {
+			if _, err := h.pool.Exec(ctx, `UPDATE tickets SET assignee_id = NULL WHERE id = $1::uuid`, id); err != nil {
+				t.Fatalf("%s: reset assignee: %v", updateMut, err)
+			}
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			results := [2]outcome{}
+			users := [2]string{userA, userB}
+			for i := 0; i < 2; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-start
+					res := graphql.Do(graphql.Params{
+						Schema:        h.schema,
+						RequestString: fmt.Sprintf(`mutation { %s(id: %q, input: {assigneeId: %q}, ifUnassigned: true) { id } }`, updateMut, id, users[i]),
+						Context:       context.Background(),
+					})
+					if len(res.Errors) > 0 {
+						results[i].err = res.Errors[0].Message
+						return
+					}
+					results[i].assignee = users[i]
+				}(i)
+			}
+			close(start)
+			wg.Wait()
+			winner := ""
+			failed := 0
+			for _, r := range results {
+				if r.assignee != "" {
+					if winner != "" {
+						t.Fatalf("%s attempt %d: both callers won: %+v", updateMut, attempt, results)
+					}
+					winner = r.assignee
+					continue
+				}
+				failed++
+				if !strings.Contains(r.err, "is already assigned; nothing was written") {
+					t.Fatalf("%s attempt %d: loser error = %q, want the already-assigned refusal", updateMut, attempt, r.err)
+				}
+			}
+			if winner == "" || failed != 1 {
+				t.Fatalf("%s attempt %d: results = %+v, want one winner and one already-assigned error", updateMut, attempt, results)
+			}
+			var stored string
+			if err := h.pool.QueryRow(ctx, `SELECT assignee_id::text FROM tickets WHERE id = $1::uuid`, id).Scan(&stored); err != nil {
+				t.Fatalf("%s: read assignee: %v", updateMut, err)
+			}
+			if stored != winner {
+				t.Fatalf("%s attempt %d: stored assignee = %s, want winner %s", updateMut, attempt, stored, winner)
+			}
+		}
+	}
+
+	seedState := func(t *testing.T, h *harness, kind, name string) string {
+		t.Helper()
+		var id string
+		if err := h.pool.QueryRow(ctx,
+			`INSERT INTO workflowstates (ticket_kind, name, category, state_type, turn) VALUES ($1, $2, 'open', 'todo', 'human') RETURNING id::text`,
+			kind, name).Scan(&id); err != nil {
+			t.Fatalf("seed state %s/%s: %v", kind, name, err)
+		}
+		return id
+	}
+
+	t.Run("anchor", func(t *testing.T) {
+		h := newHarness(t, moveRaceDSL)
+		stateID := seedState(t, h, "ticket", "take-open")
+		data := h.queryOK(fmt.Sprintf(`mutation { createTickets(input: {title: "taker", stateId: %q}) { id } }`, stateID))
+		id := jsonField(t, data, "createTickets", "id")
+		race(t, h, "updateTickets", id)
+	})
+	t.Run("typed kind", func(t *testing.T) {
+		h := newHarness(t, moveRaceDSL)
+		stateID := seedState(t, h, "bugs", "take-open")
+		data := h.queryOK(fmt.Sprintf(`mutation { createBugs(input: {title: "taker", stateId: %q}) { id } }`, stateID))
+		id := jsonField(t, data, "createBugs", "id")
+		race(t, h, "updateBugs", id)
+	})
 }

@@ -139,6 +139,28 @@ func moveStateName(ctx context.Context, s ir.Schema, ds DataSource, stateID stri
 	return stateID
 }
 
+// requireTicketTakeAssignee rejects ifUnassigned: true unless the patch
+// names the user taking the ticket. An absent or null assigneeId is
+// not a take; the argument must be paired with the assignment it
+// guards.
+func requireTicketTakeAssignee(values map[string]any) error {
+	if v, ok := values["assignee_id"]; ok && canonicalTicketValue(v) != "" {
+		return nil
+	}
+	return errors.New("ifUnassigned needs assigneeId in the input")
+}
+
+// ticketMovedRefusal files the denied TicketLog row and returns the
+// lost-race error for a conditional write whose checked state has
+// changed.
+func ticketMovedRefusal(ctx context.Context, s ir.Schema, ds DataSource, id any, cur, values map[string]any, checked, edge string) error {
+	msg := fmt.Sprintf("ticket %v moved since it was read; nothing was written", id)
+	recordTicketLogDenied(s, ds, id, ticketGroupID(cur), ticketMoveOutcome{
+		transition: edge, from: checked, to: canonicalTicketValue(values["state_id"]),
+		actorID: moveActorID(ctx), message: msg, status: "denied"})
+	return errors.New(msg)
+}
+
 // updateTicketAnchorRow writes the anchor half of a ticket update. When
 // the move hook checked a state, the write is conditional on it via the
 // CheckedUpdater capability; a source without it falls back to a plain
@@ -148,6 +170,48 @@ func moveStateName(ctx context.Context, s ir.Schema, ds DataSource, stateID stri
 // writes nothing else. A ticket that no longer exists keeps the
 // historical nil-row outcome.
 func updateTicketAnchorRow(ctx context.Context, s ir.Schema, ds DataSource, t ir.TableDef, id any, values map[string]any, returningCols []string, checked, edge string, hasChecked bool) (map[string]any, error) {
+	return updateTicketAnchorRowIfUnassigned(ctx, s, ds, t, id, values, returningCols, checked, edge, hasChecked, false)
+}
+
+// updateTicketAnchorRowIfUnassigned is updateTicketAnchorRow plus the
+// ifUnassigned take condition. With ifUnassigned true, the write is a
+// null-safe compare-and-set on assignee_id IS NULL, combined with the
+// checked state when the move hook checked one; a source without
+// MatchUpdater falls back like a source without CheckedUpdater. When
+// the write does not apply, the moved refusal wins if the state
+// changed, otherwise the ticket is already assigned. Nothing is
+// written in either refusal.
+func updateTicketAnchorRowIfUnassigned(ctx context.Context, s ir.Schema, ds DataSource, t ir.TableDef, id any, values map[string]any, returningCols []string, checked, edge string, hasChecked, ifUnassigned bool) (map[string]any, error) {
+	if ifUnassigned {
+		if mu, ok := ds.(MatchUpdater); ok {
+			match := map[string]any{"assignee_id": nil}
+			if hasChecked {
+				if checked == "" {
+					match["state_id"] = nil
+				} else {
+					match["state_id"] = checked
+				}
+			}
+			row, err := mu.UpdateMatching(ctx, t, id, values, returningCols, match)
+			if err != nil {
+				return nil, err
+			}
+			if row != nil {
+				return row, nil
+			}
+			cur, err := ds.GetByID(ctx, t, moveTableCols(t, "id", "group_id", "state_id", "assignee_id"), id)
+			if err != nil {
+				return nil, err
+			}
+			if cur == nil {
+				return nil, nil
+			}
+			if hasChecked && canonicalTicketValue(cur["state_id"]) != checked {
+				return nil, ticketMovedRefusal(ctx, s, ds, id, cur, values, checked, edge)
+			}
+			return nil, fmt.Errorf("ticket %v is already assigned; nothing was written", id)
+		}
+	}
 	if hasChecked {
 		if cu, ok := ds.(CheckedUpdater); ok {
 			row, err := cu.UpdateChecked(ctx, t, id, values, returningCols, "state_id", checked)
@@ -162,11 +226,7 @@ func updateTicketAnchorRow(ctx context.Context, s ir.Schema, ds DataSource, t ir
 				return nil, err
 			}
 			if cur != nil {
-				msg := fmt.Sprintf("ticket %v moved since it was read; nothing was written", id)
-				recordTicketLogDenied(s, ds, id, ticketGroupID(cur), ticketMoveOutcome{
-					transition: edge, from: checked, to: canonicalTicketValue(values["state_id"]),
-					actorID: moveActorID(ctx), message: msg, status: "denied"})
-				return nil, errors.New(msg)
+				return nil, ticketMovedRefusal(ctx, s, ds, id, cur, values, checked, edge)
 			}
 			return nil, nil
 		}

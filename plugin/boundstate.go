@@ -39,13 +39,15 @@ import (
 
 // BoundTicket is one unit of bound-state work handed to the domain function.
 type BoundTicket struct {
-	ID         string
-	Kind       string
-	GroupID    string
-	StateID    string
-	State      string // bound state name
-	Attempt    int    // 0-based attempt from the marks lineage
-	Generation int    // marks lineage generation; re-entry advances it
+	ID          string
+	Kind        string
+	GroupID     string
+	AssigneeID  string // assignee user id, empty when unassigned
+	OwnerUserID string // owner user id
+	StateID     string
+	State       string // bound state name
+	Attempt     int    // 0-based attempt from the marks lineage
+	Generation  int    // marks lineage generation; re-entry advances it
 }
 
 // BoundConfig declares one state binding client-side. Exactly one of Kind
@@ -56,6 +58,11 @@ type BoundConfig struct {
 	Kind, Template string
 	State          string
 	Outcomes       map[string]string
+	// Assignee restricts this runner to one user id: when set, tickets
+	// assigned to anyone else are skipped before any claim, and the sweep
+	// asks only for tickets assigned to this user or to nobody. Empty (the
+	// default) works every ticket in the bound state.
+	Assignee string
 	// CompletionTimeout bounds residence: an own open claim older than
 	// this spends an attempt (then parks at MaxAttempts). Default 30m.
 	CompletionTimeout time.Duration
@@ -261,17 +268,19 @@ func (r *BoundRunner) lookupStateID(ctx context.Context, name string) (string, e
 }
 
 type boundTicketRow struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	GroupID string `json:"groupId"`
-	StateID string `json:"stateId"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	GroupID     string `json:"groupId"`
+	StateID     string `json:"stateId"`
+	AssigneeID  string `json:"assigneeId"`
+	OwnerUserID string `json:"ownerUserId"`
 }
 
 func (r *BoundRunner) fetchTicket(ctx context.Context, ticketID string) (*boundTicketRow, error) {
 	var resp struct {
 		Ticket *boundTicketRow `json:"ticketsByID"`
 	}
-	if err := r.p.Query(ctx, `query($id: ID!) { ticketsByID(id: $id) { id kind stateId groupId } }`,
+	if err := r.p.Query(ctx, `query($id: ID!) { ticketsByID(id: $id) { id kind stateId groupId assigneeId ownerUserId } }`,
 		map[string]any{"id": ticketID}, &resp); err != nil {
 		return nil, err
 	}
@@ -597,6 +606,14 @@ func (r *BoundRunner) claimTicket(ctx context.Context, ticketID string) (*boundJ
 		_ = r.store.Reset(ctx, r.cfg.Plugin, ticketID, r.marksState())
 		return nil, nil
 	}
+	if r.cfg.Assignee != "" && t.AssigneeID != "" && t.AssigneeID != r.cfg.Assignee {
+		// Assigned to another user: skip before any claim and drop this
+		// runner's own lineage for it, so a deferred or backing-off claim
+		// held for the old assignee does not keep retrying another
+		// worker's ticket. An unassigned ticket stays eligible.
+		_ = r.store.Reset(ctx, r.cfg.Plugin, ticketID, r.marksState())
+		return nil, nil
+	}
 	// Cooperative deference + stuck accounting on open lineage. A deferred
 	// claim is waiting, not residing: it never fails for overstay.
 	if oc, found, err := r.store.OpenClaim(ctx, ticketID, r.marksState(), r.cfg.Lease); err != nil {
@@ -611,7 +628,7 @@ func (r *BoundRunner) claimTicket(ctx context.Context, ticketID string) (*boundJ
 				return nil, err
 			}
 			if terminal {
-				r.exhausted(ctx, BoundTicket{ID: t.ID, Kind: t.Kind, GroupID: t.GroupID, StateID: t.StateID, State: r.cfg.State, Attempt: oc.Claim.Attempt, Generation: oc.Claim.Key.Generation}, fmt.Errorf("attempts exhausted after %v residence", r.cfg.CompletionTimeout))
+				r.exhausted(ctx, BoundTicket{ID: t.ID, Kind: t.Kind, GroupID: t.GroupID, AssigneeID: t.AssigneeID, OwnerUserID: t.OwnerUserID, StateID: t.StateID, State: r.cfg.State, Attempt: oc.Claim.Attempt, Generation: oc.Claim.Key.Generation}, fmt.Errorf("attempts exhausted after %v residence", r.cfg.CompletionTimeout))
 				return nil, nil
 			}
 		}
@@ -630,7 +647,7 @@ func (r *BoundRunner) claimTicket(ctx context.Context, ticketID string) (*boundJ
 // then move, fail, defer or complete.
 func (r *BoundRunner) work(ctx context.Context, job *boundJob) error {
 	t, claim := job.t, job.claim
-	bt := BoundTicket{ID: t.ID, Kind: t.Kind, GroupID: t.GroupID, StateID: t.StateID, State: r.cfg.State, Attempt: claim.Attempt, Generation: claim.Key.Generation}
+	bt := BoundTicket{ID: t.ID, Kind: t.Kind, GroupID: t.GroupID, AssigneeID: t.AssigneeID, OwnerUserID: t.OwnerUserID, StateID: t.StateID, State: r.cfg.State, Attempt: claim.Attempt, Generation: claim.Key.Generation}
 	// The handler runs under two bounds. Its context ends CompletionTimeout
 	// after the claim was taken; a handler that outlives the lease would
 	// otherwise be adopted mid-run, so the runner renews the claim every
@@ -988,8 +1005,13 @@ func (r *BoundRunner) sweepOnce(ctx context.Context) error {
 			ID string `json:"id"`
 		} `json:"tickets"`
 	}
-	if err := r.p.Query(ctx, `query($s: UUID!, $n: Int!) { tickets(filter: {stateId: {_eq: $s}}, orderBy: [{field: UPDATED_AT, direction: ASC}], limit: $n) { id } }`,
-		map[string]any{"s": r.stateID, "n": r.cfg.SweepLimit}, &resp); err != nil {
+	query := `query($s: UUID!, $n: Int!) { tickets(filter: {stateId: {_eq: $s}}, orderBy: [{field: UPDATED_AT, direction: ASC}], limit: $n) { id } }`
+	vars := map[string]any{"s": r.stateID, "n": r.cfg.SweepLimit}
+	if r.cfg.Assignee != "" {
+		query = `query($s: UUID!, $a: UUID!, $n: Int!) { tickets(filter: {stateId: {_eq: $s}, _or: [{assigneeId: {_eq: $a}}, {assigneeId: {_is_null: true}}]}, orderBy: [{field: UPDATED_AT, direction: ASC}], limit: $n) { id } }`
+		vars["a"] = r.cfg.Assignee
+	}
+	if err := r.p.Query(ctx, query, vars, &resp); err != nil {
 		return err
 	}
 	// A row the runner will not work this tick (parked after spent
