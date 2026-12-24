@@ -166,7 +166,8 @@ func (s writeScope) hasGroupColumn(ctx context.Context, table string) (bool, err
 
 // groupColumnPaths anchors a row by its group_id: the existing row's group
 // on update or delete, and the requested group when the write sets one. A
-// NULL group (a global signup rule) anchors at the root.
+// missing stored row adds no anchor (the table-level check decides), while
+// a NULL group on a stored row (a global signup rule) anchors at the root.
 func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
 	if table == "memberships" || table == "grouproles" {
 		if id != nil {
@@ -190,12 +191,19 @@ func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, 
 		// table comes from the switch above or the bound-caller branch,
 		// never from a request.
 		var g *string
-		if err := s.db.QueryRow(ctx,
+		err := s.db.QueryRow(ctx,
 			fmt.Sprintf(`SELECT group_id::text FROM %s WHERE id = $1::uuid`, table),
-			fmt.Sprint(id)).Scan(&g); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			fmt.Sprint(id)).Scan(&g)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("anchor %s write: %w", table, err)
 		}
-		groups = append(groups, g)
+		// A missing stored row adds no anchor: the write goes to the
+		// table-level check, exactly as an id that does not exist should.
+		// Anchoring at root (via a nil group) would leak existence to a
+		// caller whose grant is only in a sibling group.
+		if err == nil {
+			groups = append(groups, g)
+		}
 	}
 	if v, ok := values["group_id"]; ok {
 		groups = append(groups, stringOrNil(v))
