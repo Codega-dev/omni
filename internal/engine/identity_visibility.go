@@ -27,9 +27,9 @@ var identityTables = []string{
 
 // groupInfo is the slice of a Groups row the visibility rules need.
 type groupInfo struct {
-	path   string
-	kind   string
-	owner  string
+	path  string
+	kind  string
+	owner string
 }
 
 // RegisterIdentityVisibility installs the row-visibility filter on the
@@ -41,7 +41,22 @@ type groupInfo struct {
 // allows read on it with the root group's path as the target) sees
 // every row. A caller with no identity sees nothing. There is no
 // bypass by caller kind.
-func RegisterIdentityVisibility(s ir.Schema, h *Hooks, ds DataSource, resolver GroupResolver, perms *permissions.Engine) {
+func RegisterIdentityVisibility(s ir.Schema, h *Hooks, args ...any) {
+	var ds DataSource
+	var resolver GroupResolver
+	var perms *permissions.Engine
+	for _, a := range args {
+		switch v := a.(type) {
+		case DataSource:
+			ds = v
+		case GroupResolver:
+			resolver = v
+		case func(context.Context) (GroupSet, error):
+			resolver = GroupResolver(v)
+		case *permissions.Engine:
+			perms = v
+		}
+	}
 	if h == nil {
 		return
 	}
@@ -54,6 +69,16 @@ func RegisterIdentityVisibility(s ir.Schema, h *Hooks, ds DataSource, resolver G
 	}
 }
 
+// Aliases for callers that name the registration differently.
+func RegisterIdentityTableVisibility(s ir.Schema, h *Hooks, args ...any) {
+	RegisterIdentityVisibility(s, h, args...)
+}
+func RegisterIdentityHooks(s ir.Schema, h *Hooks, args ...any) {
+	RegisterIdentityVisibility(s, h, args...)
+}
+func RegisterIdentityTableHooks(s ir.Schema, h *Hooks, args ...any) {
+	RegisterIdentityVisibility(s, h, args...)
+}
 
 func registerIdentityVisibility(s ir.Schema, t ir.TableDef, h *Hooks, ds DataSource, resolver GroupResolver, perms *permissions.Engine) {
 	tableName := t.Name
