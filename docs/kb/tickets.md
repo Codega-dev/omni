@@ -292,6 +292,19 @@ row is offered on every tick: a row the pool cannot take now waits for the
 next free worker, so a deferred ticket is handed to its handler on the
 first tick after its time has passed.
 
+`Assignee` narrows a binding to one user id: when set, the runner handles
+a ticket only if it is assigned to that user or has no assignee, and skips
+every ticket assigned to anyone else. The sweep asks the server only for
+those tickets (the state's assignee is that user or null), so other
+people's tickets do not use up the sweep limit. A skipped ticket leaves no
+trace: the runner writes no marks row, takes no claim, spends no attempt,
+writes no TicketLog row, and calls neither the handler nor `OnExhausted`.
+A ticket reassigned while a handler is running is not interrupted; the next
+time the runner looks at it, it drops its own claim for the ticket and
+skips it. `BoundTicket` carries the ticket's `AssigneeID` and
+`OwnerUserID` (empty when the ticket has neither), whether or not
+`Assignee` is set.
+
 A bound move is guarded by refetch-and-compare and by a post-move check,
 not by a mutation key: the runner refetches the ticket before writing and
 writes only if it is still in the bound state, and after the move it
