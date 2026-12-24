@@ -39,7 +39,7 @@ func backupHealthHandler(stateFile string) http.HandlerFunc {
 		resp := map[string]any{}
 		code := http.StatusOK
 
-		tier, newest, ok, err := newestBackup(stateFile)
+		tier, newest, ok, stale, err := evaluateBackup(stateFile, time.Now())
 		switch {
 		case err != nil:
 			resp["healthy"] = false
@@ -51,7 +51,7 @@ func backupHealthHandler(stateFile string) http.HandlerFunc {
 			code = http.StatusServiceUnavailable
 		default:
 			age := time.Since(newest)
-			healthy := age <= backupStaleAfter
+			healthy := !stale
 			resp["healthy"] = healthy
 			resp["lastBackupAt"] = newest.UTC().Format(time.RFC3339)
 			resp["lastBackupTier"] = tier
@@ -93,6 +93,25 @@ func isLoopbackRequest(r *http.Request) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// evaluateBackup is the one freshness decision: it reads the state file and
+// reports whether backups are stale (newest older than backupStaleAfter, no
+// successful backup known, or the file cannot be read). Both
+// backupHealthHandler and the backup alert loop call it, so the route and
+// the notices never disagree. A missing file is not an error: it means the
+// daemon has not taken its first dump (or is not running), which is "never
+// run" (ok=false), not stale-by-read-error. Callers that must distinguish
+// "no agent at all" from "stale" check file existence themselves.
+func evaluateBackup(stateFile string, now time.Time) (tier string, newest time.Time, ok, stale bool, err error) {
+	tier, newest, ok, err = newestBackup(stateFile)
+	if err != nil {
+		return "", time.Time{}, false, true, err
+	}
+	if !ok {
+		return "", time.Time{}, false, true, nil
+	}
+	return tier, newest, true, now.Sub(newest) > backupStaleAfter, nil
 }
 
 // newestBackup returns the most recent per-tier backup timestamp from the

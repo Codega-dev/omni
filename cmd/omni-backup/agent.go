@@ -68,20 +68,16 @@ func runAgent() error {
 		go serveBackupSocket(ln, client, st)
 	}
 
+	// backoff gates the scheduled tier loop after a failure; the
+	// on-demand socket path never consults it.
+	backoff := &backupBackoff{}
 	runBackupPass := func(now time.Time) {
 		// Shared with the on-demand endpoint: one backup writer
 		// at a time, so a triggered pre-migration backup and a
 		// scheduled tier backup never interleave state.
 		backupMu.Lock()
 		defer backupMu.Unlock()
-		for _, t := range gfsTiers {
-			if !shouldRun(t, st.LastBackupAt[t.name], now) {
-				continue
-			}
-			if err := backupTier(client, st, t, now); err != nil {
-				log.Printf("backup/%s: %v", t.name, err)
-			}
-		}
+		backupPass(client, st, backoff, now)
 		// Cold audit months: detached trail partitions archive to B2
 		// (verified, then dropped locally) at most once a day. Same
 		// agent, same credentials, same state file as the DB tiers —

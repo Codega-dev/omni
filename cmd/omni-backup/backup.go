@@ -9,6 +9,27 @@ import (
 	"time"
 )
 
+// backupPass runs the due GFS tiers once. The first tier that fails ends
+// the pass (no further dump is taken) and backs the next attempt off;
+// a tier that succeeds resets the wait. Audit archive and path backups
+// still run afterwards — they are not part of the tier back-off.
+func backupPass(client blobStore, st *localState, backoff *backupBackoff, now time.Time) {
+	for _, t := range gfsTiers {
+		if !shouldRun(t, st.LastBackupAt[t.name], now) {
+			continue
+		}
+		if !backoff.allowed(now) {
+			break
+		}
+		if err := backupTier(client, st, t, now); err != nil {
+			log.Printf("backup/%s: %v", t.name, err)
+			backoff.recordFailure(now)
+			break
+		}
+		backoff.recordSuccess()
+	}
+}
+
 func dumpDB() ([]byte, error) {
 	return dumpDBFunc()
 }
@@ -68,4 +89,34 @@ func backupTier(client blobStore, st *localState, t tier, now time.Time) error {
 	st.LastBackupKey[t.name] = key
 	st.LastBackupHash[t.name] = hash
 	return pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now)
+}
+
+// backupBackoff is the in-memory back-off for the scheduled pass. The
+// first tier that fails ends the pass; the next attempt waits 1, 2, 4,
+// 8 minutes and then at most 15. A tier that succeeds resets it.
+type backupBackoff struct {
+	nextAllowed time.Time
+	wait        time.Duration
+}
+
+var backupBackoffSteps = []time.Duration{
+	1 * time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute,
+}
+
+func (b *backupBackoff) allowed(now time.Time) bool {
+	return !now.Before(b.nextAllowed)
+}
+
+func (b *backupBackoff) recordFailure(now time.Time) {
+	idx := 0
+	for idx < len(backupBackoffSteps)-1 && b.wait >= backupBackoffSteps[idx] {
+		idx++
+	}
+	b.wait = backupBackoffSteps[idx]
+	b.nextAllowed = now.Add(b.wait)
+}
+
+func (b *backupBackoff) recordSuccess() {
+	b.wait = 0
+	b.nextAllowed = time.Time{}
 }

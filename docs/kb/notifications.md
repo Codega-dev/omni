@@ -7,6 +7,13 @@ to land on the page or widget the notice is about. Nothing else in omni
 holds such rows: `CommMessages` is the e-mail thread log, `AuditEvents` is
 the compliance trail, neither is addressed to a person.
 
+The server itself writes backup-health notices directly (`source` = `system`,
+`resource_type` = `backups`, one `scope` = `user` row per enabled human
+`system_admin` of the root group, all sharing a `broadcast_id`): `Backups have
+stopped` when the newest backup goes stale, and `Backups are running again`
+when a fresh one lands, dismissing the open error copies. See
+[Backup & recovery](backup-and-recovery.md) for when they fire.
+
 A row is always one recipient's copy. A server-wide notice is fanned out at
 creation into one row per user, all sharing a `broadcast_id`, so "mark read"
 and "dismiss" are plain updates of the caller's own row, the unread count is

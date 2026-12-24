@@ -156,6 +156,23 @@ Because the endpoint reads the daemon's own state rather than Postgres WAL state
 green `/health/backup` means a recent *dump* exists — not merely that WAL archiving
 is alive.
 
+**Stale-backup alerts.** The server itself watches the same file. Once a minute
+(first check five minutes after start, so a fresh box can take its first backup)
+it decides fresh or stale with the same rule as `/health/backup` (15 minutes).
+When backups go stale, every enabled human `system_admin` of the root group
+gets a `Backups have stopped` notification (one row per recipient, shared
+`broadcast_id`, `source` = `system`, `resource_type` = `backups`) — once per
+outage: dismissing it or restarting the server does not bring it back. When a
+fresh backup lands, the open error copies are dismissed and the admins get
+`Backups are running again`. A machine with no state file at all (no backup
+agent, e.g. development) stays silent.
+
+**Back-off after failure.** If a tier's dump fails, the scheduled pass stops
+there — no further tier dumps that pass — and the next scheduled attempt waits
+1 minute, then 2, 4, 8, and at most 15 minutes. A tier that succeeds resets
+the wait. The wait is in memory only; the on-demand backup over the socket is
+unaffected, and the audit archive and path backups of a pass run as before.
+
 ## Recovery
 
 ### Replacing a box (the normal case)

@@ -934,6 +934,7 @@ func main() {
 	limiter := newRateLimiter(pool, time.Now, ledger)
 	go limiter.RunEviction(context.Background(), rateLimitEvictEvery)
 	go ledger.Run(context.Background(), 15*time.Second)
+	go newBackupAlerter(pool, cfg.StateFile, obs.Logger).Run(context.Background())
 	queryHandler := obs.HTTPMiddleware("graphql",
 		// A plugin acting for its caller presents a delegated token here.
 		authenticator.MiddlewareFor(auth.DelegatedAudience)(rateLimit(limiter, idempotencyKey(eng.HTTPHandler()))))
