@@ -566,8 +566,9 @@ The identity tables (`Groups`, `GroupRoles`, `RolePermissions`,
 their own to scope on, yet they are row-filtered on every read path the
 way `TicketComments` and saved tree filters are: `before_list` narrows
 lists, aggregates and grouped counts; `after_read` drops a hidden row as
-`<table>: not found` (covering by-id reads, relation traversal and
-prefetch); and the subscription gate drops events for rows a subscriber
+if it were absent (a by-id read or relation traversal answers `null` with
+no error, exactly as an id that does not exist does, and a list omits
+it); and the subscription gate drops events for rows a subscriber
 may not see. The table-level `read` grant stays the first gate — without
 it nothing is readable, as before. A caller with no identity sees nothing,
 and there is no bypass by caller kind: a plugin or service account passes
@@ -604,6 +605,14 @@ A root reader of a table sees every row. Otherwise a row is visible when:
 - **ApiKeys**, **OAuthIdentities**, **OAuthGrants** — its `user_id` is the
   caller.
 - **OAuthClients** — root readers only.
+
+The server's own paths are not narrowed: sign-in and `findOrLink`,
+access-request approval, SCIM, the delegation minter, `EnrichIdentity` and
+the operator commands read these tables through SQL or the data source
+underneath GraphQL, where no hook runs. The auth plugin reads through
+GraphQL as a plugin identity and is a root reader because its
+`plugin:<name>` role is held in the root group. A GraphQL call with no
+caller in context sees nothing.
 
 `AuditEvents`, `Plans` and `Plugins` are not covered by these rules.
 

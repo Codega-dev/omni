@@ -3,15 +3,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/graphql-go/graphql"
 
-	"example.com/omni/gen/parser"
 	"example.com/omni/gen/ir"
+	"example.com/omni/gen/parser"
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/eventbus"
 	"example.com/omni/internal/permissions"
@@ -34,6 +33,11 @@ const (
 	ivUSupport = "00000000-0000-0000-0000-00000000f005"
 	ivUGlobexO = "00000000-0000-0000-0000-00000000f006"
 	ivUNone    = "00000000-0000-0000-0000-00000000f007"
+	// ivUPlugin is a plugin service account holding its grants in the root
+	// group, the way a plugin:<name> role is held (bootstrap).
+	ivUPlugin = "00000000-0000-0000-0000-00000000f008"
+	// ivGPersonal is another person's personal group under system.acme.
+	ivGPersonal = "00000000-0000-0000-0000-00000000e007"
 )
 
 const (
@@ -53,6 +57,7 @@ var ivSets = map[string]GroupSet{
 	ivUSupport: {Direct: []string{ivGSupport}, Visible: []string{ivGSupport}, Ancestors: []string{ivGAcme, ivGSystem}},
 	ivUGlobexO: {Direct: []string{ivGGlobex}, Visible: []string{ivGGlobex}, Ancestors: []string{ivGSystem}},
 	ivUNone:    {Direct: []string{}, Visible: []string{}, Ancestors: []string{}},
+	ivUPlugin:  {Direct: []string{}, Visible: []string{}, Ancestors: []string{}},
 }
 
 var ivSchema = func() func(t *testing.T) ir.Schema {
@@ -88,7 +93,7 @@ func ivPerms(systemUserID string) *permissions.Engine {
 		if q.TargetPath == "" {
 			return []permissions.Rule{{Effect: permissions.EffectAllow}}, nil
 		}
-		if q.TargetPath == rootGroupPath && q.UserID == systemUserID {
+		if q.TargetPath == rootGroupPath && (q.UserID == systemUserID || q.UserID == ivUPlugin) {
 			return []permissions.Rule{{Effect: permissions.EffectAllow}}, nil
 		}
 		return nil, nil
@@ -114,6 +119,7 @@ func newIVFixture(t *testing.T) *ivFixture {
 			{"id": ivGSupport, "name": "support", "path": "system.acme.support", "kind": "user", "owner_user_id": nil},
 			{"id": ivGGlobex, "name": "globex", "path": "system.globex", "kind": "user", "owner_user_id": nil},
 			{"id": ivGOther, "name": "other", "path": "other", "kind": "user", "owner_user_id": nil},
+			{"id": ivGPersonal, "name": "personal", "path": "system.acme.p_globex", "kind": "personal", "owner_user_id": ivUGlobex},
 		},
 		"Users": {
 			{"id": ivUSales, "name": "Sales User", "email": "sales@x", "kind": "human", "disabled": false},
@@ -185,6 +191,9 @@ func newIVFixture(t *testing.T) *ivFixture {
 }
 
 func ivCtx(id string) context.Context {
+	if id == ivUPlugin {
+		return auth.WithUser(context.Background(), auth.User{ID: id, Kind: "plugin"})
+	}
 	return auth.WithUser(context.Background(), auth.User{ID: id, Kind: "human"})
 }
 
@@ -216,7 +225,6 @@ func ivIDsFromResult(res *graphql.Result, key string) []string {
 	return out
 }
 
-
 var _ = time.Second
 
 func TestIdentityVisibility_GroupsList(t *testing.T) {
@@ -232,14 +240,17 @@ func TestIdentityVisibility_GroupsList(t *testing.T) {
 			t.Errorf("missing %s in %v", w, ids)
 		}
 	}
-	for _, bad := range []string{ivGGlobex, ivGOther} {
+	for _, bad := range []string{ivGGlobex, ivGOther, ivGPersonal} {
 		if contains(ids, bad) {
 			t.Errorf("unexpected %s in %v", bad, ids)
 		}
 	}
-	// no other person's personal group: none in fixture, but ensure count 4
+	// ivGPersonal (another person's personal group under system.acme) is excluded above.
+	own := ivIDsFromResult(ivRun(f, ivUGlobex, `{ groups { id } }`), "groups")
+	if !contains(own, ivGPersonal) {
+		t.Errorf("owner does not see their own personal group: %v", own)
+	}
 }
-
 
 func TestIdentityVisibility_RolesAndPerms(t *testing.T) {
 	f := newIVFixture(t)
@@ -349,18 +360,25 @@ func TestIdentityVisibility_OwnRowsAndClients(t *testing.T) {
 
 func TestIdentityVisibility_SingleRowAndAggregate(t *testing.T) {
 	f := newIVFixture(t)
-	// hidden row returns not found
-	q := `{ usersByID(id: "` + ivUGlobex + `") { id } }`
-	res := ivRun(f, ivUSales, q)
-	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0].Error(), "users: not found") {
-		b, _ := json.Marshal(res)
-		t.Fatalf("expected not found, got %s", string(b))
+	// A hidden row answers exactly as an id that does not exist: the same
+	// null, the same absence of errors, so existence does not leak.
+	hidden := ivRun(f, ivUSales, `{ usersByID(id: "`+ivUGlobex+`") { id } }`)
+	missing := ivRun(f, ivUSales, `{ usersByID(id: "00000000-0000-0000-0000-000000000000") { id } }`)
+	hb, _ := json.Marshal(hidden)
+	mb, _ := json.Marshal(missing)
+	if string(hb) != string(mb) {
+		t.Fatalf("hidden row answered %s, missing id answered %s; want identical", hb, mb)
 	}
-	// a nonexistent id resolves to null (no existence leak beyond the hidden case)
-	q2 := `{ usersByID(id: "00000000-0000-0000-0000-000000000000") { id } }`
-	res2 := ivRun(f, ivUSales, q2)
-	if res2.Data == nil {
-		t.Fatalf("unexpected nil data")
+	if len(hidden.Errors) != 0 {
+		t.Fatalf("hidden row returned errors: %s", hb)
+	}
+	if m, _ := hidden.Data.(map[string]any); m == nil || m["usersByID"] != nil {
+		t.Fatalf("hidden row data = %s, want usersByID null", hb)
+	}
+	// A visible row still reads.
+	own := ivRun(f, ivUSales, `{ usersByID(id: "`+ivUSales+`") { id } }`)
+	if m, _ := own.Data.(map[string]any); len(own.Errors) != 0 || m["usersByID"] == nil {
+		t.Fatalf("own row not readable: %+v", own)
 	}
 	// aggregate count equals visible rows
 	res3 := ivRun(f, ivUSales, `{ usersAggregate { aggregate { count } } }`)
@@ -438,5 +456,44 @@ func TestIdentityVisibility_Subscription(t *testing.T) {
 	ev := nextEvent(t, sub, "membershipsEvents")
 	if ev["resourceID"] != "new-2" {
 		t.Fatalf("first delivered event = %v, want the sales (new-2) event; globex event leaked", ev["resourceID"])
+	}
+}
+
+// Step 4: a caller with no identity sees nothing, and reads as a missing row.
+func TestIdentityVisibility_NoCallerSeesNothing(t *testing.T) {
+	f := newIVFixture(t)
+	for _, c := range []struct{ q, key string }{
+		{`{ users { id } }`, "users"}, {`{ groups { id } }`, "groups"},
+		{`{ memberships { id } }`, "memberships"}, {`{ oAuthClients { id } }`, "oAuthClients"},
+	} {
+		res := graphql.Do(graphql.Params{Schema: f.schema, RequestString: c.q, Context: context.Background()})
+		if ids := ivIDsFromResult(res, c.key); len(ids) != 0 || len(res.Errors) != 0 {
+			t.Errorf("%s with no caller: ids=%v errors=%v", c.key, ids, res.Errors)
+		}
+	}
+	res := graphql.Do(graphql.Params{Schema: f.schema, Context: context.Background(),
+		RequestString: `{ usersByID(id: "` + ivUSales + `") { id } }`})
+	if m, _ := res.Data.(map[string]any); len(res.Errors) != 0 || m["usersByID"] != nil {
+		t.Errorf("usersByID with no caller: %+v", res)
+	}
+}
+
+// Step 4: a server-side identity (a plugin service account holding its grants
+// in the root group, as plugin:<name> roles do) is a root reader like anyone
+// else and is not narrowed; the paths that read through SQL or the
+// DataSource directly (sign-in, findOrLink, SCIM, approval, minter, operator
+// commands) never run these hooks.
+func TestIdentityVisibility_RootHeldServerIdentityNotNarrowed(t *testing.T) {
+	f := newIVFixture(t)
+	for key, want := range map[string]int{"users": 7, "groups": 7, "memberships": 6, "signupRules": 2, "oAuthClients": 1, "apiKeys": 2} {
+		res := ivRun(f, ivUPlugin, `{ `+key+` { id } }`)
+		if got := len(ivIDsFromResult(res, key)); got != want {
+			t.Errorf("plugin root reader %s: %d rows, want %d (errors %v)", key, got, want, res.Errors)
+		}
+	}
+	// Reading the source directly is not narrowed by the hooks.
+	rows, err := f.src.List(context.Background(), ivSchema(t).Tables["Users"], []string{"id"}, ListOptions{})
+	if err != nil || len(rows) != 7 {
+		t.Errorf("direct DataSource read: %d rows, err %v", len(rows), err)
 	}
 }

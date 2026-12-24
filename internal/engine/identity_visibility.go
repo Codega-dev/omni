@@ -184,14 +184,14 @@ func registerIdentityVisibility(s ir.Schema, t ir.TableDef, h *Hooks, ds DataSou
 		}
 		u, ok := auth.UserFromContext(ctx)
 		if !ok || u.ID == "" {
-			return fmt.Errorf("%s: not found", strings.ToLower(tableName))
+			return errRowHidden
 		}
 		ok2, err := identityRowVisible(ctx, resolver, perms, ds, s, tableName, row, u.ID)
 		if err != nil {
 			return err
 		}
 		if !ok2 {
-			return fmt.Errorf("%s: not found", strings.ToLower(tableName))
+			return errRowHidden
 		}
 		return nil
 	})
