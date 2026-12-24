@@ -1265,6 +1265,30 @@ func (b *schemaBuilder) existingNamedSibling(ctx context.Context, t ir.TableDef,
 	return rows[0], nil
 }
 
+// scopeHidden reports whether a stored @scoped row's group_id is outside
+// the caller's Visible set, so an update or delete of it answers exactly
+// as an id that does not exist. A missing row is not hidden: the write
+// then proceeds to the ordinary missing-id answer. With no group
+// resolver scoping is inert, and a row without a group_id is never
+// hidden.
+func (b *schemaBuilder) scopeHidden(ctx context.Context, t ir.TableDef, id any) bool {
+	if b.groups == nil || !t.Directives.Scoped {
+		return false
+	}
+	if _, ok := t.FieldsByName["group_id"]; !ok {
+		return false
+	}
+	row, err := b.ds.GetByID(ctx, t, []string{"group_id"}, id)
+	if err != nil || row == nil {
+		return false
+	}
+	set, err := b.groups(ctx)
+	if err != nil {
+		return false
+	}
+	return !contains(set.Visible, groupIDString(row["group_id"]))
+}
+
 func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *graphql.InputObject) *graphql.Field {
 	args := graphql.FieldConfigArgument{
 		"id":    &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
@@ -1288,6 +1312,12 @@ func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *g
 				if err := requireTicketTakeAssignee(values); err != nil {
 					return nil, err
 				}
+			}
+			if b.scopeHidden(p.Context, t, id) {
+				// A typed nil row, like the nil row a missing id
+				// produces below: the same answer, not a clean null.
+				var hiddenRow map[string]any
+				return hiddenRow, nil
 			}
 			if err := b.hooks.RunBeforeUpdate(p.Context, t, id, values); err != nil {
 				return nil, err
@@ -1364,6 +1394,11 @@ func (b *schemaBuilder) deleteField(t ir.TableDef) *graphql.Field {
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			id := p.Args["id"]
+			if b.scopeHidden(p.Context, t, id) {
+				// Like a missing id: Delete is a no-op and the
+				// resolver answers true, writing nothing.
+				return true, nil
+			}
 			if err := b.hooks.RunBeforeDelete(p.Context, t, id); err != nil {
 				return false, err
 			}

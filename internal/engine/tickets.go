@@ -597,6 +597,11 @@ func (b *schemaBuilder) updateTicketField(k TicketKind, obj *graphql.Object, inp
 					return nil, err
 				}
 			}
+			if b.scopeHidden(p.Context, k.Anchor, id) {
+				// Untyped nil, like the row == nil answer below for a
+				// missing id: the same clean null, not a typed nil map.
+				return nil, nil
+			}
 			if err := b.hooks.RunBeforeUpdate(p.Context, k.Flat, id, values); err != nil {
 				return nil, err
 			}
@@ -675,6 +680,11 @@ func (b *schemaBuilder) deleteTicketField(k TicketKind) *graphql.Field {
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			id := p.Args["id"]
+			if b.scopeHidden(p.Context, k.Anchor, id) {
+				// Like a missing id: the delete is a no-op and the
+				// resolver answers true, writing nothing.
+				return true, nil
+			}
 			if err := b.hooks.RunBeforeDelete(p.Context, k.Flat, id); err != nil {
 				return false, err
 			}

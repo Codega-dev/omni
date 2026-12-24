@@ -113,9 +113,9 @@ func registerScopeEnforcement(t ir.TableDef, h *Hooks, resolver GroupResolver) {
 	h.BeforeUpdate(tableName, func(ctx context.Context, _ ir.TableDef, _ any, input map[string]any) error {
 		gid, present := input["group_id"]
 		if !present {
-			// Update isn't moving the row; the AfterRead on the
-			// followup will gate visibility. Letting it through here
-			// keeps the path single-pass.
+			// Update isn't moving the row; the stored row's visibility
+			// is gated by the resolver's scopeHidden pre-check, which
+			// answers exactly as for a missing id.
 			return nil
 		}
 		set, err := resolver(ctx)
@@ -130,9 +130,10 @@ func registerScopeEnforcement(t ir.TableDef, h *Hooks, resolver GroupResolver) {
 	})
 
 	h.BeforeDelete(tableName, func(ctx context.Context, t ir.TableDef, id any) error {
-		// Resolving via BeforeDelete avoids leaking row-existence
-		// info — a row outside the caller's groups looks
-		// indistinguishable from a row that doesn't exist.
+		// The stored row's visibility is gated by the resolver's
+		// scopeHidden pre-check, which answers exactly as for a
+		// missing id — a row outside the caller's groups looks
+		// indistinguishable from one that doesn't exist.
 		return nil
 	})
 }

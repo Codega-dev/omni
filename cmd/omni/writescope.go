@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
-	"example.com/omni/internal/auth"
 )
 
 // rootGroupPath is the ltree path of the "system" group bootstrap seeds
@@ -124,27 +122,25 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 		}
 		return s.groupPaths(ctx, id, values)
 	}
-	// A caller bound to a group acts only inside it. The permission
-	// engine's bound check applies to a write only when the write is
-	// authorized at the row's group, so for a bound caller a write that
-	// names a group — the row's own group on update or delete, a
-	// requested group_id on create — is anchored there when the table
-	// carries a group_id column: a write to a row outside the bound is
-	// refused even when a grant held elsewhere reaches the table.
-	// Permission hooks run before the scoped hooks, so a create naming
-	// no group is left to the table-level check: the scoped fill that
-	// runs afterwards can only fill the caller's bound group or refuse.
-	// Unbound callers keep the table-level check alone, as before.
-	if u, ok := auth.UserFromContext(ctx); ok && u.GroupBound != "" {
-		gid, _ := values["group_id"].(string)
-		if id != nil || gid != "" {
-			has, err := s.hasGroupColumn(ctx, table)
-			if err != nil {
-				return nil, err
-			}
-			if has {
-				return s.groupColumnPaths(ctx, table, id, values)
-			}
+	// A write that names a group — the row's own group on update or
+	// delete, a requested group_id on create — is anchored at that
+	// group for every caller when the table carries a group_id column:
+	// only a grant held in the row's group, in a group above it, or in
+	// the root group allows the write. The permission engine's bound
+	// check also applies to a bound caller only when the write is
+	// authorized at the row's group, so anchoring here is what keeps a
+	// bound caller inside its bound. Permission hooks run before the
+	// scoped hooks, so a create naming no group is left to the
+	// table-level check: the scoped fill that runs afterwards can only
+	// fill the caller's own group or refuse.
+	gid, _ := values["group_id"].(string)
+	if id != nil || gid != "" {
+		has, err := s.hasGroupColumn(ctx, table)
+		if err != nil {
+			return nil, err
+		}
+		if has {
+			return s.groupColumnPaths(ctx, table, id, values)
 		}
 	}
 	return nil, nil
