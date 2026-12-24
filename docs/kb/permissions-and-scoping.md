@@ -59,6 +59,15 @@ Groups nest arbitrarily. `ltree` makes "is X an ancestor of Y" a single indexed
 operator (`@>`), so a role granted on a parent group can apply to every
 descendant.
 
+A role is defined in exactly one group (`GroupRoles.group_id`), and it may
+only be held in that group: a `Memberships` row's role is defined in the
+row's `group_id`; a `SignupRules` row that names both a group and a role
+names a role defined in that group; and a `GroupMappings` row's role is
+defined in its `group_id`. A role may only move to another group while no
+membership, sign-up rule or group mapping names it. The server enforces
+the invariant on every write path — GraphQL and direct SQL alike — and
+reports pre-existing rows that break it at boot without changing them.
+
 `Memberships.origin` is null when a person granted it (UI, AccessRequest,
 CLI) and `connection:<name>` when that connection's SCIM sync manages it.
 The rule a sync lives by: it removes only what it created. A sweep
