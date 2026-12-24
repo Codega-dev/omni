@@ -295,6 +295,27 @@ mutation fails with `ticket <id> moved since it was read; nothing was written` �
 no other field in the patch is written either. Re-read the ticket and decide
 again.
 
+**Taking an unassigned ticket (`ifUnassigned`).** To let several workers take work
+from the same queue without overwriting each other, `updateTickets` and every
+typed kind's `update<Kind>` accept an optional `ifUnassigned: Boolean` argument
+(absent and `false` are the same). With `ifUnassigned: true` the input must name
+the assignee — `assigneeId` set to a user — or the mutation is refused with
+`ifUnassigned needs assigneeId in the input`. The write then applies only if the
+ticket's `assignee_id` is still NULL when the server writes it; otherwise nothing
+in the patch is written and the mutation fails with `ticket <id> is already
+assigned; nothing was written`. A refused typed kind update writes none of the
+kind's own columns either.
+
+When the same mutation also changes `stateId`, the move's own condition applies
+alongside `ifUnassigned`: the one write applies only if the state is still the
+one the move rules checked and the assignee is still NULL. If it does not apply,
+the error says which condition lost: `ticket <id> moved since it was read;
+nothing was written` when the state changed, the already-assigned message
+otherwise.
+
+Releasing a ticket is an ordinary update that sets `assigneeId` to null; it
+takes no argument.
+
 On create (`createTickets`, `create<Kind>`) a ticket may start in any state of
 its own workflow: only rules 1 and 5 apply, to the `stateId` you send or to
 the kind's default state the server stamps when you send none.

@@ -580,8 +580,9 @@ func (b *schemaBuilder) updateTicketField(k TicketKind, obj *graphql.Object, inp
 	return &graphql.Field{
 		Type: obj,
 		Args: graphql.FieldConfigArgument{
-			"id":    &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
-			"input": &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+			"id":           &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
+			"input":        &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+			"ifUnassigned": &graphql.ArgumentConfig{Type: graphql.Boolean},
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			if err := b.checkInverseDepth(p, k.Flat, 0); err != nil {
@@ -590,6 +591,12 @@ func (b *schemaBuilder) updateTicketField(k TicketKind, obj *graphql.Object, inp
 			id := p.Args["id"]
 			raw, _ := p.Args["input"].(map[string]any)
 			values := mapFromGraphQLInput(k.Flat, raw)
+			ifUnassigned, _ := p.Args["ifUnassigned"].(bool)
+			if ifUnassigned {
+				if err := requireTicketTakeAssignee(values); err != nil {
+					return nil, err
+				}
+			}
 			if err := b.hooks.RunBeforeUpdate(p.Context, k.Flat, id, values); err != nil {
 				return nil, err
 			}
@@ -621,7 +628,7 @@ func (b *schemaBuilder) updateTicketField(k TicketKind, obj *graphql.Object, inp
 					delete(anchorVals, "path")
 				}
 				if len(anchorVals) > 0 {
-					r, err := updateTicketAnchorRow(p.Context, b.s, ds, k.Anchor, id, anchorVals, []string{"id"}, checked, edge, hasChecked)
+					r, err := updateTicketAnchorRowIfUnassigned(p.Context, b.s, ds, k.Anchor, id, anchorVals, []string{"id"}, checked, edge, hasChecked, ifUnassigned)
 					if err != nil {
 						return err
 					}
