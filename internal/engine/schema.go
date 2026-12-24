@@ -1266,12 +1266,16 @@ func (b *schemaBuilder) existingNamedSibling(ctx context.Context, t ir.TableDef,
 }
 
 func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *graphql.InputObject) *graphql.Field {
+	args := graphql.FieldConfigArgument{
+		"id":    &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
+		"input": &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+	}
+	if isTicketUpdateTable(t) {
+		args["ifUnassigned"] = &graphql.ArgumentConfig{Type: graphql.Boolean}
+	}
 	return &graphql.Field{
 		Type: obj,
-		Args: graphql.FieldConfigArgument{
-			"id":    &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
-			"input": &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
-		},
+		Args: args,
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			if err := b.checkInverseDepth(p, t, 0); err != nil {
 				return nil, err
@@ -1279,6 +1283,12 @@ func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *g
 			id := p.Args["id"]
 			raw, _ := p.Args["input"].(map[string]any)
 			values := mapFromGraphQLInput(t, raw)
+			ifUnassigned, _ := p.Args["ifUnassigned"].(bool)
+			if ifUnassigned {
+				if err := requireTicketTakeAssignee(values); err != nil {
+					return nil, err
+				}
+			}
 			if err := b.hooks.RunBeforeUpdate(p.Context, t, id, values); err != nil {
 				return nil, err
 			}
@@ -1315,7 +1325,7 @@ func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *g
 					}
 					delete(values, "path")
 					var err error
-					row, err = updateTicketAnchorRow(p.Context, b.s, ds, t, id, values, AllColumns(t), checked, edge, hasChecked)
+					row, err = updateTicketAnchorRowIfUnassigned(p.Context, b.s, ds, t, id, values, AllColumns(t), checked, edge, hasChecked, ifUnassigned)
 					return err
 				}
 				if tx, ok := b.ds.(TxSource); ok {
@@ -1324,7 +1334,7 @@ func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *g
 					err = exec(b.ds)
 				}
 			} else {
-				row, err = updateTicketAnchorRow(p.Context, b.s, b.ds, t, id, values, AllColumns(t), checked, edge, hasChecked)
+				row, err = updateTicketAnchorRowIfUnassigned(p.Context, b.s, b.ds, t, id, values, AllColumns(t), checked, edge, hasChecked, ifUnassigned)
 			}
 			if err != nil || row == nil {
 				return row, err
