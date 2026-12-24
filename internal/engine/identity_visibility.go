@@ -11,6 +11,11 @@ import (
 	"example.com/omni/internal/permissions"
 )
 
+// rootGroupPath is the ltree path of the root group, matching
+// cmd/omni/writescope.go. A grant held in this group makes its holder
+// a root reader of a table.
+const rootGroupPath = "system"
+
 // identityTables are the ten tables whose rows are filtered by the
 // identity-visibility rules. AuditEvents, Plans and Plugins are
 // intentionally not covered.
@@ -36,20 +41,7 @@ type groupInfo struct {
 // allows read on it with the root group's path as the target) sees
 // every row. A caller with no identity sees nothing. There is no
 // bypass by caller kind.
-func RegisterIdentityVisibility(s ir.Schema, h *Hooks, args ...any) {
-	var ds DataSource
-	var resolver GroupResolver
-	var perms *permissions.Engine
-	for _, a := range args {
-		switch v := a.(type) {
-		case DataSource:
-			ds = v
-		case GroupResolver:
-			resolver = v
-		case *permissions.Engine:
-			perms = v
-		}
-	}
+func RegisterIdentityVisibility(s ir.Schema, h *Hooks, ds DataSource, resolver GroupResolver, perms *permissions.Engine) {
 	if h == nil {
 		return
 	}
@@ -62,16 +54,6 @@ func RegisterIdentityVisibility(s ir.Schema, h *Hooks, args ...any) {
 	}
 }
 
-// Aliases for callers that name the registration differently.
-func RegisterIdentityTableVisibility(s ir.Schema, h *Hooks, args ...any) {
-	RegisterIdentityVisibility(s, h, args...)
-}
-func RegisterIdentityHooks(s ir.Schema, h *Hooks, args ...any) {
-	RegisterIdentityVisibility(s, h, args...)
-}
-func RegisterIdentityTableHooks(s ir.Schema, h *Hooks, args ...any) {
-	RegisterIdentityVisibility(s, h, args...)
-}
 
 func registerIdentityVisibility(s ir.Schema, t ir.TableDef, h *Hooks, ds DataSource, resolver GroupResolver, perms *permissions.Engine) {
 	tableName := t.Name
@@ -199,7 +181,7 @@ func identityRootReader(ctx context.Context, perms *permissions.Engine, table st
 		UserID:       u.ID,
 		ResourceType: strings.ToLower(table),
 		Action:       "read",
-		TargetPath:   "system",
+		TargetPath:   rootGroupPath,
 	})
 	return err == nil && allowed
 }
@@ -251,11 +233,11 @@ func identityOrgPaths(set GroupSet, groups map[string]groupInfo) map[string]bool
 		}
 		parts := strings.Split(p, ".")
 		var org string
-		if parts[0] == "system" {
+		if parts[0] == rootGroupPath {
 			if len(parts) >= 2 {
-				org = "system." + parts[1]
+				org = rootGroupPath + "." + parts[1]
 			} else {
-				org = "system"
+				org = rootGroupPath
 			}
 		} else {
 			org = parts[0]
@@ -439,12 +421,6 @@ func (b *schemaBuilder) identityEventVisible(ctx context.Context, e eventbus.Eve
 	t, ok := b.s.Tables[tableName]
 	if !ok {
 		return true
-	}
-	if identityRootReader(ctx, b.perms, tableName) {
-		u, _ := auth.UserFromContext(ctx)
-		if u.ID != "" {
-			// root reader still needs identity for no-identity rule
-		}
 	}
 	u, hasUser := auth.UserFromContext(ctx)
 	if !hasUser || u.ID == "" {
