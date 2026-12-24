@@ -35,6 +35,7 @@ CREATE TABLE grouproles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id 
 CREATE TABLE rolepermissions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_role_id uuid, resource text, action text, effect text, conditions jsonb);
 CREATE TABLE memberships(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, group_id uuid, group_role_id uuid);
 CREATE TABLE signuprules(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, domain text, effect text, role_id uuid);
+CREATE TABLE groupmappings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), connection text, external_id text, external_name text, group_id uuid, group_role_id uuid);
 CREATE TABLE plugins(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE, identity text, version text,
   handlers jsonb, mode text, status text, status_message text, proposed_schema text, config_schema text,
   config jsonb, config_secrets_set jsonb, connected bool DEFAULT false, approved text DEFAULT 'pending',

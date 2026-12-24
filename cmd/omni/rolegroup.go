@@ -51,6 +51,9 @@ BEGIN
       RETURN NEW;
     END IF;
   ELSIF TG_TABLE_NAME = 'grouproles' THEN
+    -- A role may only move when nothing names it. (Handled below; the
+    -- null checks above do not apply to grouproles, which has no
+    -- group_role_id column.)
     -- A role may only move when nothing names it.
     IF TG_OP = 'UPDATE' AND NEW.group_id IS DISTINCT FROM OLD.group_id THEN
       DECLARE
@@ -83,10 +86,14 @@ BEGIN
   IF role_group_id = NEW.group_id THEN
     RETURN NEW;
   END IF;
-  SELECT name INTO role_name FROM grouproles WHERE id = CASE WHEN TG_TABLE_NAME = 'signuprules' THEN NEW.role_id ELSE NEW.group_role_id END;
+  IF TG_TABLE_NAME = 'signuprules' THEN
+    SELECT name INTO role_name FROM grouproles WHERE id = NEW.role_id;
+  ELSE
+    SELECT name INTO role_name FROM grouproles WHERE id = NEW.group_role_id;
+  END IF;
   SELECT path::text INTO group_path FROM groups WHERE id = NEW.group_id;
   SELECT path::text INTO role_group_path FROM groups WHERE id = role_group_id;
-  RAISE EXCEPTION '%s: role "%s" is defined in group %s, not in %s', TG_TABLE_NAME, role_name, COALESCE(role_group_path, role_group_id::text), COALESCE(group_path, NEW.group_id::text)
+  RAISE EXCEPTION '%: role "%" is defined in group %, not in %', TG_TABLE_NAME, role_name, COALESCE(role_group_path, role_group_id::text), COALESCE(group_path, NEW.group_id::text)
     USING ERRCODE = '23514';
   RETURN NEW;
 END $$;
@@ -185,11 +192,18 @@ func checkRoleGroupInvariant(ctx context.Context, db adminAuditDB, log *slog.Log
 
 // isUndefinedTable reports whether err is Postgres undefined_table
 // (SQLSTATE 42P01), the error a count over a table that does not exist
-// yet raises.
+// yet raises. pgx wraps the PgError, so look through the chain.
 func isUndefinedTable(err error) bool {
-	type sqlStater interface{ SQLState() string }
-	if se, ok := err.(sqlStater); ok {
-		return se.SQLState() == "42P01"
+	for err != nil {
+		type sqlStater interface{ SQLState() string }
+		if se, ok := err.(sqlStater); ok {
+			return se.SQLState() == "42P01"
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
 	}
 	return false
 }
