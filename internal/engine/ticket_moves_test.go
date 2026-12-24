@@ -395,6 +395,69 @@ func TestTicketMoves_Rule4_GuardDeniesAndPasses(t *testing.T) {
 	}
 }
 
+func TestTicketMoves_GuardComparesAssigneeWithActor(t *testing.T) {
+	s := moveTestSchema(t)
+	setup := func(assignee any) (*Hooks, *stubSource) {
+		rows := moveRows()
+		rows["Users"] = append(rows["Users"], map[string]any{"id": "u-other", "email": "other@example.com", "kind": "human"})
+		var kept []map[string]any
+		for _, e := range rows["WorkflowTransitions"] {
+			if e["id"] != "tr-b" {
+				kept = append(kept, e)
+			}
+		}
+		rows["WorkflowTransitions"] = append(kept, map[string]any{
+			"id": "tr-g", "from_state_id": "st-new", "to_state_id": "st-work",
+			"name": "Start", "roles": []string{"reviewer"},
+			"guard": `v3:{"op":"eq","ref":"ticket.assigneeId","val_ref":"actor.id"}`,
+		})
+		for _, r := range rows["Bugs"] {
+			if r["id"] != "t-bug" {
+				continue
+			}
+			if assignee == nil {
+				delete(r, "assignee_id")
+			} else {
+				r["assignee_id"] = assignee
+			}
+		}
+		ds := &stubSource{rows: rows}
+		h := moveHooks(s, ds, stubRoleHolders(map[string][]string{
+			"u-human": {"reviewer"},
+			"u-other": {"reviewer"},
+		}))
+		return h, ds
+	}
+	otherCtx := auth.WithUser(context.Background(), auth.User{ID: "u-other", Kind: "human"})
+
+	// The ticket's assignee crosses it.
+	h, _ := setup("u-human")
+	if err := runMoveUpdate(t, h, s, "Bugs", "t-bug", moveCtx("human"), map[string]any{"state_id": "st-work"}); err != nil {
+		t.Fatalf("assignee matching actor must cross: %v", err)
+	}
+
+	// Another user holding the edge's role is refused under rule 4.
+	h, _ = setup("u-human")
+	err := runMoveUpdate(t, h, s, "Bugs", "t-bug", otherCtx, map[string]any{"state_id": "st-work"})
+	if err == nil || !strings.Contains(err.Error(), "rule 4") {
+		t.Fatalf("another user must be refused under rule 4, got %v", err)
+	}
+
+	// A ticket with no assignee is refused.
+	h, _ = setup(nil)
+	err = runMoveUpdate(t, h, s, "Bugs", "t-bug", moveCtx("human"), map[string]any{"state_id": "st-work"})
+	if err == nil || !strings.Contains(err.Error(), "rule 4") {
+		t.Fatalf("unassigned ticket must be refused under rule 4, got %v", err)
+	}
+
+	// Assigning the caller and moving in one mutation crosses it.
+	h, _ = setup(nil)
+	if err := runMoveUpdate(t, h, s, "Bugs", "t-bug", moveCtx("human"),
+		map[string]any{"state_id": "st-work", "assignee_id": "u-human"}); err != nil {
+		t.Fatalf("assigning the caller and moving must cross: %v", err)
+	}
+}
+
 func TestTicketMoves_Rule4_GuardReadsData(t *testing.T) {
 	s := moveTestSchema(t)
 	rows := moveRows()

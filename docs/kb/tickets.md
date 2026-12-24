@@ -335,7 +335,10 @@ also carries:
   null: a transition created without `roles` stores the empty list.
 - **Guard** — an optional predicate that must hold for the transition to be
   crossed (e.g. "assignee is set", "all blocking tickets are done"). It is
-  written in the v2 guard grammar (`v2:<json>`) and the server evaluates it.
+  written in the guard grammar (`v2:<json>` for literal comparisons,
+  `v3:<json>` when comparing two operands) and the server evaluates it. A guard
+  may compare one operand with another, for example `ticket.assigneeId` equal
+  to `actor.id`; such a comparison denies when either side is unset.
 
 `roles` replaced three older columns, `actor_kind`, `auto_fire` and
 `plugin_user_id`, which are dropped. Boot derives `roles` from the old pair on any
@@ -366,8 +369,10 @@ five rules. They narrow `transition`; they never grant it.
    (`ticket.filePath`, not `ticket.file_path`), `data.*` from the ticket's
    `data` object, `actor.kind` / `actor.id` / `actor.email`, `links.*`
    (including `links.blocked_by_open`, the inward `blocks` edges whose source
-   is not in a `done` or `dropped` category state). `history` is always empty,
-   so a guard on it denies. A read failure while building these
+   is not in a `done` or `dropped` category state). A guard may compare one
+   operand with another, for example `ticket.assigneeId` equal to `actor.id`;
+   such a comparison denies when either side is unset. `history` is always
+   empty, so a guard on it denies. A read failure while building these
    values denies; it never allows.
 5. **No trap.** The target is not a non-terminal computer state (`turn =
    computer`, `state_type` not `done` or `dropped`) with an empty `handler`.
