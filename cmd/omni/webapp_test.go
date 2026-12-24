@@ -92,6 +92,93 @@ func TestWebappHandlerBrotli(t *testing.T) {
 	}
 }
 
+// TestWebappHandlerFonts verifies hashed .ttf fonts are served as font/ttf
+// with immutable caching, unhashed .ttf files get no-cache, a missing hashed
+// font gets 404 without immutable caching, and a .br sibling is served when
+// the client accepts br.
+func TestWebappHandlerFonts(t *testing.T) {
+	dir := t.TempDir()
+	raw := []byte("font-bytes")
+	brBytes := []byte("brotli-font-bytes")
+	if err := os.MkdirAll(filepath.Join(dir, "fonts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fonts", "a.0123456789ab.ttf"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fonts", "a.0123456789ab.ttf.br"), brBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fonts", "a.ttf"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := webappHandler(dir, "https://codega.io")
+
+	// Raw hashed font.
+	req := httptest.NewRequest(http.MethodGet, "/fonts/a.0123456789ab.ttf", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("hashed raw: status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if got := rec.Header().Get("Content-Type"); !contains(got, "font/ttf") {
+		t.Errorf("hashed raw: Content-Type = %q, want font/ttf", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Errorf("hashed raw: Cache-Control = %q, want immutable", got)
+	}
+	if rec.Body.String() != string(raw) {
+		t.Errorf("hashed raw: body = %q, want raw bytes", rec.Body.String())
+	}
+
+	// Brotli hashed font.
+	req2 := httptest.NewRequest(http.MethodGet, "/fonts/a.0123456789ab.ttf", nil)
+	req2.Header.Set("Accept-Encoding", "gzip, br")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Errorf("hashed br: status = %d, want %d", rec2.Code, http.StatusOK)
+	}
+	if got := rec2.Header().Get("Content-Encoding"); got != "br" {
+		t.Errorf("hashed br: Content-Encoding = %q, want br", got)
+	}
+	if got := rec2.Header().Get("Content-Type"); !contains(got, "font/ttf") {
+		t.Errorf("hashed br: Content-Type = %q, want font/ttf", got)
+	}
+	if got := rec2.Header().Get("Vary"); !contains(got, "Accept-Encoding") {
+		t.Errorf("hashed br: Vary = %q, want Accept-Encoding", got)
+	}
+	if rec2.Body.String() != string(brBytes) {
+		t.Errorf("hashed br: body = %q, want the .br bytes", rec2.Body.String())
+	}
+
+	// Unhashed font.
+	req3 := httptest.NewRequest(http.MethodGet, "/fonts/a.ttf", nil)
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Errorf("unhashed: status = %d, want %d", rec3.Code, http.StatusOK)
+	}
+	if got := rec3.Header().Get("Content-Type"); !contains(got, "font/ttf") {
+		t.Errorf("unhashed: Content-Type = %q, want font/ttf", got)
+	}
+	if got := rec3.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("unhashed: Cache-Control = %q, want no-cache", got)
+	}
+
+	// Missing hashed font.
+	req4 := httptest.NewRequest(http.MethodGet, "/fonts/missing.0123456789ab.ttf", nil)
+	rec4 := httptest.NewRecorder()
+	h.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusNotFound {
+		t.Errorf("missing: status = %d, want %d", rec4.Code, http.StatusNotFound)
+	}
+	if got := rec4.Header().Get("Cache-Control"); contains(got, "immutable") {
+		t.Errorf("missing: Cache-Control = %q, want no immutable header", got)
+	}
+}
+
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {
