@@ -181,3 +181,53 @@ func TestRegression_LinksBlockedByDerived(t *testing.T) {
 	}
 }
 
+func TestRegression_FieldToField(t *testing.T) {
+	eq := `v3:{"op":"eq","ref":"ticket.assigneeId","val_ref":"actor.id"}`
+	same := Context{Ticket: map[string]any{"assigneeId": "u-1"}, Actor: Actor{ID: "u-1"}}
+	if r := Eval(eq, same); !r.Allowed {
+		t.Fatalf("eq same: %q", r.Message)
+	}
+	differ := Context{Ticket: map[string]any{"assigneeId": "u-1"}, Actor: Actor{ID: "u-2"}}
+	if r := Eval(eq, differ); r.Allowed {
+		t.Fatal("eq different must deny")
+	}
+	noAssignee := Context{Ticket: map[string]any{}, Actor: Actor{ID: "u-1"}}
+	if r := Eval(eq, noAssignee); r.Allowed {
+		t.Fatal("eq with no assignee must deny")
+	}
+	noActor := Context{Ticket: map[string]any{"assigneeId": "u-1"}}
+	if r := Eval(eq, noActor); r.Allowed {
+		t.Fatal("eq with empty actor id must deny")
+	}
+
+	ne := `v3:{"op":"ne","ref":"ticket.assigneeId","val_ref":"actor.id"}`
+	if r := Eval(ne, differ); !r.Allowed {
+		t.Fatalf("ne different: %q", r.Message)
+	}
+	for name, ctx := range map[string]Context{
+		"no assignee": noAssignee,
+		"empty actor": noActor,
+	} {
+		if r := Eval(ne, ctx); r.Allowed {
+			t.Fatalf("ne with %s must deny", name)
+		}
+	}
+
+	canonical, err := ParseGuard(eq)
+	if err != nil {
+		t.Fatalf("parse field comparison: %v", err)
+	}
+	if !strings.HasPrefix(canonical, "v3:") {
+		t.Fatalf("field comparison canonical = %q, want v3: prefix", canonical)
+	}
+	again, err := ParseGuard(canonical)
+	if err != nil {
+		t.Fatalf("reparse canonical: %v", err)
+	}
+	if again != canonical {
+		t.Fatalf("not idempotent:\n%s\n%s", canonical, again)
+	}
+	if _, err := ParseGuard(`v3:{"op":"eq","ref":"ticket.assigneeId","val_ref":"nope.x"}`); err == nil || !strings.Contains(err.Error(), "nope.x") {
+		t.Fatalf("unknown right ref error = %v, want one naming nope.x", err)
+	}
+}
