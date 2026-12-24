@@ -10,6 +10,8 @@ import (
 	"example.com/omni/gen/ir"
 	"example.com/omni/gen/parser"
 	"example.com/omni/internal/auth"
+
+	"github.com/graphql-go/graphql"
 )
 
 // moveTestDSL is the move hook's fixture: an anchor with group and
@@ -1189,5 +1191,326 @@ func TestTicketMoves_Rule4_AnchorTicketUnchanged(t *testing.T) {
 				t.Fatalf("anchor ticket read a kind table: %s", l)
 			}
 		}
+	}
+}
+
+// ticketTakeDSL is the ticket-take fixture: the anchor with assignee_id,
+// one typed kind with an extension column, users, a workflow edge per
+// kind, and TicketLog.
+const ticketTakeDSL = `
+table Users {
+  id    uuid pk default(gen_random_uuid())
+  email text
+  kind  text
+}
+
+table Groups {
+  id   uuid pk default(gen_random_uuid())
+  name text
+  path ltree
+}
+
+table Tickets {
+  id          uuid pk default(gen_random_uuid())
+  group_id    uuid ? ->Groups.id filter
+  kind        text filter sort default('ticket')
+  path        ltree filter sort
+  parent_id   uuid ? ->Tickets.id filter
+  title       text filter sort
+  state_id    uuid ? ->WorkflowStates.id filter
+  assignee_id uuid ? ->Users.id filter
+}
+
+ticket Bugs {
+  component text ?
+}
+
+table WorkflowStates {
+  id          uuid pk default(gen_random_uuid())
+  ticket_kind text ? filter
+  name        text filter
+  category    enum(open,in_progress,done,dropped) ? filter sort
+  state_type  enum(todo,in_progress,done,dropped) ? filter sort
+  turn        enum(human,computer) ? filter
+  handler     text ?
+}
+
+table WorkflowTransitions {
+  id            uuid pk default(gen_random_uuid())
+  from_state_id uuid ->WorkflowStates.id filter
+  to_state_id   uuid ->WorkflowStates.id filter
+  name          text
+  roles         jsonb ?
+  guard         text ?
+}
+
+table TicketLog {
+  id            uuid pk default(gen_random_uuid())
+  group_id      uuid ? ->Groups.id filter
+  ticket_id     uuid ->Tickets.id filter
+  kind          text filter
+  status        text filter
+  message       text
+  transition    text ?
+  actor_id      uuid ? ->Users.id filter
+  from_state_id uuid ?
+  to_state_id   uuid ?
+  data          jsonb ?
+}
+`
+
+const (
+	takeUserA    = "11111111-1111-4111-8111-111111111111"
+	takeUserB    = "22222222-2222-4222-8222-222222222222"
+	takeGroup    = "33333333-3333-4333-8333-333333333333"
+	takeOpen     = "44444444-4444-4444-8444-444444444444"
+	takeDone     = "55555555-5555-4555-8555-555555555555"
+	takeBugsOpen = "66666666-6666-4666-8666-666666666666"
+	takeBugsDone = "77777777-7777-4777-8777-777777777777"
+	takeFree     = "a1111111-1111-4111-8111-111111111111"
+	takeOther    = "a2222222-2222-4222-8222-222222222222"
+	takeSame     = "a3333333-3333-4333-8333-333333333333"
+	takeMove     = "a4444444-4444-4444-8444-444444444444"
+	takeBug      = "a5555555-5555-4555-8555-555555555555"
+)
+
+func ticketTakeFixtures(t *testing.T) (ir.Schema, ir.Schema) {
+	t.Helper()
+	orig, err := parser.Parse("take.dsl", []byte(ticketTakeDSL))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	expanded, _, err := ExpandTicketKinds(orig)
+	if err != nil {
+		t.Fatalf("ExpandTicketKinds: %v", err)
+	}
+	return orig, expanded
+}
+
+func ticketTakeRows() map[string][]map[string]any {
+	rows := map[string][]map[string]any{
+		"Users": {
+			{"id": takeUserA, "email": "a@example.com", "kind": "human"},
+			{"id": takeUserB, "email": "b@example.com", "kind": "human"},
+		},
+		"Groups": {{"id": takeGroup, "name": "team", "path": "system.acme.team"}},
+		"WorkflowStates": {
+			{"id": takeOpen, "name": "open", "ticket_kind": "ticket", "category": "open", "state_type": "todo", "turn": "human"},
+			{"id": takeDone, "name": "done", "ticket_kind": "ticket", "category": "done", "state_type": "done", "turn": "human"},
+			{"id": takeBugsOpen, "name": "open", "ticket_kind": "bugs", "category": "open", "state_type": "todo", "turn": "human"},
+			{"id": takeBugsDone, "name": "done", "ticket_kind": "bugs", "category": "done", "state_type": "done", "turn": "human"},
+		},
+		"WorkflowTransitions": {
+			{"id": "b1111111-1111-4111-8111-111111111111", "from_state_id": takeOpen, "to_state_id": takeDone, "name": "Finish", "roles": []string{}},
+			{"id": "b2222222-2222-4222-8222-222222222222", "from_state_id": takeBugsOpen, "to_state_id": takeBugsDone, "name": "Fix", "roles": []string{}},
+		},
+		"Tickets": {
+			{"id": takeFree, "group_id": takeGroup, "kind": "ticket", "title": "free", "state_id": takeOpen, "assignee_id": nil},
+			{"id": takeOther, "group_id": takeGroup, "kind": "ticket", "title": "other", "state_id": takeOpen, "assignee_id": takeUserB},
+			{"id": takeSame, "group_id": takeGroup, "kind": "ticket", "title": "same", "state_id": takeOpen, "assignee_id": takeUserA},
+			{"id": takeMove, "group_id": takeGroup, "kind": "ticket", "title": "move", "state_id": takeOpen, "assignee_id": nil},
+			{"id": takeBug, "group_id": takeGroup, "kind": "bugs", "title": "bug", "state_id": takeBugsOpen, "assignee_id": takeUserB},
+		},
+		"TicketLog": []map[string]any{},
+	}
+	// The stub has no anchor⋈extension view: serve the flattened kind
+	// read from the same row maps production would merge.
+	rows["Bugs"] = []map[string]any{
+		{
+			"id": takeBug, "group_id": takeGroup, "kind": "bugs", "title": "bug",
+			"state_id": takeBugsOpen, "assignee_id": takeUserB, "component": "core",
+		},
+	}
+	return rows
+}
+
+func ticketTakeHarness(t *testing.T, rows map[string][]map[string]any) (ir.Schema, ir.Schema, *stubSource, *Hooks, graphql.Schema) {
+	t.Helper()
+	orig, expanded := ticketTakeFixtures(t)
+	ds := &stubSource{rows: rows}
+	h := NewHooks()
+	RegisterBuiltinHooks(expanded, ds, h, WithRoleHolders(stubRoleHolders(nil)))
+	sch, err := BuildGraphQLSchema(orig, ds, nil, h)
+	if err != nil {
+		t.Fatalf("BuildGraphQLSchema: %v", err)
+	}
+	return orig, expanded, ds, h, sch
+}
+
+func doTakeMutation(t *testing.T, sch graphql.Schema, ctx context.Context, query string) (map[string]any, string) {
+	t.Helper()
+	res := graphql.Do(graphql.Params{Schema: sch, RequestString: query, Context: ctx})
+	if len(res.Errors) > 0 {
+		return nil, res.Errors[0].Message
+	}
+	data, _ := res.Data.(map[string]any)
+	return data, ""
+}
+
+func takeRow(t *testing.T, ds *stubSource, table, id string) map[string]any {
+	t.Helper()
+	for _, r := range ds.rows[table] {
+		if fmt.Sprint(r["id"]) == id {
+			return r
+		}
+	}
+	t.Fatalf("no %s row %s", table, id)
+	return nil
+}
+
+func TestTicketTake_UnassignedOnly(t *testing.T) {
+	_, _, ds, _, sch := ticketTakeHarness(t, ticketTakeRows())
+	ctx := context.Background()
+
+	// An input without assigneeId is refused and writes nothing.
+	_, errMsg := doTakeMutation(t, sch, ctx,
+		fmt.Sprintf(`mutation { updateTickets(id: %q, input: {title: "x"}, ifUnassigned: true) { id } }`, takeFree))
+	if errMsg != "ifUnassigned needs assigneeId in the input" {
+		t.Fatalf("missing assigneeId error = %q, want ifUnassigned needs assigneeId in the input", errMsg)
+	}
+	if got := takeRow(t, ds, "Tickets", takeFree); got["title"] != "free" || got["assignee_id"] != nil {
+		t.Fatalf("refused missing-assignee update wrote: %v", got)
+	}
+
+	// An unassigned ticket takes the assignee.
+	if _, errMsg := doTakeMutation(t, sch, ctx,
+		fmt.Sprintf(`mutation { updateTickets(id: %q, input: {assigneeId: %q}, ifUnassigned: true) { id } }`, takeFree, takeUserA)); errMsg != "" {
+		t.Fatalf("unassigned take refused: %s", errMsg)
+	}
+	if got := takeRow(t, ds, "Tickets", takeFree); got["assignee_id"] != takeUserA {
+		t.Fatalf("assigneeId = %v, want %s", got["assignee_id"], takeUserA)
+	}
+
+	// A ticket assigned to another user is refused and keeps its assignee.
+	wantOther := fmt.Sprintf("ticket %s is already assigned; nothing was written", takeOther)
+	_, errMsg = doTakeMutation(t, sch, ctx,
+		fmt.Sprintf(`mutation { updateTickets(id: %q, input: {assigneeId: %q}, ifUnassigned: true) { id } }`, takeOther, takeUserA))
+	if errMsg != wantOther {
+		t.Fatalf("assigned-to-other error = %q, want %q", errMsg, wantOther)
+	}
+	if got := takeRow(t, ds, "Tickets", takeOther); got["assignee_id"] != takeUserB {
+		t.Fatalf("refused take changed assignee to %v, want %s", got["assignee_id"], takeUserB)
+	}
+
+	// A ticket already assigned to the same user is refused the same way.
+	wantSame := fmt.Sprintf("ticket %s is already assigned; nothing was written", takeSame)
+	_, errMsg = doTakeMutation(t, sch, ctx,
+		fmt.Sprintf(`mutation { updateTickets(id: %q, input: {assigneeId: %q}, ifUnassigned: true) { id } }`, takeSame, takeUserA))
+	if errMsg != wantSame {
+		t.Fatalf("assigned-to-same error = %q, want %q", errMsg, wantSame)
+	}
+	if got := takeRow(t, ds, "Tickets", takeSame); got["assignee_id"] != takeUserA {
+		t.Fatalf("refused same-user take changed assignee to %v, want %s", got["assignee_id"], takeUserA)
+	}
+
+	// A caller without the assign permission is refused by the
+	// permission check, with or without the argument.
+	orig, expanded := ticketTakeFixtures(t)
+	permDS := &stubSource{rows: ticketTakeRows()}
+	permHooks := NewHooks()
+	RegisterBuiltinHooks(expanded, permDS, permHooks, WithRoleHolders(stubRoleHolders(nil)))
+	RegisterPermissionHooks(permHooks, allowActions(t, nil, nil), nil, nil, permDS, expanded)
+	permSchema, err := BuildGraphQLSchema(orig, permDS, nil, permHooks)
+	if err != nil {
+		t.Fatalf("BuildGraphQLSchema: %v", err)
+	}
+	caller := auth.WithUser(context.Background(), auth.User{ID: takeUserA, Kind: "human"})
+	for _, arg := range []string{"", ", ifUnassigned: true"} {
+		_, errMsg := doTakeMutation(t, permSchema, caller,
+			fmt.Sprintf(`mutation { updateTickets(id: %q, input: {assigneeId: %q}%s) { id } }`, takeFree, takeUserA, arg))
+		if !strings.Contains(errMsg, "not authorized to assign") {
+			t.Fatalf("no-assign caller (arg %q) error = %q, want permission denial", arg, errMsg)
+		}
+		if got := takeRow(t, permDS, "Tickets", takeFree); got["assignee_id"] != nil {
+			t.Fatalf("denied update wrote assignee %v", got["assignee_id"])
+		}
+	}
+}
+
+func TestTicketTake_WithMove(t *testing.T) {
+	mutation := func() string {
+		return fmt.Sprintf(`mutation { updateTickets(id: %q, input: {stateId: %q, assigneeId: %q, title: "taken"}, ifUnassigned: true) { id } }`,
+			takeMove, takeDone, takeUserA)
+	}
+
+	t.Run("moves and assigns", func(t *testing.T) {
+		_, _, ds, _, sch := ticketTakeHarness(t, ticketTakeRows())
+		if _, errMsg := doTakeMutation(t, sch, context.Background(), mutation()); errMsg != "" {
+			t.Fatalf("move+take refused: %s", errMsg)
+		}
+		got := takeRow(t, ds, "Tickets", takeMove)
+		if got["state_id"] != takeDone || got["assignee_id"] != takeUserA || got["title"] != "taken" {
+			t.Fatalf("move+take wrote state=%v assignee=%v title=%v, want %s %s taken",
+				got["state_id"], got["assignee_id"], got["title"], takeDone, takeUserA)
+		}
+	})
+
+	t.Run("already assigned in between", func(t *testing.T) {
+		orig, expanded := ticketTakeFixtures(t)
+		ds := &stubSource{rows: ticketTakeRows()}
+		h := NewHooks()
+		RegisterBuiltinHooks(expanded, ds, h, WithRoleHolders(stubRoleHolders(nil)))
+		// Runs after the move hook's read, before the write.
+		h.BeforeUpdate("Tickets", func(_ context.Context, _ ir.TableDef, id any, _ map[string]any) error {
+			if fmt.Sprint(id) == takeMove {
+				takeRow(t, ds, "Tickets", takeMove)["assignee_id"] = takeUserB
+			}
+			return nil
+		})
+		sch, err := BuildGraphQLSchema(orig, ds, nil, h)
+		if err != nil {
+			t.Fatalf("BuildGraphQLSchema: %v", err)
+		}
+		want := fmt.Sprintf("ticket %s is already assigned; nothing was written", takeMove)
+		if _, errMsg := doTakeMutation(t, sch, context.Background(), mutation()); errMsg != want {
+			t.Fatalf("in-between assignment error = %q, want %q", errMsg, want)
+		}
+		got := takeRow(t, ds, "Tickets", takeMove)
+		if got["title"] != "move" || got["state_id"] != takeOpen || got["assignee_id"] != takeUserB {
+			t.Fatalf("refused update wrote title=%v state=%v assignee=%v", got["title"], got["state_id"], got["assignee_id"])
+		}
+	})
+
+	t.Run("moved in between", func(t *testing.T) {
+		orig, expanded := ticketTakeFixtures(t)
+		ds := &stubSource{rows: ticketTakeRows()}
+		h := NewHooks()
+		RegisterBuiltinHooks(expanded, ds, h, WithRoleHolders(stubRoleHolders(nil)))
+		// Runs after the move hook's read, before the write.
+		h.BeforeUpdate("Tickets", func(_ context.Context, _ ir.TableDef, id any, _ map[string]any) error {
+			if fmt.Sprint(id) == takeMove {
+				takeRow(t, ds, "Tickets", takeMove)["state_id"] = takeDone
+			}
+			return nil
+		})
+		sch, err := BuildGraphQLSchema(orig, ds, nil, h)
+		if err != nil {
+			t.Fatalf("BuildGraphQLSchema: %v", err)
+		}
+		want := fmt.Sprintf("ticket %s moved since it was read; nothing was written", takeMove)
+		if _, errMsg := doTakeMutation(t, sch, context.Background(), mutation()); errMsg != want {
+			t.Fatalf("in-between move error = %q, want %q", errMsg, want)
+		}
+		got := takeRow(t, ds, "Tickets", takeMove)
+		if got["title"] != "move" || got["assignee_id"] != nil {
+			t.Fatalf("refused update wrote title=%v assignee=%v", got["title"], got["assignee_id"])
+		}
+	})
+}
+
+func TestTicketTake_TypedKindRollsBack(t *testing.T) {
+	_, _, ds, _, sch := ticketTakeHarness(t, ticketTakeRows())
+	want := fmt.Sprintf("ticket %s is already assigned; nothing was written", takeBug)
+	_, errMsg := doTakeMutation(t, sch, context.Background(),
+		fmt.Sprintf(`mutation { updateBugs(id: %q, input: {assigneeId: %q, component: "changed"}, ifUnassigned: true) { id } }`,
+			takeBug, takeUserA))
+	if errMsg != want {
+		t.Fatalf("typed take error = %q, want %q", errMsg, want)
+	}
+	if got := takeRow(t, ds, "Bugs", takeBug); got["component"] != "core" {
+		t.Fatalf("refused typed take wrote extension component = %v, want core", got["component"])
+	}
+	if got := takeRow(t, ds, "Tickets", takeBug); got["assignee_id"] != takeUserB {
+		t.Fatalf("refused typed take wrote anchor assignee = %v, want %s", got["assignee_id"], takeUserB)
 	}
 }
