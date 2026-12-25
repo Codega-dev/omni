@@ -17,9 +17,11 @@
 //	wiki.refresh        {}                            -> { ok: true }
 //	wiki.save           { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? } -> { draft, version, commit }
 //	                                                  (a save that adds new errors, a stale base or a moved draft is a NOT_ALLOWED error)
-//	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?}], deletes: [{path | slug, base_version?}] }
+//	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?, review?, review_version?, moved_from?}], deletes: [{path | slug, base_version?}] }
 //	                                                  -> { status: saved | invalid | stale | moved, draft, ... }; invalid: the change
-//	                                                     adds new errors (a delete's inbound links count) and nothing was written
+//	                                                     adds new errors (a delete's inbound links count) and nothing was written;
+//	                                                     saved has reviews: {path: {version, review}} for the pages that sent one,
+//	                                                     or review_error when the pages are saved and the reviews are not
 //	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
@@ -30,8 +32,8 @@
 //	                                                     -> { file_id, name, pages, bytes, partial, left_out }
 //	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
 //	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
-//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, error?}] }
-//	                                                     signatures: {needed, waiting, people, any_of?}; errors is the publish gate's count of new errors, cached per (head, trunk);
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
+//	                                                     signatures: {needed, waiting, people, any_of?}; review: {comments_open, suggestions, unreadable?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
 //	                                                     caller's own and assigned drafts
 //	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status}], diagnostics }
@@ -41,7 +43,7 @@
 //	                                                     (publishers only); validated and its signatures checked at the
 //	                                                     draft's head against trunk, then git.publish pinned to both;
 //	                                                     with statuses: true refusals are
-//	                                                     { status: invalid | unsigned | moved | trunk_moved | conflict, ... },
+//	                                                     { status: unresolved | invalid | unsigned | moved | trunk_moved | conflict, ... },
 //	                                                     otherwise errors; the draft is kept on every refusal
 //	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
 //	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
@@ -52,6 +54,10 @@
 //	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
+//	wiki.review.read    { draft, path }               -> { version, review }: a page's comments and pending suggestions (glimmer's
+//	                                                     editors.Review), on the details branch, never in the page or on trunk
+//	wiki.review.comment { draft, path, review, review_version? } -> { version, review }; merges the comments of review; suggestions may not change
+//	wiki.review.write   { draft, path, review, review_version?, moved_from? } -> { version, review } (editors): suggestions too
 //	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title, minor_correction,
 //	                                                     pages: [{path, change, requirement, signers, any_of?, fingerprint, signed, missing,
 //	                                                     missing_any_of?, stale, ...}] }; one of any_of has to sign when a draft
@@ -352,6 +358,9 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.draft.pages", s.draftPages},
 		{"wiki.draft.comments", s.draftComments},
 		{"wiki.draft.comment", s.draftComment},
+		{"wiki.review.read", s.reviewRead},
+		{"wiki.review.comment", s.reviewComment},
+		{"wiki.review.write", s.reviewWrite},
 		{"wiki.signatures.state", s.signaturesState},
 		{"wiki.signatures.request", s.signaturesRequest},
 		{"wiki.signatures.unrequest", s.signaturesUnrequest},

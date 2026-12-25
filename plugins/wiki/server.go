@@ -84,6 +84,11 @@ type server struct {
 	// checkCache holds the drafts list's error counts per draft.
 	checkCache
 
+	// reviewLocks holds the turns of review writes (review.go).
+	reviewLocks
+	// now is the clock reviews are stamped with; nil is time.Now.
+	now func() time.Time
+
 	// signs is what the signature handlers need besides the repository.
 	signs signing
 

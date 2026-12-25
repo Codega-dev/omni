@@ -20,7 +20,7 @@ import (
 // stored is the draft's request as its details hold it.
 func (g *signRig) stored(t *testing.T) signRequest {
 	t.Helper()
-	st, err := g.repo.ReadMeta(context.Background(), "sop")
+	st, err := g.repo.ReadMeta(context.Background(), "sop", backend.MetaPick{})
 	if err != nil {
 		t.Fatal(err)
 	}

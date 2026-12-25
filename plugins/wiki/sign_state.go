@@ -281,7 +281,7 @@ func (s *server) signsAt(ctx context.Context, t draftTrees) (*draftSigns, error)
 		return nil, err
 	}
 	d := &draftSigns{draft: t.draft, head: t.changes.Head, trunk: t.changes.Trunk, pages: pages, trees: t}
-	st, err := s.readMeta(ctx, t.draft)
+	st, err := s.readMeta(ctx, t.draft, signRequestFile)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: details of draft %s: %w", t.draft, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -57,6 +58,10 @@ type wtRepo struct {
 	// meta is each draft's details branch; metaSeq numbers its commits.
 	meta    map[string]*fakeMeta
 	metaSeq int
+	// metaReads is what every ReadMeta picked. metaReadErr and metaWriteErr
+	// make reading and writing details fail.
+	metaReads                 []backend.MetaPick
+	metaReadErr, metaWriteErr error
 	// updated is each draft's "updated" time, when a test sets one.
 	updated map[string]string
 	// changesErr makes Changes fail for a draft.
@@ -351,18 +356,25 @@ func (r *wtRepo) Drafts(context.Context) ([]backend.DraftRow, error) {
 	return out, nil
 }
 
-// ReadMeta returns a draft's details files and version.
-func (r *wtRepo) ReadMeta(_ context.Context, draft string) (backend.MetaState, error) {
+// ReadMeta returns the details files pick names, and the version.
+func (r *wtRepo) ReadMeta(_ context.Context, draft string, pick backend.MetaPick) (backend.MetaState, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.metaReads = append(r.metaReads, pick)
+	if err := r.metaReadErr; err != nil {
+		return backend.MetaState{}, err
+	}
 	if r.drafts[draft] == nil {
 		return backend.MetaState{}, fmt.Errorf("fake: no worktree %q", draft)
 	}
+	all := pick.Names == nil && pick.Prefix == ""
 	st := backend.MetaState{Files: map[string][]byte{}}
 	if m := r.meta[draft]; m != nil {
 		st.Version = m.version
 		for n, b := range m.files {
-			st.Files[n] = append([]byte(nil), b...)
+			if all || slices.Contains(pick.Names, n) || pick.Prefix != "" && strings.HasPrefix(n, pick.Prefix) {
+				st.Files[n] = append([]byte(nil), b...)
+			}
 		}
 	}
 	return st, nil
@@ -375,6 +387,9 @@ func (r *wtRepo) WriteMeta(_ context.Context, draft string, base *string, ops []
 	r.runHook(&r.beforeMetaWrite)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := r.metaWriteErr; err != nil {
+		return backend.MetaWriteResult{}, err
+	}
 	if r.drafts[draft] == nil {
 		return backend.MetaWriteResult{}, fmt.Errorf("fake: no worktree %q", draft)
 	}
@@ -393,6 +408,7 @@ func (r *wtRepo) WriteMeta(_ context.Context, draft string, base *string, ops []
 		switch op.Op {
 		case backend.MetaPut:
 			files[op.Name] = append([]byte(nil), op.Content...)
+			r.blobs[backend.BlobVersion(op.Content)] = string(op.Content)
 		case backend.MetaAppend:
 			files[op.Name] = append(append([]byte(nil), files[op.Name]...), op.Content...)
 		case backend.MetaDelete:

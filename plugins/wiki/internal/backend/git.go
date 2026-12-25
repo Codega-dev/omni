@@ -431,7 +431,7 @@ func (g *GitContentSource) Changes(ctx context.Context, draft string) (Changes, 
 // **On error:** an unknown draft, a git failure, or a draft.json that is not
 // JSON.
 func (g *GitContentSource) DraftDetails(ctx context.Context, draft string) (DraftDetails, error) {
-	st, err := g.ReadMeta(ctx, draft)
+	st, err := g.ReadMeta(ctx, draft, MetaPick{Names: []string{"draft.json"}})
 	if err != nil {
 		return DraftDetails{}, err
 	}
@@ -446,17 +446,25 @@ func (g *GitContentSource) DraftDetails(ctx context.Context, draft string) (Draf
 	return d, nil
 }
 
-// ReadMeta reads every file of a draft's details branch
+// ReadMeta reads the files pick names from a draft's details branch
 // (git.drafts.meta.read).
 //
-// **Ensures:** a draft with no details branch yields Version "" and no files.
+// **Ensures:** a draft with no details branch yields Version "" and no files;
+// a picked name that does not exist is absent.
 // **On error:** an unknown draft, a git failure, or a file that is not base64.
-func (g *GitContentSource) ReadMeta(ctx context.Context, draft string) (MetaState, error) {
+func (g *GitContentSource) ReadMeta(ctx context.Context, draft string, pick MetaPick) (MetaState, error) {
 	var res struct {
 		Version string            `json:"version"`
 		Files   map[string]string `json:"files"`
 	}
-	if err := g.call(ctx, "git.drafts.meta.read", map[string]any{"worktree": draft}, &res); err != nil {
+	body := map[string]any{"worktree": draft}
+	if pick.Names != nil {
+		body["names"] = pick.Names
+	}
+	if pick.Prefix != "" {
+		body["prefix"] = pick.Prefix
+	}
+	if err := g.call(ctx, "git.drafts.meta.read", body, &res); err != nil {
 		return MetaState{}, err
 	}
 	st := MetaState{Version: res.Version, Files: make(map[string][]byte, len(res.Files))}

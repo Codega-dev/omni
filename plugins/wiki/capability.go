@@ -95,12 +95,18 @@ func (s *server) draftRows(ctx context.Context) ([]backend.DraftRow, error) {
 	return d.Drafts(ctx)
 }
 
-func (s *server) readMeta(ctx context.Context, draft string) (backend.MetaState, error) {
+// readMeta reads the named files of a draft's details, so a page's review is
+// not downloaded by everything that wants another file.
+func (s *server) readMeta(ctx context.Context, draft string, names ...string) (backend.MetaState, error) {
+	return s.pickMeta(ctx, draft, backend.MetaPick{Names: names})
+}
+
+func (s *server) pickMeta(ctx context.Context, draft string, pick backend.MetaPick) (backend.MetaState, error) {
 	f, err := s.draftFiles()
 	if err != nil {
 		return backend.MetaState{}, err
 	}
-	return f.ReadMeta(ctx, draft)
+	return f.ReadMeta(ctx, draft, pick)
 }
 
 func (s *server) writeMeta(ctx context.Context, draft string, base *string, ops []backend.MetaOp) (backend.MetaWriteResult, error) {

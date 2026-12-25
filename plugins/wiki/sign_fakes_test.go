@@ -160,7 +160,7 @@ type fakePeople map[string]account
 func (f fakePeople) Account(_ context.Context, id string) (account, error) {
 	a, ok := f[id]
 	if !ok {
-		return account{}, errors.New("no such account")
+		return account{}, errNoAccount
 	}
 	return a, nil
 }

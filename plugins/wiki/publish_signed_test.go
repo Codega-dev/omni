@@ -450,7 +450,7 @@ func TestGate_ForgedPlan(t *testing.T) {
 		g.request(t, cam)
 		trunk := g.repo.heads[""]
 		row.PagePath, row.Fingerprint, row.Draft = "guides/b.md", g.state(t, ana).page(t, "guides/b.md").Fingerprint, "sop"
-		st, err := g.repo.ReadMeta(context.Background(), "sop")
+		st, err := g.repo.ReadMeta(context.Background(), "sop", backend.MetaPick{})
 		if err != nil {
 			t.Fatal(err)
 		}

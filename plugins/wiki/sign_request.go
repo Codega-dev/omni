@@ -237,7 +237,7 @@ func (s *server) checkRequestable(ctx context.Context, draft string) (*draftSign
 // or details that kept moving for maxMetaAttempts tries.
 func (s *server) updateSignRequest(ctx context.Context, draft string, change func(*signRequest) bool) (signRequest, error) {
 	for range maxMetaAttempts {
-		st, err := s.readMeta(ctx, draft)
+		st, err := s.readMeta(ctx, draft, signRequestFile)
 		if err != nil {
 			return signRequest{}, err
 		}

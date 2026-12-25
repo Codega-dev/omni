@@ -4,7 +4,9 @@
 # Everyone holds wiki.access, which only says what they may do, and may hear
 # wiki.changed, which names drafts and paths and no page's text.
 # They also hold wiki.sign: being named on a page is what lets a person sign it,
-# and a signer need not be an editor. Editors save drafts, assign them, ask for
+# and a signer need not be an editor. Readers comment on a page's text
+# (wiki.review.comment); only editors hold wiki.review.write, which changes
+# suggested edits too. Editors save drafts, assign them, ask for
 # signatures and discard their own; publishers also publish and discard
 # anyone's draft.
 #
@@ -36,6 +38,8 @@ invoke wiki.draft.details
 invoke wiki.draft.pages
 invoke wiki.draft.comments
 invoke wiki.draft.comment
+invoke wiki.review.read
+invoke wiki.review.comment
 invoke wiki.signatures.state
 invoke wiki.signatures.history
 invoke wiki.sign
@@ -60,6 +64,9 @@ invoke wiki.history
 invoke wiki.draft.pages
 invoke wiki.draft.comments
 invoke wiki.draft.comment
+invoke wiki.review.read
+invoke wiki.review.comment
+invoke wiki.review.write
 invoke wiki.views.describe
 invoke wiki.refresh
 invoke wiki.save

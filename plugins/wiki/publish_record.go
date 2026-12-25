@@ -205,7 +205,7 @@ var errUnrecorded = errors.New("the record of its last publish could not be fini
 // errUnrecorded, unless everything in the draft is published: then the caller
 // meets the failure again in finishPublish, and can say the publish stands.
 func (s *server) settlePublish(ctx context.Context, draft string) (*publishRecord, string, error) {
-	st, err := s.readMeta(ctx, draft)
+	st, err := s.readMeta(ctx, draft, publishFile)
 	if err != nil {
 		return nil, "", fmt.Errorf("wiki: details of draft %s: %w", draft, err)
 	}

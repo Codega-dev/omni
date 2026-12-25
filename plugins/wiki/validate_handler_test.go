@@ -88,7 +88,7 @@ func (treeGate) DraftDetails(context.Context, string) (backend.DraftDetails, err
 	return backend.DraftDetails{}, nil
 }
 func (treeGate) Drafts(context.Context) ([]backend.DraftRow, error) { return nil, nil }
-func (treeGate) ReadMeta(context.Context, string) (backend.MetaState, error) {
+func (treeGate) ReadMeta(context.Context, string, backend.MetaPick) (backend.MetaState, error) {
 	return backend.MetaState{}, nil
 }
 func (treeGate) WriteMeta(context.Context, string, *string, []backend.MetaOp) (backend.MetaWriteResult, error) {

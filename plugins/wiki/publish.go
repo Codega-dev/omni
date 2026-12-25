@@ -51,6 +51,8 @@ const (
 	statusConflict   = "conflict"
 	// statusUnsigned: a page lacks signatures it needs, or that cannot be told.
 	statusUnsigned = "unsigned"
+	// statusUnresolved: a page has suggestions nobody has accepted or declined.
+	statusUnresolved = "unresolved"
 )
 
 // draftCheck is a scope-draft validation pinned to the commits it read.
@@ -137,6 +139,8 @@ type publishOutcome struct {
 	Counts      *validate.Counts       `json:"counts,omitempty"`
 	// Unsigned are the pages that stop the publish for want of signatures.
 	Unsigned []unsignedPage `json:"unsigned,omitempty"`
+	// Suggestions are the pages that stop the publish with pending suggestions.
+	Suggestions []pendingPage `json:"suggestions,omitempty"`
 	// Unrecorded, on a landed publish, means its signatures could not be
 	// recorded as published. The draft is kept until publishing it again has
 	// done so. Message says this, and anything else left undone.
@@ -166,11 +170,18 @@ type publishOutcome struct {
 // {status: "invalid", new_errors, diagnostics, counts}, {status: "unsigned",
 // unsigned: [{path, reason, message, missing, any_of?, correction?}]}, {status: "moved",
 // head} (a save landed after validation; review it and publish again),
+// {status: "unresolved", suggestions: [{path, count, unreadable?}], message},
 // {status: "trunk_moved", trunk}, or {status: "conflict", trunk, files: [{path,
 // base_version, draft_version, trunk_version}]}. Without it (clients that
 // predate statuses) each refusal is an error naming what to fix, so it is
 // never taken for a publish. The draft is kept on every refusal. It may by then
 // hold commits of the gate's own: trunk merged in, or `signed:` keys.
+//
+// A draft with a pending suggestion on any page is refused before anything else
+// is done, because publishing deletes the draft and the suggestion with it. That
+// includes a page the draft no longer has or changes. It is looked at once more
+// at the very end, with this process's review writes held. Open comments do not
+// stop a publish; they go with the draft.
 //
 // Before git.publish, the PDF of each controlled page of the default language
 // that changes is added to the draft under pdf/ (see pdf_archive.go). A PDF that
@@ -228,12 +239,24 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcome, error) {
 	draft := run.draft
 	defer s.signs.lock(draft, "\x00publish")()
+	if out, err := s.suggestionsGate(ctx, draft); err != nil {
+		return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
+	} else if out != nil {
+		return *out, nil
+	}
 	rec, commit, err := s.settlePublish(ctx, draft)
 	if err != nil {
 		return publishOutcome{}, err
 	}
 	if rec != nil {
-		return s.landed(ctx, draft, rec, commit), nil
+		out, err := s.whenSettled(ctx, draft, func() (*publishOutcome, error) {
+			out := s.landed(ctx, draft, rec, commit)
+			return &out, nil
+		})
+		if err != nil {
+			return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
+		}
+		return *out, nil
 	}
 	if err := s.moveLegacyComments(ctx, draft); err != nil {
 		return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
@@ -281,7 +304,8 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 			}
 		}
 		if out == nil && !again {
-			if out, err = s.publishOnce(ctx, run, chk, rows); err != nil {
+			out, err = s.whenSettled(ctx, draft, func() (*publishOutcome, error) { return s.publishOnce(ctx, run, chk, rows) })
+			if err != nil {
 				return publishOutcome{}, err
 			}
 		}
@@ -386,6 +410,8 @@ func publishRefusal(out publishOutcome) error {
 			out.Draft, describeNewErrors(out.NewErrors))
 	case statusUnsigned:
 		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s", out.Draft, describeUnsigned(out.Unsigned))
+	case statusUnresolved:
+		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s; accept or decline them and publish again", out.Draft, out.Message)
 	case statusMoved:
 		return fmt.Errorf("wiki: publish %s: the draft changed while publishing; review it and publish again; the draft was kept", out.Draft)
 	case statusTrunkMoved:

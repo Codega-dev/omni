@@ -30,8 +30,10 @@ type gitStub struct {
 	publishReply  string
 	publishStatus int
 	publishes     []map[string]any
-	// metaWrites captures git.drafts.meta.write bodies; metaReply, when set,
+	// metaReads captures git.drafts.meta.read bodies, metaWrites
+	// git.drafts.meta.write ones; metaReply, when set,
 	// replaces the canned written answer.
+	metaReads  []map[string]any
 	metaWrites []map[string]any
 	metaReply  string
 }
@@ -189,11 +191,12 @@ func (s *gitStub) handler() http.Handler {
 		w.Write([]byte(`{"head":"h1","trunk":"t1","base":"b1","files":[{"path":"a.md","status":"M","version":"v2","old_version":"v1"},{"path":"gone.md","status":"D","version":"","old_version":"v3"}]}`))
 	})
 	mux.HandleFunc("/plugin/git.drafts.meta.read", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Worktree string `json:"worktree"`
-		}
+		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Worktree != "wt-x" {
+		s.mu.Lock()
+		s.metaReads = append(s.metaReads, req)
+		s.mu.Unlock()
+		if req["worktree"] != "wt-x" {
 			w.Write([]byte(`{"version":"","files":{}}`))
 			return
 		}
@@ -381,9 +384,21 @@ func TestGit_DraftsAndMeta(t *testing.T) {
 		t.Errorf("rows without usable details = %+v %+v", rows[1], rows[2])
 	}
 
-	st, err := src.ReadMeta(ctx, "wt-x")
+	st, err := src.ReadMeta(ctx, "wt-x", MetaPick{})
 	if err != nil || st.Version != "m1" || !strings.Contains(string(st.Files["draft.json"]), `"creator":"ana@example.com"`) {
 		t.Errorf("meta = %+v, %v", st, err)
+	}
+
+	// A read names what it wants, and only then; DraftDetails wants one file.
+	if _, err := src.ReadMeta(ctx, "wt-x", MetaPick{Names: []string{"review/a.md.json"}, Prefix: "x/"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.DraftDetails(ctx, "wt-x"); err != nil {
+		t.Fatal(err)
+	}
+	reads, _ := json.Marshal(stub.metaReads)
+	if want := `[{"worktree":"wt-x"},{"names":["review/a.md.json"],"prefix":"x/","worktree":"wt-x"},{"names":["draft.json"],"worktree":"wt-x"}]`; string(reads) != want {
+		t.Errorf("reads = %s, want %s", reads, want)
 	}
 
 	base := "m1"

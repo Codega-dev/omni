@@ -97,7 +97,7 @@ type account struct {
 
 // accounts looks people up.
 type accounts interface {
-	// Account is the account with this id. **On none:** an error.
+	// Account is the account with this id. **On none:** errNoAccount.
 	Account(ctx context.Context, userID string) (account, error)
 }
 
@@ -113,6 +113,8 @@ var (
 	// errSignConflict means another request recorded a row for the same person
 	// and page first.
 	errSignConflict = errors.New("wiki: another request recorded this person's signature first")
+	// errNoAccount means no user has the id asked about.
+	errNoAccount = errors.New("wiki: your account was not found")
 )
 
 // wholeBatches is rows without those of a batch some of whose rows are
@@ -265,7 +267,7 @@ func (g gqlSigns) Account(ctx context.Context, userID string) (account, error) {
 		return account{}, fmt.Errorf("wiki: read your account: %w", err)
 	}
 	if out.User == nil {
-		return account{}, errors.New("wiki: your account was not found")
+		return account{}, errNoAccount
 	}
 	a := account{ID: out.User.ID, Email: out.User.Email, Kind: out.User.Kind}
 	if out.User.Name != nil {

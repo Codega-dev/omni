@@ -130,8 +130,8 @@ type Publisher interface {
 // DraftFiles is what a draft carries beside its pages and never publishes: its
 // details, comments and records.
 type DraftFiles interface {
-	// ReadMeta reads every file of a draft's details.
-	ReadMeta(ctx context.Context, draft string) (MetaState, error)
+	// ReadMeta reads the files of a draft's details that pick names.
+	ReadMeta(ctx context.Context, draft string, pick MetaPick) (MetaState, error)
 
 	// WriteMeta applies ops to a draft's details; with base set, only if they
 	// are still at that version.
@@ -358,6 +358,14 @@ type MetaOp struct {
 	Op      string
 	Name    string
 	Content []byte
+}
+
+// MetaPick chooses the details files a read returns: those in Names together
+// with those whose name starts with Prefix. The zero value is every file. A
+// store may answer more than was picked, so look files up by name.
+type MetaPick struct {
+	Names  []string
+	Prefix string
 }
 
 // MetaState is a draft's details files as last committed. Version is the

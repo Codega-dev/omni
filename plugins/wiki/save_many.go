@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log"
 	"path"
+	"slices"
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 	"example.com/omni-plugin-wiki/internal/urlize"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"github.com/ricochet2200/glimmer/editors"
 )
 
 // Statuses of wiki.save_many's answer. A refusal the caller can act on is an
@@ -39,6 +41,13 @@ type fileSave struct {
 	// base is the version the caller read ("" = the file must not exist);
 	// nil means the caller does not check.
 	base *string
+	// review is what the caller sent of the page's comments and suggestions, nil
+	// for nothing, and reviewVersion the version of them they had read.
+	review        *editors.Review
+	reviewVersion string
+	// movedFrom is the page this one was until now, "" for none; it is among the
+	// save's deletes, and its review comes along.
+	movedFrom string
 }
 
 // fileDelete is one page removed.
@@ -81,6 +90,11 @@ type saveOutcome struct {
 	// change touches, as wiki.validate's files; Counts totals them.
 	Diagnostics []validate.FileResult `json:"diagnostics,omitempty"`
 	Counts      *validate.Counts      `json:"counts,omitempty"`
+	// Reviews (saved only) is the stored review of each page that sent one or was
+	// moved. ReviewError says instead that the pages are saved and the reviews
+	// are not.
+	Reviews     map[string]reviewState `json:"reviews,omitempty"`
+	ReviewError string                 `json:"review_error,omitempty"`
 }
 
 // saveMany is wiki.save_many: several page writes (creates and edits) and
@@ -90,7 +104,8 @@ type saveOutcome struct {
 // Request:
 //
 //	{ draft?, draft_name?, message, expect_head?,
-//	  files:   [{ path | slug, body | source, remove_front_matter?, base_version? }],
+//	  files:   [{ path | slug, body | source, remove_front_matter?, base_version?,
+//	              review?, review_version?, moved_from? }],
 //	  deletes: [{ path | slug, base_version? }] }
 //
 // base_version is the `version` wiki.page answered ("" = the page must not
@@ -104,8 +119,17 @@ type saveOutcome struct {
 // refused. Errors already present never block. Touching a page's `signed:` key
 // is a new error on it (checkSigned).
 //
+// review is the page's comments and suggestions, under the rules of
+// wiki.review.write and checked with everything else before anything is
+// written; moved_from is the page this one was until now, one of deletes, whose
+// review comes along. The review of a deleted page goes with it. Reviews are
+// kept in the draft's details, so they are written after the pages are
+// committed, together: when that fails the pages are saved all the same, and
+// the answer has review_error in place of reviews (saveReviews).
+//
 // Answers (always success): {status:"saved", draft, commit, created, pushed,
-// versions, diagnostics, counts}, {status:"invalid", draft, head, new_errors,
+// versions, diagnostics, counts, reviews?: {path: {version, review}},
+// review_error?}, {status:"invalid", draft, head, new_errors,
 // diagnostics, counts} (nothing written), {status:"stale", draft,
 // stale:[{path, base_version, current_version}]} or {status:"moved", draft,
 // head} (expect_head no longer the draft's head). Malformed requests and git
@@ -125,6 +149,10 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 			Source            *string `json:"source"`
 			RemoveFrontMatter bool    `json:"remove_front_matter"`
 			BaseVersion       *string `json:"base_version"`
+
+			Review        json.RawMessage `json:"review"`
+			ReviewVersion string          `json:"review_version"`
+			MovedFrom     string          `json:"moved_from"`
 		} `json:"files"`
 		Deletes []struct {
 			Path        string  `json:"path"`
@@ -153,10 +181,22 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: file %d: %w", i, err)
 		}
-		job.files = append(job.files, fileSave{
+		save := fileSave{
 			path: p, body: f.Body, source: f.Source,
 			removeFM: f.RemoveFrontMatter, base: f.BaseVersion,
-		})
+			reviewVersion: strings.TrimSpace(f.ReviewVersion),
+		}
+		if hasReview(f.Review) {
+			if save.review, err = decodeReview(p, f.Review); err != nil {
+				return nil, err
+			}
+		}
+		if strings.TrimSpace(f.MovedFrom) != "" {
+			if save.movedFrom, err = resolvePagePath("", f.MovedFrom); err != nil {
+				return nil, fmt.Errorf("wiki: save_many: file %d: moved_from: %w", i, err)
+			}
+		}
+		job.files = append(job.files, save)
 	}
 	for i, d := range req.Deletes {
 		if p := strings.TrimSpace(d.Path); isArchived(p) {
@@ -186,7 +226,8 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 //  3. refuse with invalid if the change causes any new error;
 //  4. commit through git.commit pinned to the snapshot: expect_head for an
 //     existing draft, from for a new one. A draft that moved in between
-//     answers moved, so nothing unvalidated is written.
+//     answers moved, so nothing unvalidated is written;
+//  5. write the pages' reviews to the draft's details (saveReviews).
 //
 // When the draft moved and the caller did not pin expect_head, the save
 // starts over once from the new head (maxSaveAttempts).
@@ -227,6 +268,19 @@ func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error
 			return saveOutcome{}, errArchiveSave(d.path)
 		}
 		seen[d.path] = true
+	}
+	moved := map[string]bool{}
+	for _, f := range job.files {
+		if f.movedFrom == "" {
+			continue
+		}
+		if !slices.ContainsFunc(job.deletes, func(d fileDelete) bool { return d.path == f.movedFrom }) {
+			return saveOutcome{}, fmt.Errorf("wiki: save %s: moved_from %s must be one of the deletes", f.path, f.movedFrom)
+		}
+		if moved[f.movedFrom] {
+			return saveOutcome{}, fmt.Errorf("wiki: save: two files are moved from %s", f.movedFrom)
+		}
+		moved[f.movedFrom] = true
 	}
 	if _, err := s.committer(); err != nil {
 		return saveOutcome{}, err
@@ -323,6 +377,14 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 			req.ExpectHead = snap.Head
 		}
 	}
+	var before map[string]string
+	if snap != nil {
+		before = snap.Files()
+	}
+	reviews, err := s.planSaveReviews(ctx, job, before)
+	if err != nil {
+		return saveOutcome{}, err
+	}
 	res, err := s.commit(ctx, req)
 	if err != nil {
 		return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
@@ -353,11 +415,12 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	if err := s.reload(); err != nil {
 		log.Printf("wiki: reload after save: %v", err)
 	}
-	s.announce(draft, res.Commit, opPaths(req.Ops))
 	out := saveOutcome{
 		Status: statusSaved, Draft: draft, Commit: res.Commit, Created: res.Created,
 		Pushed: res.Pushed, Versions: res.Versions,
 	}
+	s.saveReviews(ctx, draft, reviews, &out)
+	s.announce(draft, res.Commit, opPaths(req.Ops))
 	if snap != nil {
 		out.Diagnostics, out.Counts = check.Files, &check.Counts
 	}

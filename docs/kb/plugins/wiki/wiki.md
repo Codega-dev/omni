@@ -86,6 +86,12 @@ plugin for storage, with the server authenticating the hop.
   plugin error cannot carry data, so refusals the caller can act on are
   statuses. Malformed requests, the same path twice, and the front-matter
   guards below are errors.
+  A `files` entry may also carry `review` (with `review_version?`), the page's
+  comments and suggestions under the rules of `wiki.review.write`, and
+  `moved_from`, the page this one was until now, which must be among `deletes`
+  and whose review comes along. `saved` then has `reviews: { <path>: { version,
+  review } }`, or `review_error` when the pages are saved and their reviews are
+  not (see [Reviews in a save](#reviews-in-a-save)).
 - `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
   — the single-file form, answering `{ draft, version, commit }`. Send exactly
   one of `body` or `source`; both or neither is an error.
@@ -180,7 +186,7 @@ plugin for storage, with the server authenticating the hop.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
 - `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, assignee,
-  created, updated, head, pages, errors, pushed, signatures, error? }] }`, sorted by id.
+  created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
   for: it comes from the same check (scope `draft`) the gate runs, cached per
   draft by its `(head, trunk)` pair, so the list and the gate cannot disagree
@@ -191,7 +197,10 @@ plugin for storage, with the server authenticating the hop.
   broken draft never fails the list. `pushed` is false while the
   draft's newest commit is not yet on origin. `mine` keeps drafts whose
   creator or assignee is the caller (email, else user id; case-insensitive).
-  Readers can list. `signatures` is `{ needed, waiting, people, any_of? }`: whether a
+  Readers can list. `review` is `{ comments_open, suggestions, unreadable? }`: the
+  open comment threads on the draft's pages, the pending suggestions, and how many
+  pages' reviews cannot be read; `null` when none could be. It is cached by the
+  version of the draft's details. `signatures` is `{ needed, waiting, people, any_of? }`: whether a
   page needs signatures, whether the draft waits for any, how many different people
   still have to sign (0 while waiting when who must sign cannot be read, or only
   `any_of` is short), and how many pages wait for one signature from a published
@@ -217,6 +226,13 @@ plugin for storage, with the server authenticating the hop.
   a comment is an append made under the git plugin's lock, so two people
   commenting at once both land. Each comment answers `at`, `author` and `text`
   (and `datetime` and `comment`, the names older clients read).
+- `wiki.review.read { draft, path }` — `{ version, review }`: the comments on a
+  page's text and its pending suggested edits, `version: ""` and an empty review
+  when there are none. See [Comments and suggested edits](#comments-and-suggested-edits).
+- `wiki.review.comment { draft, path, review, review_version? }` — `{ version,
+  review }`, the merged result: change the comments, and nothing of a suggestion.
+- `wiki.review.write { draft, path, review, review_version?, moved_from? }` —
+  editors: the same for comments and suggestions.
 - **Legacy comments.** Comments written before details existed are a file in
   the draft, `_drafts/<id>/comments.json`. They still show in the thread. The
   first `wiki.save_many` (or `wiki.save`) on that draft, and a publish, merge
@@ -231,7 +247,8 @@ plugin for storage, with the server authenticating the hop.
   double nothing. A draft holding only that file publishes; a draft that still
   adds any other path under `_drafts/` is refused (`NOT_ALLOWED`).
 - `wiki.draft.publish { draft, message?, statuses?, minor_correction? }` —
-  publishers only (see "Who can publish"). The publish gate validates the draft at
+  publishers only (see "Who can publish"). The publish gate refuses a draft with a
+  [pending suggestion](#publishing-with-suggestions). It validates the draft at
   its head with scope `draft` and refuses when publishing would add any new error,
   then when a page lacks signatures it needs (see
   [Publishing signed pages](#publishing-signed-pages)). Otherwise it calls `git.publish` pinned to the draft and trunk commits it validated
@@ -242,12 +259,13 @@ plugin for storage, with the server authenticating the hop.
   harmless reload; the draft and its details are deleted. With `statuses:
   true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
   `counts`), `unsigned` (`unsigned: [{path, reason, message, missing,
-  any_of?, correction?}]`; `any_of` are people of whom one still has to sign), `moved` (`head`: a save landed after validation; review it and
+  any_of?, correction?}]`; `any_of` are people of whom one still has to sign),
+  `unresolved` (`suggestions: [{path, count, unreadable?}]`, `message`), `moved` (`head`: a save landed after validation; review it and
   publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
   [{path, base_version, draft_version, trunk_version}]`, each version readable
   with `wiki.page {version}`, so a client resolves the conflict in the draft
   without another round trip). Without `statuses` each refusal is an error
-  naming what to fix (an invalid or unsigned draft is `NOT_ALLOWED`). A push that
+  naming what to fix (an invalid, unsigned or unresolved draft is `NOT_ALLOWED`). A push that
   did not land is an error. On every refusal the draft is kept and the published
   pages unchanged; the gate may have merged the published changes into the draft,
   or written `signed:` keys there.
@@ -363,7 +381,7 @@ plugin for storage, with the server authenticating the hop.
 A handler that names one page and finds no such page answers a refusal with code
 `NOT_FOUND` ([Plugins](../../plugins.md#refusal-codes)), so a client tests the
 code and not the message: `wiki.page`, `wiki.history`, `wiki.get_page`,
-`wiki.image.save`, `wiki.pdf` and `wiki.pdf.outline` (also their answer to a
+`wiki.image.save`, the `wiki.review` handlers, `wiki.pdf` and `wiki.pdf.outline` (also their answer to a
 caller outside the group), and `wiki.save` / `wiki.save_many` for a `body` or
 `source` with no `base_version` on a page that does not exist. The messages still
 read `wiki: page not found…`. A draft read that fails for another reason (an
@@ -390,12 +408,14 @@ handlers answer the new state, and not when the operation failed.
 | A reload of the published pages (`git.changed`, `wiki.refresh`, a publish, a save) found other pages or another commit, or loaded them for the first time | `""` | the pages added, changed or removed; none on the first load or when only other files changed |
 | `wiki.save` / `wiki.save_many` saved | the draft | the files of the save |
 | `wiki.image.save` wrote an image | the draft | the image |
+| `wiki.review.comment`, `wiki.review.write` changed something | the draft | the page, and the one it was moved from |
 | `wiki.draft.create`, `wiki.draft.discard`, `wiki.draft.discard_any`, `wiki.draft.comment`, `wiki.draft.assign` | the draft | none |
 | `wiki.draft.publish` landed (after the event for the published pages) | the draft, which is usually gone | none |
 | A publish committed to the draft (trunk merged in, `signed:` keys, PDFs, legacy comments moved), even if it was then refused | the draft | when known |
 
 - A reload that found nothing new says nothing, so calling `wiki.refresh` on an
   event does not echo.
+- A save is announced once, after its reviews are written, and also when that failed.
 - Signing, withdrawing and asking for signatures are not announced, and neither
   is a write to a draft through the git plugin's own handlers.
 - Like every ephemeral event it has no replay: read again after reconnecting.
@@ -435,12 +455,13 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
 | `wiki.history` | `versions` |
 | `wiki.validate`, `wiki.inbound` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
-| `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions` |
+| `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
 | `wiki.image.read`, `wiki.image.save` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
 | `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign` | `draft_files` |
+| `wiki.review.read`, `wiki.review.comment`, `wiki.review.write` | `draft_files`, `drafts`; a `review_version` also `versions` |
 | `wiki.drafts.list`, `wiki.draft.details` | `drafts`, `draft_files`, `versions` |
 | `wiki.draft.publish` | `publish`, `drafts`, `draft_files`, `commit`, `versions` |
 | `wiki.signatures.state`, `wiki.signatures.request`, `wiki.signatures.unrequest`, `wiki.sign`, `wiki.sign.withdraw` | `drafts`, `draft_files`, `versions` |
@@ -518,6 +539,113 @@ follows the change.
   `git.publish` or `git.worktrees.merge` (its `git_writer` role) can land a draft
   without this gate, **signatures included**. Narrow that role before relying on
   signatures.
+
+## Comments and suggested edits
+
+A comment on a page's text and a suggested edit (track changes) are the page's
+**review**. The form, what an anchor is and how two copies merge are glimmer's
+([Saved review state](../../../../../glimmer/docs/kb/widgets/editors/review.md)); the
+wiki stores it, and decides who may change what. The rules are
+`plugins/wiki/internal/review`, the handlers `review.go`.
+
+**Where it is.** One file a page on the draft's details branch,
+`review/<page path>.json` (`review/guides/setup.md.json`). It is never in the page
+file: a page saved with a suggestion pending has the text without it, the same
+version, and the same [fingerprint](#electronic-signatures) to sign. It is never on
+trunk, so the published pages have no reviews and `draft` is required. It is in no
+listing of the draft's files or changes. It goes when the draft does.
+
+**`version`** is the blob id of the page's review file: it changes only when this
+page's review does. Send it back as `review_version` with a review that was read at
+it.
+
+### Changing a review
+
+The state a client sends is merged into the stored one, and the answer is the
+result, which replaces what the client holds.
+
+- **Leaving an item out does not remove it**: the sender may not know it. What is
+  gone is an id in `removed` (its time is ignored). A removed id never comes back,
+  so a stale copy that still has the item brings nothing back.
+- A client may send all it holds or only what it changed. With all, it should send
+  `review_version` too: what comes back as it was read is then no change, even if
+  someone else has changed it since. Without it, every item that differs from the
+  stored one is a change by the caller, so an old copy reopens a thread closed
+  meanwhile, or is refused for it.
+- **invariant:** a request is carried out whole or refused whole. A refusal is
+  `NOT_ALLOWED`, names every item it is about, and nothing is written.
+
+| Change | Who |
+|---|---|
+| Add a thread or a reply | Everyone with the handler. A reply to a removed thread is refused |
+| The text of a thread or a reply | Its author |
+| Close, reopen or move (`anchor`) a thread | Its author, or an editor |
+| Remove a thread (with its replies) or a reply | Its author, or an editor |
+| Add, change or remove a suggestion | An editor |
+
+An editor is whoever came through `wiki.review.write` or `wiki.save_many`, so the
+server's grant decides. In `wiki.review.comment` a suggestion sent as it is stored is
+not a change.
+
+What the server decides, whatever was sent:
+
+- **Times.** A new or changed item gets the server's time, or one second more than
+  it had when that is not later, so that a change is always the later copy in a
+  merge. Of a reply that is `at`, the only time it has; a thread and a suggestion
+  keep `at` and get a new `updated`. An unchanged item keeps its times.
+- **A comment's author** is the caller's user id. A client that has other people's
+  unsaved comments from shared editing leaves them for those people to save.
+- **A suggestion's `by`** is kept when it is a user's id, because people editing
+  together save each other's suggestions; else it is the caller. It never changes
+  afterwards. Who saved it is the author of the details commit.
+
+A review is refused over 1 MiB, 2000 comments, replies and suggestions, or 20000
+bytes in one post (`NOT_ALLOWED`), and with a `v` above 1 (`UNSUPPORTED`). The newest
+5000 removed ids are kept. A stored review that cannot be read is never written over.
+
+All details files of a draft share one version, so any other write to them makes a
+review write stale. It then reads, merges and writes again, up to ten times with a
+short random pause.
+
+### Reviews in a save
+
+`wiki.save_many` checks everything first, the reviews included, then commits the
+pages, then writes every review change of the save as one details commit: the merged
+reviews, those of moved pages, and the removal of deleted pages'. `wiki.save` and a
+save that sends neither field do the last too. Two commits can part:
+
+- **`review_error`** on a `saved` answer means the pages are saved and none of the
+  review changes are. The client keeps its state and calls `wiki.review.write` for
+  each page that sent a review, with the same `review`, until it is answered; for a
+  moved page with `moved_from`, which the draft no longer has. Sending it twice is
+  harmless. Until then a suggestion that the saved text already contains is still
+  pending, and stops a publish.
+- A **deleted** page whose review was not removed still answers `wiki.review.read`,
+  and an editor may still remove its suggestions with `wiki.review.write`. A page made
+  there later does not get it.
+- **Undoing a deletion** is a save that creates the page with its old `review`. A
+  deletion sets the review aside in `review-deleted/`, which nothing counts, and an
+  editor's items found there come back with their authors and times. A page simply
+  made again at that path starts with none.
+- Send `moved_from` for a move. Without it the comments arrive as new ones, by the
+  person who moved the page.
+
+A save with no draft whose text is trunk's has nothing to commit and is refused, so
+the first comment on a published page needs `wiki.draft.create` first.
+
+### Publishing with suggestions
+
+A draft with a pending suggestion is not published: the draft is deleted
+afterwards, and the suggestion would be lost. The refusal, `unresolved`, comes before
+anything is written and names the pages. It counts every page in the draft's details,
+also one the draft does not change or no longer has, and a review that cannot be read,
+which may hold some. Open comments do not stop a publish and go with the draft.
+
+The gate looks once more right before `git.publish`, and holds the review writes of
+its own process until the draft is gone. A draft kept because its
+[record](#publishing-signed-pages) is unfinished keeps its reviews, and a suggestion
+made on it meanwhile stops the publish that would delete it. A draft landed with the
+git plugin's own `git.publish` is not checked.
 
 ## Electronic signatures
 
@@ -754,9 +882,11 @@ syncs the group's roles to the current file (memberships are never touched).
 - Every role hears [`wiki.changed`](#the-change-event)
   (`subscribe channel:wiki.changed`).
 - `wiki_reader` browses, validates, reads history, lists drafts, asks what it
-  may do (`wiki.access`), reads and adds comments, and signs the pages that
+  may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
+  text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that
   name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
-- `wiki_editor` saves drafts, creates and assigns them, asks for signatures
+- `wiki_editor` saves drafts, creates and assigns them, suggests edits and settles
+  suggestions (`wiki.review.write`), asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
   and answers `wiki.can_publish`.
@@ -789,10 +919,10 @@ version being upgraded from:
 | `git.ls` | browsing: the page tree cannot load |
 | `git.commit` | every save |
 | `git.publish`, `git.changes` | `wiki.draft.publish`, and `wiki.validate` with scope `draft` |
-| `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments` |
-| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, and moving a draft's legacy comments on save and publish |
+| `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments`, `wiki.review.read`, `wiki.draft.publish` |
+| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
 | `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
-| `read users` | `wiki.sign` (the signer's name and address come from their account) |
+| `read users` | `wiki.sign` (the signer's name and address come from their account), and saving a suggestion made by someone else |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
 | `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
@@ -801,7 +931,7 @@ The `WikiSignatures` fragment is approved separately (`POST /schema/apply`, see
 table and channel. Until then the plugin reports `needs-schema`. A deployment that
 applied an earlier fragment applies this one again for
 [`wiki.changed`](#the-change-event), and re-enables the module per group for the
-roles' subscription. The signature handlers reach
+roles' subscription. The signature and review handlers reach
 a group's readers and editors when the module is next enabled for it.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by

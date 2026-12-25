@@ -28,7 +28,9 @@ import (
 //     the git plugin when the draft is made; wiki.draft.assign rewrites it;
 //   - comments.jsonl: one {at, author, text} per line, only ever appended to
 //     (the git plugin's append is made under its lock, so two people
-//     commenting at once never lose one).
+//     commenting at once never lose one);
+//   - review/<page path>.json: a page's comments on its text and its pending
+//     suggestions (review.go).
 //
 // Comments written before details existed are a JSON array in the draft
 // itself, at _drafts/<id>/comments.json. They are merged into comments.jsonl
@@ -101,6 +103,9 @@ type draftRow struct {
 	// Signatures says whether the draft waits to be signed. Nil (JSON null)
 	// when that could not be read, so an unread draft never looks signed.
 	Signatures *rowSigns `json:"signatures"`
+	// Review counts the comments and suggestions on the draft's pages. Nil (JSON
+	// null) when they could not be read.
+	Review *rowReview `json:"review"`
 }
 
 // rowSigns is a draft's signatures in wiki.drafts.list.
@@ -148,6 +153,10 @@ type requestRef struct{ version, id string }
 // of its details; who has signed changes without either, so it is never cached:
 // one query reads the rows of every draft listed that needs signatures.
 //
+// Each row's review is counted from the reviews in the draft's details, cached
+// by their version too, so a draft nobody touched costs nothing. One page's
+// review that cannot be read is counted as that, and one draft's leaves null.
+//
 // **Requires:** the git backend.
 // **Ensures:** a draft that fails to read or check still has its row, with
 // the reason in error and errors null.
@@ -182,6 +191,9 @@ func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 		rows, listed = append(rows, s.rowOf(ctx, d)), append(listed, d)
 	}
 	s.addSignatures(ctx, rows, listed)
+	for i := range rows {
+		rows[i].Review = s.reviewOf(ctx, listed[i])
+	}
 	s.pruneChecks(live)
 	return json.Marshal(struct {
 		Drafts []draftRow `json:"drafts"`
@@ -350,7 +362,7 @@ func (s *server) requestID(ctx context.Context, d backend.DraftRow) (string, err
 	if ok && d.MetaVersion != "" && r.version == d.MetaVersion {
 		return r.id, nil
 	}
-	st, err := s.readMeta(ctx, d.ID)
+	st, err := s.readMeta(ctx, d.ID, signRequestFile)
 	if err != nil {
 		return "", err
 	}
@@ -379,6 +391,11 @@ func (s *server) pruneChecks(live map[string]bool) {
 	for id := range s.requests {
 		if !live[id] {
 			delete(s.requests, id)
+		}
+	}
+	for id := range s.reviews {
+		if !live[id] {
+			delete(s.reviews, id)
 		}
 	}
 }
@@ -461,6 +478,7 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 			}
 		}
 	}
+	out.Review = s.reviewOf(ctx, *info)
 	if out.Comments, err = s.readComments(ctx, draft); err != nil {
 		return nil, err
 	}
@@ -509,7 +527,7 @@ func (s *server) draftAssign(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	for attempt := 1; attempt <= maxAssignAttempts; attempt++ {
-		st, err := s.readMeta(ctx, draft)
+		st, err := s.readMeta(ctx, draft, draftFile)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
 		}
@@ -690,7 +708,7 @@ func (s *server) draftComment(ctx context.Context, body []byte) ([]byte, error) 
 // readComments is a draft's whole thread: comments.jsonl plus the legacy
 // file's comments not already in it, oldest first.
 func (s *server) readComments(ctx context.Context, draft string) ([]commentLine, error) {
-	st, err := s.readMeta(ctx, draft)
+	st, err := s.readMeta(ctx, draft, commentsFile)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: comments of draft %s: %w", draft, err)
 	}
@@ -824,7 +842,7 @@ func (s *server) mergeLegacyComments(ctx context.Context, draft string) (string,
 		return "", err
 	}
 	for range maxMetaAttempts {
-		st, err := s.readMeta(ctx, draft)
+		st, err := s.readMeta(ctx, draft, commentsFile)
 		if err != nil {
 			return "", fmt.Errorf("wiki: read the details of draft %s: %w", draft, err)
 		}
@@ -896,4 +914,5 @@ type checkCache struct {
 	checkMu  sync.Mutex
 	checks   map[string]checkedDraft
 	requests map[string]requestRef
+	reviews  map[string]reviewTally
 }
