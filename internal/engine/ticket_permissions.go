@@ -155,7 +155,7 @@ func decideTicketUpdate(ctx context.Context, eng *permissions.Engine, scope Writ
 	}
 	required = append(required, ticketActions...)
 	for _, action := range required {
-		ok, err := authorizeWriteDecision(ctx, eng, scope, ds, t, action, "update", id, patch)
+		ok, err := authorizeWriteDecisionCached(ctx, eng, scope, ds, t, action, "update", id, patch)
 		if err != nil || !ok {
 			return false
 		}

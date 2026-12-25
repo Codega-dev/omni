@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -96,6 +97,88 @@ func accessEngine(fn func(q permissions.Query) []permissions.Rule) *permissions.
 	})
 }
 
+// countingAccessEngineBuild is accessEngine with a resolve counter, so
+// a test can count permission (rule-resolution) queries.
+func countingAccessEngineBuild(fn func(q permissions.Query) []permissions.Rule, resolves *int) *permissions.Engine {
+	return permissions.New(func(_ context.Context, q permissions.Query) ([]permissions.Rule, error) {
+		*resolves++
+		return fn(q), nil
+	})
+}
+
+// accessUpdateInputNames returns the field names of the update input
+// for the given GraphQL input type name, parsed from the schema's
+// printed form through the AST of a selection over it.
+func accessUpdateInputNames(t *testing.T, sch graphql.Schema, inputName string) []string {
+	t.Helper()
+	ty := sch.Type(inputName)
+	if ty == nil {
+		t.Fatalf("schema has no input type %s", inputName)
+	}
+	io, ok := ty.(*graphql.InputObject)
+	if !ok {
+		t.Fatalf("%s is %T, want input object", inputName, ty)
+	}
+	names := make([]string, 0, len(io.Fields()))
+	for n := range io.Fields() {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// accessLiteral renders a GraphQL literal for a probe value of the
+// column's type: a marker string for text/enum/ltree, a nil UUID id
+// for uuid, 1 for numbers, a flipped bool, a timestamp for
+// timestamptz, and a JSON object for jsonb.
+func accessLiteral(f ir.FieldDef, stored any) string {
+	switch f.Type.Base {
+	case "bool":
+		b, _ := stored.(bool)
+		return fmt.Sprint(!b)
+	case "int", "bigint":
+		return fmt.Sprint(toInt64(stored) + 1)
+	case "float", "numeric":
+		return "1"
+	case "uuid":
+		return `"00000000-0000-0000-0000-000000000000"`
+	case "timestamptz":
+		return `"2000-01-01T00:00:00Z"`
+	case "jsonb":
+		return `{}`
+	default:
+		return `"__rowaccess_probe__"`
+	}
+}
+
+// accessFieldDef finds the field def for a GraphQL field name on t.
+func accessFieldDef(t ir.TableDef, gqlName string) ir.FieldDef {
+	for _, f := range t.Fields {
+		if fieldGQLName(f.Name) == gqlName {
+			return f
+		}
+	}
+	return ir.FieldDef{}
+}
+
+// accessInputFieldNames lists the update-input field names for a
+// table, the same columns updateInputColumns lists, in DSL order.
+func accessInputFieldNames(t ir.TableDef) []string {
+	var out []string
+	for _, f := range updateInputColumns(t) {
+		out = append(out, fieldGQLName(f.Name))
+	}
+	return out
+}
+
+// accessDo runs a mutation and reports whether it succeeded (no
+// errors). The stub source mutates in place, so each case builds a
+// fresh fixture.
+func accessDo(sch graphql.Schema, ctx context.Context, q string) bool {
+	res := graphql.Do(graphql.Params{Schema: sch, RequestString: q, Context: ctx})
+	return len(res.Errors) == 0
+}
+
 // accessSchema builds the GraphQL schema over accessTestDSL with the
 // given rows, permission engine and write scope, and the role-holder
 // stub. The builder gets the same write scope and role holders the
@@ -183,10 +266,105 @@ func accessField(t *testing.T, res *graphql.Result, path ...string) any {
 	return v
 }
 
+// TestRowAccess_AgreesWithWrites is the agreement test of step 9:
+// for every case and every field of the update input, membership in
+// writable is compared with the outcome of the real one-field update
+// run against a fresh fixture; the same for delete and for every
+// state id of the workflow against moves. The cases cover a grant
+// held only in a sibling group, a conditional write rule holding for
+// one stored row and failing for another, a caller with assign and
+// no write, and a ticket in a state with one edge whose guard fails.
 func TestRowAccess_AgreesWithWrites(t *testing.T) {
-	rows := accessRows()
-	eng := accessEngine(func(q permissions.Query) []permissions.Rule {
-		allow := []permissions.Rule{{Effect: permissions.EffectAllow}}
+	allow := []permissions.Rule{{Effect: permissions.EffectAllow}}
+
+	// checkRow fetches _access for one row, then for every field of
+	// the update input runs the one-field update against a fresh
+	// fixture and compares; then delete and every state id.
+	checkRow := func(t *testing.T, name string, rowsFn func() map[string][]map[string]any, eng *permissions.Engine, query, root, id, updateMut, deleteMut, defName string) {
+		t.Helper()
+		sch, _, _, expanded := accessSchema(t, rowsFn(), eng, nil)
+		ctx := accessCtx("u1")
+		res := accessQuery(t, sch, ctx, query)
+		acc := accessField(t, res, root, "_access").(map[string]any)
+		writable := map[string]bool{}
+		for _, v := range acc["writable"].([]any) {
+			writable[fmt.Sprint(v)] = true
+		}
+		def := expanded.Tables[defName]
+		fields := accessInputFieldNames(def)
+		if got := accessUpdateInputNames(t, sch, defName+"UpdateInput"); !reflect.DeepEqual(got, sortedStrings(fields)) {
+			t.Fatalf("%s: update-input field set %v, want %v", name, got, fields)
+		}
+		// One-field updates against fresh fixtures.
+		for _, fname := range fields {
+			fd := accessFieldDef(def, fname)
+			stored := map[string]any{}
+			if rows, ok := rowsFn()[defName]; ok {
+				for _, r := range rows {
+					if fmt.Sprint(r["id"]) == id {
+						stored = r
+					}
+				}
+			}
+			if fname == "stateId" {
+				// The fixture state ids are not UUIDs, so a GraphQL
+				// mutation rejects them at input validation; the real
+				// one-field update is the hook chain the mutation
+				// resolver runs. stateId is writable exactly when some
+				// other state id passes it.
+				ok := false
+				for _, st := range rowsFn()["WorkflowStates"] {
+					sid := fmt.Sprint(st["id"])
+					if sid == fmt.Sprint(stored["state_id"]) {
+						continue
+					}
+					_, _, hooks, exp := accessSchema(t, rowsFn(), eng, nil)
+					if err := hooks.RunBeforeUpdate(ctx, exp.Tables["Tickets"], id, map[string]any{"state_id": sid}); err == nil {
+						ok = true
+						break
+					}
+				}
+				if ok != writable[fname] {
+					t.Errorf("%s: field %s: writable=%v, one-field update succeeded=%v", name, fname, writable[fname], ok)
+				}
+				continue
+			}
+			lit := accessLiteral(fd, stored[fd.Name])
+			q := fmt.Sprintf(`mutation { %s(id: %q, input: { %s: %s }) { id } }`, updateMut, id, fname, lit)
+			sch2, _, _, _ := accessSchema(t, rowsFn(), eng, nil)
+			ok := accessDo(sch2, ctx, q)
+			if ok != writable[fname] {
+				t.Errorf("%s: field %s: writable=%v, one-field update succeeded=%v", name, fname, writable[fname], ok)
+			}
+		}
+		// Delete against a fresh fixture.
+		sch3, _, _, _ := accessSchema(t, rowsFn(), eng, nil)
+		if ok := accessDo(sch3, ctx, fmt.Sprintf(`mutation { %s(id: %q) }`, deleteMut, id)); ok != (acc["delete"] == true) {
+			t.Errorf("%s: delete=%v, real delete succeeded=%v", name, acc["delete"], ok)
+		}
+		// Every state id of the workflow against moves.
+		if defName == "Bugs" || defName == "Tickets" {
+			moves := map[string]bool{}
+			for _, v := range acc["moves"].([]any) {
+				moves[fmt.Sprint(v)] = true
+			}
+			for _, st := range rowsFn()["WorkflowStates"] {
+				sid := fmt.Sprint(st["id"])
+				if sid == fmt.Sprint(rowsFn()[defName][0]["state_id"]) {
+					continue // staying in the current state is not a move
+				}
+				sch4, _, hooks, exp := accessSchema(t, rowsFn(), eng, nil)
+				_ = sch4
+				err := hooks.RunBeforeUpdate(ctx, exp.Tables["Tickets"], id, map[string]any{"state_id": sid})
+				if (err == nil) != moves[sid] {
+					t.Errorf("%s: state %s: moves=%v, real move errored=%v", name, sid, moves[sid], err != nil)
+				}
+			}
+		}
+	}
+
+	// Case 1: assign + transition on bugs, no write; invoices allowed.
+	eng1 := accessEngine(func(q permissions.Query) []permissions.Rule {
 		if q.Action == "read" {
 			return allow
 		}
@@ -195,56 +373,72 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 			if q.Action == "assign" || q.Action == "transition" {
 				return allow
 			}
-			return nil // no write on bugs
+			return nil
 		case "invoices":
 			return allow
 		}
 		return nil
 	})
-	sch, src, _, _ := accessSchema(t, rows, eng, nil)
-	ctx := accessCtx("u1")
+	checkRow(t, "assign+transition bugs", func() map[string][]map[string]any { return accessRows() }, eng1,
+		`{ bugsByID(id: "t1") { _access { writable delete moves } } }`, "bugsByID", "t1", "updateBugs", "deleteBugs", "Bugs")
+	checkRow(t, "invoices allowed", func() map[string][]map[string]any { return accessRows() }, eng1,
+		`{ invoicesByID(id: "i1") { _access { writable delete moves } } }`, "invoicesByID", "i1", "updateInvoices", "deleteInvoices", "Invoices")
 
-	// The bug row: assigneeId only, no moves (transition is granted but
-	// the edge has no roles and no guard... Start admits everyone, so
-	// st-work IS a move). Assert _access first, then the writes.
-	res := accessQuery(t, sch, ctx, `{ bugsByID(id: "t1") { _access { writable delete moves } } }`)
-	acc := accessField(t, res, "bugsByID", "_access").(map[string]any)
-	if got := acc["writable"]; !reflect.DeepEqual(got, []any{"stateId", "assigneeId"}) {
-		t.Errorf("writable = %v, want [stateId assigneeId]", got)
-	}
-	if acc["delete"] != false {
-		t.Errorf("delete = %v, want false", acc["delete"])
-	}
-	if got := acc["moves"]; !reflect.DeepEqual(got, []any{"st-work"}) {
-		t.Errorf("moves = %v, want [st-work]", got)
-	}
+	// Case 2: grant held only in a sibling group (globex / g2).
+	eng2 := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "read" {
+			return allow
+		}
+		if q.ResourceType == "invoices" && q.TargetPath == "system.globex" {
+			return allow
+		}
+		return nil
+	})
+	checkRow(t, "sibling group invoice", func() map[string][]map[string]any { return accessRows() }, eng2,
+		`{ invoicesByID(id: "i2") { _access { writable delete moves } } }`, "invoicesByID", "i2", "updateInvoices", "deleteInvoices", "Invoices")
 
-	// One-field updates: assigneeId succeeds, title fails.
-	if res := graphql.Do(graphql.Params{Schema: sch, RequestString: `mutation { updateBugs(id: "t1", input: { assigneeId: "22222222-2222-2222-2222-222222222222" }) { id } }`, Context: ctx}); len(res.Errors) > 0 {
-		t.Fatalf("assigneeId update: %v", res.Errors)
+	// Case 3: conditional write (amount <= 15) — holds for i1, fails
+	// for i2. Delete carries the same condition so delete also
+	// disagrees with the unconditional allow on i2.
+	eng3 := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "write" || q.Action == "delete" {
+			return []permissions.Rule{{Effect: permissions.EffectAllow, Conditions: []byte(`{"op":"lte","ref":"row.amount","val":"15"}`)}}
+		}
+		return allow
+	})
+	checkRow(t, "conditional holds", func() map[string][]map[string]any { return accessRows() }, eng3,
+		`{ invoicesByID(id: "i1") { _access { writable delete moves } } }`, "invoicesByID", "i1", "updateInvoices", "deleteInvoices", "Invoices")
+	checkRow(t, "conditional fails", func() map[string][]map[string]any { return accessRows() }, eng3,
+		`{ invoicesByID(id: "i2") { _access { writable delete moves } } }`, "invoicesByID", "i2", "updateInvoices", "deleteInvoices", "Invoices")
+
+	// Case 4: assign only, no write, no transition.
+	eng4 := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "read" {
+			return allow
+		}
+		if q.ResourceType == "bugs" && q.Action == "assign" {
+			return allow
+		}
+		return nil
+	})
+	checkRow(t, "assign only", func() map[string][]map[string]any { return accessRows() }, eng4,
+		`{ bugsByID(id: "t1") { _access { writable delete moves } } }`, "bugsByID", "t1", "updateBugs", "deleteBugs", "Bugs")
+
+	// Case 5: one edge whose guard fails (severity must be high).
+	guardRows := func() map[string][]map[string]any {
+		r := accessRows()
+		r["WorkflowTransitions"][0]["guard"] = `v2:{"op":"eq","ref":"ticket.severity","val":"high"}`
+		return r
 	}
-	if res := graphql.Do(graphql.Params{Schema: sch, RequestString: `mutation { updateBugs(id: "t1", input: { title: "x" }) { id } }`, Context: ctx}); len(res.Errors) == 0 {
-		t.Fatal("title update unexpectedly allowed")
-	}
-	// Delete of the bug row fails.
-	if res := graphql.Do(graphql.Params{Schema: sch, RequestString: `mutation { deleteBugs(id: "t1") }`, Context: ctx}); len(res.Errors) == 0 {
-		t.Fatal("delete unexpectedly allowed")
-	}
-	// The move succeeds: the id is not a UUID, so the move is decided
-	// through the hooks, not the mutation's input validation. Run it
-	// through the hook chain the mutation resolver runs.
-	_, _, hooks, expanded := accessSchema(t, accessRows(), eng, nil)
-	// The Bugs row is read from the anchor row in the stub, so the
-	// permission hook's stored-row fetch needs the anchor copy too.
-	if err := hooks.RunBeforeUpdate(ctx, expanded.Tables["Tickets"], "t1", map[string]any{"state_id": "st-work"}); err != nil {
-		t.Fatalf("move to st-work: %v", err)
-	}
-	// From st-new there is no edge to st-ship (only st-work → st-ship).
-	if err := hooks.RunBeforeUpdate(ctx, expanded.Tables["Tickets"], "t1", map[string]any{"state_id": "st-ship"}); err == nil {
-		t.Fatal("move to st-ship unexpectedly allowed")
-	}
-	// The anchor read of the row is unchanged by the checks above.
-	_ = src
+	eng5 := accessEngine(func(q permissions.Query) []permissions.Rule { return allow })
+	checkRow(t, "guard fails", guardRows, eng5,
+		`{ bugsByID(id: "t1") { _access { writable delete moves } } }`, "bugsByID", "t1", "updateBugs", "deleteBugs", "Bugs")
+}
+
+func sortedStrings(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
 }
 
 func TestRowAccess_AssignOnlyAndSiblingGroup(t *testing.T) {
@@ -426,20 +620,47 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 		rows["Invoices"] = invs
 		return rows
 	}
-	eng := accessEngine(func(q permissions.Query) []permissions.Rule {
-		return []permissions.Rule{{Effect: permissions.EffectAllow}}
-	})
-	count := func(n int) int {
-		sch, src, _, _ := accessSchema(t, mkRows(n), eng, nil)
+	// Count permission (rule-resolution) queries and membership
+	// lookups: a list of rows of one group selecting writable and
+	// delete costs the same number of each for 10 rows as for 100
+	// when no rule is conditional.
+	type counts struct{ resolves, groups, src int }
+	count := func(n int) counts {
+		var resolves, groups int
+		eng := countingAccessEngineBuild(func(q permissions.Query) []permissions.Rule {
+			return []permissions.Rule{{Effect: permissions.EffectAllow}}
+		}, &resolves)
+		s, err := parser.Parse("access.dsl", []byte(accessTestDSL))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		src := &stubSource{rows: mkRows(n)}
+		hooks := NewHooks()
+		RegisterBuiltinHooks(s, src, hooks, WithRoleHolders(stubRoleHolders(nil)))
+		RegisterPermissionHooks(hooks, eng, newAuditRecorder(&AuditConfig{DB: &recordingAuditDB{}}), nil, src, s)
+		groupsFn := func(_ context.Context) (GroupSet, error) {
+			groups++
+			return GroupSet{Direct: []string{"g1"}, Visible: []string{"g1"}}, nil
+		}
+		sch, _, err := buildGraphQLSchemaWithGroupsAccess(s, src, nil, hooks, groupsFn, nil, nil, nil, eng, &RowAccessDeps{Scope: nil, RoleHolders: stubRoleHolders(nil)}, stubRoleHolders(nil))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
 		res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ invoices { id _access { writable delete } } }`, Context: accessCtx("u1")})
 		if len(res.Errors) > 0 {
 			t.Fatalf("n=%d: %v", n, res.Errors)
 		}
-		return len(src.log)
+		return counts{resolves: resolves, groups: groups, src: len(src.log)}
 	}
 	ten, hundred := count(10), count(100)
-	if ten != hundred {
-		t.Errorf("source queries grow with rows: 10 rows = %d, 100 rows = %d", ten, hundred)
+	if ten.resolves != hundred.resolves {
+		t.Errorf("permission queries grow with rows: 10 rows = %d resolves, 100 rows = %d", ten.resolves, hundred.resolves)
+	}
+	if ten.groups != hundred.groups {
+		t.Errorf("membership queries grow with rows: 10 rows = %d, 100 rows = %d", ten.groups, hundred.groups)
+	}
+	if ten.src != hundred.src {
+		t.Errorf("source queries grow with rows: 10 rows = %d, 100 rows = %d", ten.src, hundred.src)
 	}
 }
 
@@ -458,6 +679,35 @@ func TestRowAccess_NotSelectedNoExtraQueries(t *testing.T) {
 		if l != "list Invoices" {
 			t.Errorf("plain query ran %q", l)
 		}
+	}
+}
+
+func TestRowAccess_SubscriptionRefused(t *testing.T) {
+	// _access is left out of subscription payloads: selecting it in a
+	// subscription is a clear error, and a subscription without it is
+	// unaffected.
+	q := `subscription { invoicesEvents { eventType resourceType } }`
+	if subscriptionSelectsAccess(q, "") {
+		t.Errorf("plain subscription flagged as selecting _access")
+	}
+	withAccess := `subscription { invoicesEvents { eventType payload } }`
+	if subscriptionSelectsAccess(`subscription { invoicesEvents { _access { writable } } }`, "") != true {
+		t.Errorf("_access in a subscription not detected")
+	}
+	_ = withAccess
+	if subscriptionSelectsAccess(`query { invoices { _access { writable } } }`, "") {
+		t.Errorf("a query selecting _access flagged as a subscription")
+	}
+	// A named operation is checked only when selected.
+	doc := `query A { invoices { _access { writable } } } subscription B { invoicesEvents { eventType } }`
+	if subscriptionSelectsAccess(doc, "A") {
+		t.Errorf("query operation flagged for _access")
+	}
+	if subscriptionSelectsAccess(doc, "B") {
+		t.Errorf("subscription B flagged for _access it does not select")
+	}
+	if !strings.Contains(errAccessInSubscription.Error(), "_access") {
+		t.Errorf("subscription refusal %q does not name _access", errAccessInSubscription)
 	}
 }
 

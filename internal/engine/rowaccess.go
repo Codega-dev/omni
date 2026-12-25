@@ -3,6 +3,10 @@ package engine
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
 
 	"github.com/graphql-go/graphql"
 
@@ -69,6 +73,194 @@ var rowAccessType = graphql.NewObject(graphql.ObjectConfig{
 	}),
 })
 
+// accessDecisionCache memoises the recording-free decisions _access
+// needs for one request: the unconditional answer for a
+// (table, action, target path) triple and, when rules are conditional,
+// the answer for a (table, action, target path, stored row, patch)
+// pair. The permissions engine already caches resolved rule sets, so
+// what this adds is skipping repeated TargetPaths lookups, row reads
+// and condition builds for rows of one group in one list. It never
+// caches across requests: a fresh cache is installed per document, so
+// a row's answer always reflects the row as stored at read time.
+type accessDecisionCache struct {
+	mu       sync.Mutex
+	plain    map[string]bool
+	plainErr map[string]error
+	rows     map[string]bool
+	rowsErr  map[string]error
+	// conditional records, per (table, action), whether any resolved
+	// rule is conditional, so an unconditional action can use the
+	// plain decision for every row without reading the stored row.
+	conditional map[string]bool
+}
+
+func newAccessDecisionCache() *accessDecisionCache {
+	return &accessDecisionCache{
+		plain:       map[string]bool{},
+		plainErr:    map[string]error{},
+		rows:        map[string]bool{},
+		rowsErr:     map[string]error{},
+		conditional: map[string]bool{},
+	}
+}
+
+type accessCacheKey struct{}
+
+func accessCacheFrom(ctx context.Context) *accessDecisionCache {
+	if c, ok := ctx.Value(accessCacheKey{}).(*accessDecisionCache); ok && c != nil {
+		return c
+	}
+	return nil
+}
+
+func withAccessCache(ctx context.Context) context.Context {
+	if accessCacheFrom(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, accessCacheKey{}, newAccessDecisionCache())
+}
+
+// accessCacheByCtx shares one decision cache across the row fields of
+// a document run through graphql.Do directly (no Engine.execute to
+// install one): the cache is keyed by the request context's pointer,
+// so rows resolved under the same context share decisions while
+// distinct requests do not. Engine.execute installs its own cache
+// first, which takes precedence.
+var accessCacheByCtx sync.Map // uintptr (context pointer) -> *accessDecisionCache
+
+func accessCacheFor(ctx context.Context) context.Context {
+	if accessCacheFrom(ctx) != nil {
+		return ctx
+	}
+	// Share one decision cache and one group memo across every row
+	// field of the same document: keyed by the request context's
+	// pointer, so distinct requests never share. The memo is only
+	// installed when no Engine.execute group memo already is.
+	if v := reflect.ValueOf(ctx); v.Kind() == reflect.Pointer && !v.IsNil() {
+		c, _ := accessCacheByCtx.LoadOrStore(v.Pointer(), newAccessDecisionCache())
+		out := context.WithValue(ctx, accessCacheKey{}, c.(*accessDecisionCache))
+		if _, ok := ctx.Value(groupMemoKey{}).(*groupMemo); !ok {
+			m, _ := accessGroupsByCtx.LoadOrStore(v.Pointer(), &groupMemo{})
+			out = context.WithValue(out, groupMemoKey{}, m.(*groupMemo))
+		}
+		return out
+	}
+	return withAccessCache(ctx)
+}
+
+// authorizeWriteDecisionCached is authorizeWriteDecision through the
+// request's accessDecisionCache when one is installed; without one it
+// is authorizeWriteDecision itself.
+func authorizeWriteDecisionCached(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, action, kind string, id any, values map[string]any) (bool, error) {
+	c := accessCacheFrom(ctx)
+	if c == nil {
+		return authorizeWriteDecision(ctx, eng, scope, ds, t, action, kind, id, values)
+	}
+	return c.authorizeWrite(ctx, eng, scope, ds, t, action, kind, id, values)
+}
+
+func (c *accessDecisionCache) authorizeWrite(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, action, kind string, id any, values map[string]any) (bool, error) {
+	// Plain (row-less) decisions depend only on (table, action, target
+	// path). With no WriteScope the target path is always "", so the
+	// question is the same for every row and can be decided once. With
+	// a scope, the target path depends on the row's group, so the
+	// decision is left to authorizeWriteDecision (the permissions
+	// engine still caches the resolved rule sets per target path).
+	if scope == nil && len(values) == 0 && !c.isConditional(ctx, eng, t, action) {
+		key := t.Name + "\x00" + action + "\x00" + kind
+		c.mu.Lock()
+		if ok, seen := c.plain[key]; seen {
+			err := c.plainErr[key]
+			c.mu.Unlock()
+			return ok, err
+		}
+		c.mu.Unlock()
+		ok, err := authorizeWriteDecision(ctx, eng, scope, ds, t, action, kind, id, values)
+		c.mu.Lock()
+		c.plain[key], c.plainErr[key] = ok, err
+		c.mu.Unlock()
+		return ok, err
+	}
+	// A decision with a patch (or a conditional delete) depends on the
+	// stored row and the patch when rules are conditional; with no
+	// conditional rule resolved it is the plain decision for (table,
+	// action, target path). Either way the answer is decided once per
+	// distinct (stored row, patch) and the permissions engine caches
+	// the resolved rule sets, so rows of one group cost no more
+	// permission queries than one row. The plain reuse above only
+	// fires without a WriteScope, where the target path is always "".
+	if scope == nil && ds != nil && id != nil && c.isConditional(ctx, eng, t, action) {
+		stored, err := ds.GetByID(ctx, t, AllColumns(t), id)
+		if err != nil || stored == nil {
+			return authorizeWriteDecision(ctx, eng, scope, ds, t, action, kind, id, values)
+		}
+		// kind is part of the key: a delete (values nil) and an update
+		// of the same row are different questions.
+		key := kind + "\x00" + accessDecisionKey(t, action, stored, values)
+		c.mu.Lock()
+		if ok, seen := c.rows[key]; seen {
+			err := c.rowsErr[key]
+			c.mu.Unlock()
+			return ok, err
+		}
+		c.mu.Unlock()
+		ok, err := authorizeWriteDecision(ctx, eng, scope, ds, t, action, kind, id, values)
+		c.mu.Lock()
+		c.rows[key], c.rowsErr[key] = ok, err
+		c.mu.Unlock()
+		return ok, err
+	}
+	return authorizeWriteDecision(ctx, eng, scope, ds, t, action, kind, id, values)
+}
+
+// isConditional reports, once per (table, action) per request,
+// whether the resolved rules for the action carry a condition. The
+// permissions engine caches the resolved rule sets, so this is one
+// engine lookup per triple, not one per row.
+func (c *accessDecisionCache) isConditional(ctx context.Context, eng *permissions.Engine, t ir.TableDef, action string) bool {
+	key := t.Name + "\x00" + action
+	c.mu.Lock()
+	if v, seen := c.conditional[key]; seen {
+		c.mu.Unlock()
+		return v
+	}
+	c.mu.Unlock()
+	u, _ := auth.UserFromContext(ctx)
+	need, err := eng.HasConditionalRules(ctx, permissions.Request{UserID: u.ID, ResourceType: strings.ToLower(t.Name), Action: action, ActorKind: u.Kind})
+	if err != nil {
+		need = true // fail closed: decide per stored row
+	}
+	c.mu.Lock()
+	c.conditional[key] = need
+	c.mu.Unlock()
+	return need
+}
+
+// accessDecisionKey names one conditional decision: the table, the
+// action, and the stored row and patch values, with map keys sorted so
+// the key is stable. Only string-form values are distinguished, which
+// is enough for the row fields permission conditions read.
+func accessDecisionKey(t ir.TableDef, action string, stored, values map[string]any) string {
+	parts := []string{t.Name, action}
+	keys := make([]string, 0, len(stored))
+	for k := range stored {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		parts = append(parts, k+"="+fmt.Sprint(stored[k]))
+	}
+	keys = keys[:0]
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		parts = append(parts, "patch:"+k+"="+fmt.Sprint(values[k]))
+	}
+	return fmt.Sprint(parts)
+}
+
 // rowAccessField builds the _access field of one row type. The
 // resolver answers for the caller of the request, from the row map the
 // parent resolver returned. Each of the three sub-fields is computed
@@ -84,7 +276,7 @@ func (b *schemaBuilder) rowAccessField(t ir.TableDef) *graphql.Field {
 				return nil, fmt.Errorf("engine: _access: source is %T, not row map", p.Source)
 			}
 			id, _ := row["id"]
-			return &rowAccessResolver{ctx: p.Context, b: b, t: t, row: row, id: id}, nil
+			return &rowAccessResolver{ctx: accessCacheFor(p.Context), b: b, t: t, row: row, id: id}, nil
 		},
 	}
 }
@@ -171,7 +363,7 @@ func (r *rowAccessResolver) delete() (bool, error) {
 	if r.b.perms == nil || r.b.ds == nil {
 		return false, nil
 	}
-	ok, err := authorizeWriteDecision(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionDelete, "delete", r.id, nil)
+	ok, err := authorizeWriteDecisionCached(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionDelete, "delete", r.id, nil)
 	if err != nil {
 		return false, nil // fail closed: a check error refuses, like the write path errors
 	}
@@ -256,7 +448,7 @@ func (r *rowAccessResolver) columnWritable(f ir.FieldDef) (bool, error) {
 	if isTicketUpdateTable(r.t) {
 		return decideTicketUpdate(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, r.id, patch), nil
 	}
-	ok, err := authorizeWriteDecision(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionWrite, "update", r.id, patch)
+	ok, err := authorizeWriteDecisionCached(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionWrite, "update", r.id, patch)
 	if err != nil {
 		return false, nil
 	}
@@ -283,11 +475,20 @@ func (r *rowAccessResolver) visible() bool {
 	if !t.Directives.Scoped || r.b.groups == nil {
 		return true
 	}
+	gid, ok := r.row["group_id"]
+	if !ok && r.b.ds != nil && r.id != nil {
+		if row, err := r.b.ds.GetByID(r.ctx, t, []string{"group_id"}, r.id); err == nil && row != nil {
+			gid, ok = row["group_id"]
+		}
+	}
+	if !ok {
+		return false
+	}
 	set, err := accessGroups(r.ctx, r.b)
 	if err != nil {
 		return false
 	}
-	return contains(set.Visible, groupIDString(r.row["group_id"]))
+	return contains(set.Visible, groupIDString(gid))
 }
 
 // accessGroups resolves the caller's GroupSet for _access through the
@@ -299,7 +500,38 @@ func accessGroups(ctx context.Context, b *schemaBuilder) (GroupSet, error) {
 	if b.groups == nil {
 		return GroupSet{}, nil
 	}
-	return memoGroups(b.groups)(ctx)
+	return memoGroups(accessGroupsMemoed(b.groups))(ctx)
+}
+
+// accessGroupsMemoed wraps a GroupResolver so repeated calls under the
+// same request context share one lookup, even when the document ran
+// through graphql.Do directly (no Engine.execute to install a
+// groupMemo). The memo is keyed by the context pointer, like the
+// access decision cache, and is discarded with the request.
+var accessGroupsByCtx sync.Map // uintptr (context pointer) -> *groupMemo
+
+func accessGroupsMemoed(resolve GroupResolver) GroupResolver {
+	return func(ctx context.Context) (GroupSet, error) {
+		if _, ok := ctx.Value(groupMemoKey{}).(*groupMemo); ok {
+			return resolve(ctx) // memoGroups already wraps this
+		}
+		if v := reflect.ValueOf(ctx); v.Kind() == reflect.Pointer && !v.IsNil() {
+			m, _ := accessGroupsByCtx.LoadOrStore(v.Pointer(), &groupMemo{})
+			memo := m.(*groupMemo)
+			memo.mu.Lock()
+			defer memo.mu.Unlock()
+			if memo.done {
+				return memo.set, nil
+			}
+			set, err := resolve(ctx)
+			if err != nil {
+				return GroupSet{}, err
+			}
+			memo.set, memo.done = set, true
+			return set, nil
+		}
+		return resolve(ctx)
+	}
 }
 
 // updateInputColumns lists the columns the update input carries, in

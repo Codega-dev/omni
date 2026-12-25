@@ -454,7 +454,7 @@ func (e *Engine) execute(ctx context.Context, query string, vars map[string]any,
 		RequestString:  query,
 		VariableValues: vars,
 		OperationName:  operationName,
-		Context:        withGroupMemo(ctx, query),
+		Context:        withAccessCache(withGroupMemo(ctx, query)),
 	})
 }
 

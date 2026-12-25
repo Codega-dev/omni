@@ -592,14 +592,6 @@ func resolveAnchorTemplateID(ctx context.Context, ds DataSource, s ir.Schema, de
 	return canonicalTicketValue(row["template_id"]), nil
 }
 
-// checkTicketUpdate validates an update patch that changes state_id.
-// It returns the name of the admitting transition on success. A patch
-// that does not change the state, or a ticket table whose patch carries
-// no state_id, passes untouched. Every denial files one TicketLog
-// transition row (status denied) before it is returned.
-//
-// An accessrequests row is refused before any of the five rules apply
-// (see checkAccessRequestMove).
 // decideTicketMove is the five move rules (plus the accessrequests
 // rule) without any recording: it returns the admitting edge's name and
 // the admitting edge's guard denial ("" when no guard denied), or the
@@ -669,6 +661,14 @@ func decideTicketMove(ctx context.Context, s ir.Schema, ds DataSource, roleHolde
 	return name, "", nil
 }
 
+// checkTicketUpdate validates an update patch that changes state_id.
+// It returns the name of the admitting transition on success. A patch
+// that does not change the state, or a ticket table whose patch carries
+// no state_id, passes untouched. Every denial files one TicketLog
+// transition row (status denied) before it is returned.
+//
+// An accessrequests row is refused before any of the five rules apply
+// (see checkAccessRequestMove).
 func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHolders RoleHolderFunc, def ir.TableDef, flatKind string, flatKinds map[string]string, id any, patch map[string]any) (string, error) {
 	var stored map[string]any
 	targetID := canonicalTicketValue(patch["state_id"])
