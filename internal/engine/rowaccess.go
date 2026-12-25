@@ -3,8 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"reflect"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -146,125 +144,26 @@ func withAccessState(ctx context.Context) context.Context {
 		return ctx
 	}
 	st := &accessState{cache: newAccessDecisionCache()}
+	out := context.WithValue(ctx, accessStateKey{}, st)
 	if _, ok := ctx.Value(groupMemoKey{}).(*groupMemo); !ok {
 		st.groups = &groupMemo{}
-	}
-	return context.WithValue(ctx, accessStateKey{}, st)
-}
-
-// installAccessState returns ctx carrying st, attaching a group memo
-// to the context when one is not already present (the state's own
-// group memo, shared with the other rows of the document).
-func installAccessState(ctx context.Context, st *accessState) context.Context {
-	out := context.WithValue(ctx, accessStateKey{}, st)
-	if _, ok := ctx.Value(groupMemoKey{}).(*groupMemo); !ok && st.groups != nil {
 		out = context.WithValue(out, groupMemoKey{}, st.groups)
 	}
 	return out
-}
-
-// accessStatesByParent shares one accessState across sibling _access
-// resolvers of one document run through graphql.Do directly: each
-// row's parent resolver derives its context from the same parent
-// context, so the state's identity is that context object's address.
-// The entry is removed by a finalizer on the state itself: when the
-// request ends and the state becomes unreachable, the finalizer
-// drops the registry entry, so the registry does not leak and an
-// address recycled after the request cannot alias a live request's
-// state (the entry is gone before the address can be reused for a
-// new request's parent). A non-pointer context (context.Background/
-// TODO) has no address to key on, so it gets a fresh state per row —
-// still correct, just uncached across rows.
-var accessStatesByParent sync.Map // uintptr (context object address) -> *accessState
-
-func accessStateForParent(parent context.Context) *accessState {
-	if parent == nil {
-		return &accessState{cache: newAccessDecisionCache()}
-	}
-	v := reflect.ValueOf(parent)
-	if v.Kind() != reflect.Pointer || v.IsNil() {
-		return &accessState{cache: newAccessDecisionCache()}
-	}
-	addr := v.Pointer()
-	if got, ok := accessStatesByParent.Load(addr); ok {
-		return got.(*accessState)
-	}
-	st := &accessState{cache: newAccessDecisionCache()}
-	actual, loaded := accessStatesByParent.LoadOrStore(addr, st)
-	if loaded {
-		return actual.(*accessState)
-	}
-	// Drop the entry when the state dies. The finalizer runs on
-	// the state, so the registry never keeps a request alive; it
-	// captures only the address, never the state.
-	runtime.SetFinalizer(st, func(_ *accessState) {
-		accessStatesByParent.Delete(addr)
-	})
-	return st
 }
 
 func withAccessCache(ctx context.Context) context.Context {
 	return withAccessState(ctx)
 }
 
-// contextHead returns the root of the context chain rooted at ctx:
-// the first context whose parent is not itself a context.WithValue
-// chain. It uses reflection on the concrete context.WithValue type,
-// which the standard library does not expose, so it falls back to
-// ctx itself when the chain cannot be walked — still safe, just
-// unshared. The head's own concrete allocation is what
-// accessStateForParent keys on.
-func contextHead(ctx context.Context) (context.Context, bool) {
-	seen := map[uintptr]bool{}
-	for {
-		v := reflect.ValueOf(ctx)
-		if v.Kind() != reflect.Pointer || v.IsNil() {
-			return ctx, false
-		}
-		addr := v.Pointer()
-		if seen[addr] {
-			return ctx, false
-		}
-		seen[addr] = true
-		if v.Type().PkgPath() != "context" || v.Type().Name() != "valueCtx" {
-			return ctx, true
-		}
-		f := v.Elem().Field(0) // embedded Context
-		if f.Kind() != reflect.Interface || f.IsNil() {
-			return ctx, false
-		}
-		pctx, ok := f.Interface().(context.Context)
-		if !ok {
-			return ctx, false
-		}
-		ctx = pctx
-	}
-}
-
-// accessCacheFor returns ctx with per-request access state, sharing one
-// decision cache and one group memo across every row field of a
-// document run through graphql.Do directly (no Engine.execute to
-// install one). When ctx already carries state (Engine.execute) it is
-// reused; otherwise the state is shared by all rows whose parent
-// resolver derived from the same parent context, and distinct
-// requests never share.
+// accessCacheFor returns ctx with per-request access state. Entry
+// points that execute a GraphQL document install the state once per
+// document (Engine.execute, the test helpers), so sibling rows share
+// it. With no state installed, this row gets a fresh state for
+// itself: correct, just not shared.
 func accessCacheFor(ctx context.Context) context.Context {
 	if accessStateFrom(ctx) != nil {
 		return ctx
-	}
-	// Sibling rows all derive from the same root context through
-	// the context.WithValue chain graphql.Do builds, so they all
-	// reach the same context.Value head. Walk the chain to its
-	// head — the first context whose parent has no further
-	// context value — and key the shared state on that head.
-	// Engine.execute installs state on the head, so it short-circuits
-	// above; direct graphql.Do callers get one state per head.
-	if head, ok := contextHead(ctx); ok {
-		st := accessStateForParent(head)
-		if _, ok := head.Value(groupMemoKey{}).(*groupMemo); !ok && st.groups == nil {
-			st.groups = &groupMemo{}
-		}
-		return installAccessState(ctx, st)
 	}
 	return withAccessState(ctx)
 }
@@ -675,6 +574,7 @@ func (r *rowAccessResolver) computeWritable() ([]any, error) {
 	if r.writableDone {
 		return r.writableCache, nil
 	}
+	r.ctx = accessCacheFor(r.ctx)
 	out, err := r.writable()
 	r.writableCache, r.writableDone = out, true
 	return out, err
@@ -684,6 +584,7 @@ func (r *rowAccessResolver) computeDelete() (bool, error) {
 	if r.deleteDone {
 		return r.deleteCache, nil
 	}
+	r.ctx = accessCacheFor(r.ctx)
 	ok, err := r.delete()
 	r.deleteCache, r.deleteDone = ok, true
 	return ok, err
@@ -693,6 +594,7 @@ func (r *rowAccessResolver) computeMoves() ([]any, error) {
 	if r.movesDone {
 		return r.movesCache, nil
 	}
+	r.ctx = accessCacheFor(r.ctx)
 	out, err := r.moves()
 	r.movesCache, r.movesDone = out, true
 	return out, err
@@ -881,21 +783,7 @@ func accessGroups(ctx context.Context, b *schemaBuilder) (GroupSet, error) {
 	if b.groups == nil {
 		return GroupSet{}, nil
 	}
-	return memoGroups(accessGroupsMemoed(b.groups))(ctx)
-}
-
-// accessGroupsMemoed wraps a GroupResolver so repeated calls under the
-// same request context share one lookup. _access always installs
-// accessState (with a group memo) via accessCacheFor before resolving
-// sub-fields, so a memo is present by the time this runs; without one
-// the resolver runs directly.
-func accessGroupsMemoed(resolve GroupResolver) GroupResolver {
-	return func(ctx context.Context) (GroupSet, error) {
-		if _, ok := ctx.Value(groupMemoKey{}).(*groupMemo); ok {
-			return resolve(ctx) // memoGroups already wraps this
-		}
-		return resolve(ctx)
-	}
+	return memoGroups(b.groups)(ctx)
 }
 
 // updateInputColumns lists the columns the update input carries, in
