@@ -107,6 +107,10 @@ type Config struct {
 	// named role is ever held (unit tests without memberships). Wired by
 	// the binary to one membership query beside resolvePermissionsSQL.
 	RoleHolders RoleHolderFunc
+	// RowAccessDeps, when non-nil, carries the write-scope anchor the
+	// _access field consults so its decisions match the write path.
+	// Nil leaves _access unanchored, like a nil WriteScope.
+	RowAccessDeps *RowAccessDeps
 }
 
 // GroupSet is what the caller may see and where the caller directly
@@ -243,7 +247,7 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 	if err != nil {
 		return graphql.Schema{}, nil, nil, fmt.Errorf("build file storages: %w", err)
 	}
-	schema, allowed2, err := buildGraphQLSchemaWithGroups(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations, cfg.Permissions)
+	schema, allowed2, err := buildGraphQLSchemaWithGroupsAccess(irSchema, src, hub, hooks, cfg.Groups, storages, cfg.ExtraQueries, cfg.ExtraMutations, cfg.Permissions, cfg.RowAccessDeps, cfg.RoleHolders)
 	if err != nil {
 		return graphql.Schema{}, nil, nil, fmt.Errorf("build schema: %w", err)
 	}

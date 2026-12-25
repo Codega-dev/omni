@@ -78,22 +78,10 @@ func conditionRowsForPath(ctx context.Context, eng *permissions.Engine, ds DataS
 }
 
 // authorizeAtWithRows is authorizeAt with row states for conditional rules.
+// The decision itself is authorizeDecision; this wrapper adds the
+// recording around it (plugin record-mode observation, then a denial row).
 func authorizeAtWithRows(ctx context.Context, eng *permissions.Engine, rec *auditRecorder, action, table, targetPath string, rows []map[string]any) error {
-	u, ok := auth.UserFromContext(ctx)
-	userID := ""
-	actorKind := ""
-	if ok {
-		userID = u.ID
-		actorKind = u.Kind
-	}
-	allowed, err := eng.Authorize(ctx, permissions.Request{
-		UserID:       userID,
-		ResourceType: strings.ToLower(table),
-		Action:       action,
-		TargetPath:   targetPath,
-		ActorKind:    actorKind,
-		Rows:         rows,
-	})
+	allowed, err := authorizeDecision(ctx, eng, action, table, targetPath, rows)
 	bound := ""
 	if u, ok := auth.UserFromContext(ctx); ok {
 		bound = u.GroupBound

@@ -78,6 +78,9 @@ func validateTable(t ir.TableDef) error {
 		}
 	}
 	for i := range t.Fields {
+		if t.Fields[i].Name == "_access" || parserFieldGQLName(t.Fields[i].Name) == "_access" {
+			return fmt.Errorf("table %q: column %q would be named _access, which is reserved for the row-access field", t.Name, t.Fields[i].Name)
+		}
 		for _, v := range t.Fields[i].Validators {
 			if !knownValidateRules[v.Kind] {
 				return fmt.Errorf("table %q field %q: unknown validate rule %q", t.Name, t.Fields[i].Name, v.Kind)

@@ -600,6 +600,75 @@ func resolveAnchorTemplateID(ctx context.Context, ds DataSource, s ir.Schema, de
 //
 // An accessrequests row is refused before any of the five rules apply
 // (see checkAccessRequestMove).
+// decideTicketMove is the five move rules (plus the accessrequests
+// rule) without any recording: it returns the admitting edge's name and
+// the admitting edge's guard denial ("" when no guard denied), or the
+// denial error, and files no TicketLog row. The write path wraps it
+// with the denied-row filing; _access calls it directly. The patch must
+// already carry the target state_id.
+func decideTicketMove(ctx context.Context, s ir.Schema, ds DataSource, roleHolders RoleHolderFunc, def ir.TableDef, flatKind string, flatKinds map[string]string, id any, stored map[string]any, patch map[string]any) (string, string, error) {
+	targetID := canonicalTicketValue(patch["state_id"])
+	if targetID == "" {
+		// Clearing the state is rejected by rejectStateClear; no move
+		// is decided without a target.
+		return "", "", nil
+	}
+	if stored == nil {
+		return "", "", &moveDenied{msg: fmt.Sprintf("ticket move denied: ticket %v not found", id)}
+	}
+	if canonicalTicketValue(stored["state_id"]) == targetID {
+		return "", "", nil // not a change
+	}
+	fromID := canonicalTicketValue(stored["state_id"])
+
+	// The accessrequests rule comes first and outranks the five rules:
+	// the kind is read from the stored row, so both mutations that can
+	// carry a request (the typed updateAccessRequests and the generic
+	// updateTickets) are covered, and no edge, role or guard is read —
+	// the approval routes decide a request, not the workflow.
+	if err := checkAccessRequestMove(stored); err != nil {
+		return "", "", err
+	}
+
+	templateID, kind := ticketOwner(def, flatKind, patch, stored)
+	if templateID == "" {
+		resolved, err := resolveAnchorTemplateID(ctx, ds, s, def, flatKinds, kind, id)
+		if err != nil {
+			return "", "", &moveDenied{msg: fmt.Sprintf("ticket move denied: cannot resolve template for ticket %v: %v", id, err)}
+		}
+		if resolved != "" {
+			templateID = resolved
+		}
+	}
+	target, err := moveTargetState(ctx, ds, s, targetID)
+	if err != nil {
+		return "", "", &moveDenied{msg: fmt.Sprintf("ticket move denied (rule 1: same workflow): %v", err)}
+	}
+	if err := checkSameWorkflow(target, templateID, kind, targetID); err != nil {
+		return "", "", err
+	}
+	edges, err := moveEdges(ctx, ds, s, fromID, targetID)
+	if err != nil {
+		return "", "", &moveDenied{msg: fmt.Sprintf("ticket move denied (rule 2: edge exists): cannot read transitions: %v", err)}
+	}
+	if len(edges) == 0 {
+		var storedRow map[string]any
+		if fromID != "" {
+			storedRow, _ = ds.GetByID(ctx, s.Tables["WorkflowStates"], moveTableCols(s.Tables["WorkflowStates"], "id", "name"), fromID)
+		}
+		return "", "", &moveDenied{msg: fmt.Sprintf("ticket move denied (rule 2: edge exists): no transition runs from %q to %q",
+			stateLabel(storedRow, fromID), stateLabel(target, targetID))}
+	}
+	name, guardResult, err := checkCallerAdmitted(ctx, ds, s, def, flatKinds, id, stored, patch, edges, roleHolders)
+	if err != nil {
+		return name, guardResult, err
+	}
+	if err := checkNoTrap(target, targetID); err != nil {
+		return name, "", err
+	}
+	return name, "", nil
+}
+
 func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHolders RoleHolderFunc, def ir.TableDef, flatKind string, flatKinds map[string]string, id any, patch map[string]any) (string, error) {
 	var stored map[string]any
 	targetID := canonicalTicketValue(patch["state_id"])
@@ -628,59 +697,18 @@ func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHold
 	if err != nil {
 		return deny("", "", targetID, "", &moveDenied{msg: fmt.Sprintf("ticket move denied: cannot read ticket %v: %v", id, err)})
 	}
-	if stored == nil {
-		return deny("", "", targetID, "", &moveDenied{msg: fmt.Sprintf("ticket move denied: ticket %v not found", id)})
+	name, guardResult, err := decideTicketMove(ctx, s, ds, roleHolders, def, flatKind, flatKinds, id, stored, patch)
+	if err != nil {
+		var from string
+		if stored != nil {
+			from = canonicalTicketValue(stored["state_id"])
+		}
+		return deny(name, from, targetID, guardResult, err)
 	}
 	if canonicalTicketValue(stored["state_id"]) == targetID {
 		return "", nil // not a change
 	}
 	fromID := canonicalTicketValue(stored["state_id"])
-
-	// The accessrequests rule comes first and outranks the five rules:
-	// the kind is read from the stored row, so both mutations that can
-	// carry a request (the typed updateAccessRequests and the generic
-	// updateTickets) are covered, and no edge, role or guard is read —
-	// the approval routes decide a request, not the workflow.
-	if err := checkAccessRequestMove(stored); err != nil {
-		return deny("", fromID, targetID, "", err)
-	}
-
-	templateID, kind := ticketOwner(def, flatKind, patch, stored)
-	if templateID == "" {
-		resolved, err := resolveAnchorTemplateID(ctx, ds, s, def, flatKinds, kind, id)
-		if err != nil {
-			return deny("", fromID, targetID, "", &moveDenied{msg: fmt.Sprintf("ticket move denied: cannot resolve template for ticket %v: %v", id, err)})
-		}
-		if resolved != "" {
-			templateID = resolved
-		}
-	}
-	target, err := moveTargetState(ctx, ds, s, targetID)
-	if err != nil {
-		return deny("", fromID, targetID, "", &moveDenied{msg: fmt.Sprintf("ticket move denied (rule 1: same workflow): %v", err)})
-	}
-	if err := checkSameWorkflow(target, templateID, kind, targetID); err != nil {
-		return deny("", fromID, targetID, "", err)
-	}
-	edges, err := moveEdges(ctx, ds, s, fromID, targetID)
-	if err != nil {
-		return deny("", fromID, targetID, "", &moveDenied{msg: fmt.Sprintf("ticket move denied (rule 2: edge exists): cannot read transitions: %v", err)})
-	}
-	if len(edges) == 0 {
-		var storedRow map[string]any
-		if fromID != "" {
-			storedRow, _ = ds.GetByID(ctx, s.Tables["WorkflowStates"], moveTableCols(s.Tables["WorkflowStates"], "id", "name"), fromID)
-		}
-		return deny("", fromID, targetID, "", &moveDenied{msg: fmt.Sprintf("ticket move denied (rule 2: edge exists): no transition runs from %q to %q",
-			stateLabel(storedRow, fromID), stateLabel(target, targetID))})
-	}
-	name, guardResult, err := checkCallerAdmitted(ctx, ds, s, def, flatKinds, id, stored, patch, edges, roleHolders)
-	if err != nil {
-		return deny(name, fromID, targetID, guardResult, err)
-	}
-	if err := checkNoTrap(target, targetID); err != nil {
-		return deny(name, fromID, targetID, "", err)
-	}
 	// Hand the checked state to the write path the way planReparent
 	// hands a subtree move: the resolver pops it and the anchor UPDATE
 	// carries AND state_id = <checked id>. The transition name rides

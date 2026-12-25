@@ -296,3 +296,64 @@ func validateRolePermissionAction(input map[string]any) error {
 func authorizeAt(ctx context.Context, eng *permissions.Engine, rec *auditRecorder, action, table, targetPath string) error {
 	return authorizeAtWithRows(ctx, eng, rec, action, table, targetPath, nil)
 }
+
+// authorizeDecision is the recording-free core of authorizeAtWithRows:
+// it reports whether the engine allows (action, table, targetPath) for
+// the caller in ctx, judged against rows (nil for a row-less question).
+// The write path calls it through authorizeAtWithRows, which records a
+// denial (and the plugin record-mode observation) around the decision;
+// _access calls it directly so asking records nothing. An error means
+// the check itself failed — the write path errors, _access fails closed.
+func authorizeDecision(ctx context.Context, eng *permissions.Engine, action, table, targetPath string, rows []map[string]any) (bool, error) {
+	u, ok := auth.UserFromContext(ctx)
+	userID, actorKind := "", ""
+	if ok {
+		userID, actorKind = u.ID, u.Kind
+	}
+	return eng.Authorize(ctx, permissions.Request{
+		UserID:       userID,
+		ResourceType: strings.ToLower(table),
+		Action:       action,
+		TargetPath:   targetPath,
+		ActorKind:    actorKind,
+		Rows:         rows,
+	})
+}
+
+// authorizeWriteDecision is authorizeWriteCond's recording-free core:
+// the decision a write of action on t at id/values would get, without
+// recording a denial and without the TicketLog side effect. It mirrors
+// authorizeWriteCond's path resolution (WriteScope TargetPaths, falling
+// back to the table-level check) and its conditional-rule row building.
+func authorizeWriteDecision(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, action, kind string, id any, values map[string]any) (bool, error) {
+	if scope == nil {
+		rows, err := conditionRowsFor(ctx, eng, ds, t, action, kind, id, values)
+		if err != nil {
+			return false, err
+		}
+		return authorizeDecision(ctx, eng, action, t.Name, "", rows)
+	}
+	lt := strings.ToLower(t.Name)
+	paths, err := scope.TargetPaths(ctx, lt, id, values)
+	if err != nil {
+		return false, err
+	}
+	if len(paths) == 0 {
+		rows, err := conditionRowsFor(ctx, eng, ds, t, action, kind, id, values)
+		if err != nil {
+			return false, err
+		}
+		return authorizeDecision(ctx, eng, action, t.Name, "", rows)
+	}
+	for _, p := range paths {
+		rows, err := conditionRowsForPath(ctx, eng, ds, t, action, kind, p, id, values)
+		if err != nil {
+			return false, err
+		}
+		ok, err := authorizeDecision(ctx, eng, action, t.Name, p, rows)
+		if err != nil || !ok {
+			return ok, err
+		}
+	}
+	return true, nil
+}

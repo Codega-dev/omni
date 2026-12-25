@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,6 +102,7 @@ func TicketUpdateRequiredActions(patch map[string]any, stored map[string]any) (t
 // the anchor). Creates stay write-only and never reach here. A denial is
 // recorded by authorize itself; a denied state move additionally lands in
 // TicketLog with status denied (best-effort, never masking the denial).
+// The decision itself is decideTicketUpdate, which _access calls directly.
 func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *auditRecorder, scope WriteScope, s ir.Schema, ds DataSource, t ir.TableDef, id any, patch map[string]any) error {
 	var stored map[string]any
 	if ds != nil && id != nil {
@@ -111,7 +111,6 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 		}
 	}
 	ticketActions, needsWrite := TicketUpdateRequiredActions(patch, stored)
-	resource := strings.ToLower(t.Name)
 	var required []string
 	if needsWrite {
 		required = append(required, permissions.ActionWrite)
@@ -135,8 +134,33 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 			return err
 		}
 	}
-	_ = resource
 	return nil
+}
+
+// decideTicketUpdate is the recording-free decision behind
+// authorizeTicketUpdate: every required action of the patch against the
+// stored row must be granted. It records no denial and files no
+// TicketLog row, so _access can ask it without side effects.
+func decideTicketUpdate(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, id any, patch map[string]any) bool {
+	var stored map[string]any
+	if ds != nil && id != nil {
+		if row, err := ds.GetByID(ctx, t, AllColumns(t), id); err == nil {
+			stored = row
+		}
+	}
+	ticketActions, needsWrite := TicketUpdateRequiredActions(patch, stored)
+	var required []string
+	if needsWrite {
+		required = append(required, permissions.ActionWrite)
+	}
+	required = append(required, ticketActions...)
+	for _, action := range required {
+		ok, err := authorizeWriteDecision(ctx, eng, scope, ds, t, action, "update", id, patch)
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ticketMoveOutcome is what one decided ticket move files in TicketLog:
