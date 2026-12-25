@@ -1079,6 +1079,11 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
+	// /access/add-people: add members and invites in one call, behind the
+	// ordinary authenticator (see accessaddpeople.go).
+	http.Handle("/access/add-people", obs.HTTPMiddleware("access-add-people",
+		authenticator.Middleware(rateLimit(limiter,
+			addPeopleHandler(pool, addPeopleAuthorize(permEngine), pool)))))
 	// /apps/publish: the web app publish route — a version of the
 	// group's app goes live: its confirmed files are copied into
 	// OMNI_APPS_DIR, the live pointer flips in one transaction, the
