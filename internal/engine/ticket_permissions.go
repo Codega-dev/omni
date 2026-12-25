@@ -148,14 +148,22 @@ func decideTicketUpdate(ctx context.Context, eng *permissions.Engine, scope Writ
 			stored = row
 		}
 	}
+	return decideTicketUpdateWithStored(ctx, eng, scope, ds, t, id, patch, stored)
+}
+
+func decideTicketUpdateWithStored(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, id any, patch map[string]any, stored map[string]any) bool {
 	ticketActions, needsWrite := TicketUpdateRequiredActions(patch, stored)
 	var required []string
 	if needsWrite {
 		required = append(required, permissions.ActionWrite)
 	}
 	required = append(required, ticketActions...)
+	var groupID any
+	if stored != nil {
+		groupID = stored["group_id"]
+	}
 	for _, action := range required {
-		ok, err := authorizeWriteDecisionCached(ctx, eng, scope, ds, t, action, "update", id, patch)
+		ok, err := authorizeWriteDecisionCachedForRow(ctx, eng, scope, ds, t, action, "update", id, patch, groupID)
 		if err != nil || !ok {
 			return false
 		}

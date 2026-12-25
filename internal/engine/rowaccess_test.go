@@ -106,6 +106,47 @@ func countingAccessEngineBuild(fn func(q permissions.Query) []permissions.Rule, 
 	})
 }
 
+// accessGroupScope is a non-nil WriteScope for _access tests: it
+// anchors every table at the path of the row's group (system.acme
+// for g1, system.globex for g2), exactly the anchoring production
+// wires in cmd/omni, so the count and sibling-group tests exercise
+// the scoped path. It counts calls so the count test can assert the
+// anchor lookup does not grow with the rows.
+type accessGroupScope struct {
+	ds *stubSource
+	n  *int
+}
+
+func (s accessGroupScope) TargetPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
+	if s.n != nil {
+		*s.n++
+	}
+	if id != nil && s.ds != nil {
+		for _, t := range []string{"Invoices", "Bugs", "Tickets", "Groups"} {
+			for _, row := range s.ds.rows[t] {
+				if fmt.Sprint(row["id"]) == fmt.Sprint(id) {
+					switch row["group_id"] {
+					case "g1":
+						return []string{"system.acme"}, nil
+					case "g2":
+						return []string{"system.globex"}, nil
+					}
+					return []string{"system"}, nil
+				}
+			}
+		}
+	}
+	if g, ok := values["group_id"]; ok && g != nil {
+		switch fmt.Sprint(g) {
+		case "g1":
+			return []string{"system.acme"}, nil
+		case "g2":
+			return []string{"system.globex"}, nil
+		}
+	}
+	return nil, nil
+}
+
 // accessUpdateInputNames returns the field names of the update input
 // for the given GraphQL input type name, parsed from the schema's
 // printed form through the AST of a selection over it.
@@ -194,6 +235,13 @@ func accessSchemaWithAudit(t *testing.T, rows map[string][]map[string]any, eng *
 		t.Fatalf("parse: %v", err)
 	}
 	src := &stubSource{rows: rows}
+	if scope == nil {
+		// Default to the group-anchored scope production wires, so
+		// _access and the writes decide at the row's group unless a
+		// case passes its own scope. A nil-scope case passes a
+		// non-nil empty scope explicitly.
+		scope = accessGroupScope{ds: src}
+	}
 	hooks := NewHooks()
 	RegisterBuiltinHooks(s, src, hooks, WithRoleHolders(stubRoleHolders(nil)))
 	if eng != nil {
@@ -485,6 +533,61 @@ func TestRowAccess_AssignOnlyAndSiblingGroup(t *testing.T) {
 	}
 }
 
+func TestRowAccess_SiblingGrantAnchored(t *testing.T) {
+	// The globex grant exists, but only at system.globex: with the
+	// group-anchored scope the write path anchors i2 at
+	// system.globex, so the grant matches the anchor — and _access
+	// must still refuse, because the caller is not in g2's Visible
+	// set. Without the scope the anchor is empty and the grant
+	// never matches, so this case would pass trivially; here the
+	// scope is non-nil and the grant really reaches the anchor.
+	eng := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "read" {
+			return []permissions.Rule{{Effect: permissions.EffectAllow}}
+		}
+		if q.ResourceType == "invoices" && q.TargetPath == "system.globex" {
+			return []permissions.Rule{{Effect: permissions.EffectAllow}}
+		}
+		return nil
+	})
+	sch, _, _, _ := accessSchema(t, accessRows(), eng, nil)
+	ctx := accessCtx("u1")
+	res := accessQuery(t, sch, ctx, `{ invoicesByID(id: "i2") { _access { writable delete moves } } }`)
+	acc := accessField(t, res, "invoicesByID", "_access").(map[string]any)
+	if got := acc["writable"]; !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("sibling-anchored writable = %v, want []", got)
+	}
+	if acc["delete"] != false {
+		t.Errorf("sibling-anchored delete = %v, want false", acc["delete"])
+	}
+	if got := acc["moves"]; !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("sibling-anchored moves = %v, want []", got)
+	}
+	// The real one-field update of i2 is refused too (the hook
+	// chain anchors at system.globex and the caller is not in g2).
+	sch2, _, _, _ := accessSchema(t, accessRows(), eng, nil)
+	if accessDo(sch2, ctx, `mutation { updateInvoices(id: "i2", input: { amount: 21 }) { id } }`) {
+		t.Error("one-field update of sibling-group row succeeded, want refused")
+	}
+	// And a grant at the caller's own group would allow i1, proving
+	// the anchor distinguishes groups rather than denying all.
+	engOwn := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "read" {
+			return []permissions.Rule{{Effect: permissions.EffectAllow}}
+		}
+		if q.ResourceType == "invoices" && q.TargetPath == "system.acme" {
+			return []permissions.Rule{{Effect: permissions.EffectAllow}}
+		}
+		return nil
+	})
+	sch3, _, _, _ := accessSchema(t, accessRows(), engOwn, nil)
+	res = accessQuery(t, sch3, ctx, `{ invoicesByID(id: "i1") { _access { writable delete } } }`)
+	acc = accessField(t, res, "invoicesByID", "_access").(map[string]any)
+	if got := acc["writable"]; !reflect.DeepEqual(got, []any{"groupId", "amount"}) {
+		t.Errorf("own-group writable = %v, want [groupId amount]", got)
+	}
+}
+
 func TestRowAccess_Shape(t *testing.T) {
 	rows := accessRows()
 	sch, _, _, expanded := accessSchema(t, rows, nil, nil)
@@ -620,13 +723,15 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 		rows["Invoices"] = invs
 		return rows
 	}
-	// Count permission (rule-resolution) queries and membership
-	// lookups: a list of rows of one group selecting writable and
-	// delete costs the same number of each for 10 rows as for 100
-	// when no rule is conditional.
-	type counts struct{ resolves, groups, src int }
+	// Count permission (rule-resolution) queries, membership
+	// lookups and anchor (TargetPaths) calls: a list of rows of one
+	// group selecting writable and delete costs the same number of
+	// each for 10 rows as for 100 when no rule is conditional. The
+	// scope is non-nil, as production wires it, so the anchor
+	// lookup is exercised, not skipped.
+	type counts struct{ resolves, groups, src, anchors int }
 	count := func(n int) counts {
-		var resolves, groups int
+		var resolves, groups, anchors int
 		eng := countingAccessEngineBuild(func(q permissions.Query) []permissions.Rule {
 			return []permissions.Rule{{Effect: permissions.EffectAllow}}
 		}, &resolves)
@@ -635,14 +740,15 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 			t.Fatalf("parse: %v", err)
 		}
 		src := &stubSource{rows: mkRows(n)}
+		scope := accessGroupScope{ds: src, n: &anchors}
 		hooks := NewHooks()
 		RegisterBuiltinHooks(s, src, hooks, WithRoleHolders(stubRoleHolders(nil)))
-		RegisterPermissionHooks(hooks, eng, newAuditRecorder(&AuditConfig{DB: &recordingAuditDB{}}), nil, src, s)
+		RegisterPermissionHooks(hooks, eng, newAuditRecorder(&AuditConfig{DB: &recordingAuditDB{}}), scope, src, s)
 		groupsFn := func(_ context.Context) (GroupSet, error) {
 			groups++
 			return GroupSet{Direct: []string{"g1"}, Visible: []string{"g1"}}, nil
 		}
-		sch, _, err := buildGraphQLSchemaWithGroupsAccess(s, src, nil, hooks, groupsFn, nil, nil, nil, eng, &RowAccessDeps{Scope: nil, RoleHolders: stubRoleHolders(nil)}, stubRoleHolders(nil))
+		sch, _, err := buildGraphQLSchemaWithGroupsAccess(s, src, nil, hooks, groupsFn, nil, nil, nil, eng, &RowAccessDeps{Scope: scope, RoleHolders: stubRoleHolders(nil)}, stubRoleHolders(nil))
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
@@ -650,7 +756,7 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 		if len(res.Errors) > 0 {
 			t.Fatalf("n=%d: %v", n, res.Errors)
 		}
-		return counts{resolves: resolves, groups: groups, src: len(src.log)}
+		return counts{resolves: resolves, groups: groups, src: len(src.log), anchors: anchors}
 	}
 	ten, hundred := count(10), count(100)
 	if ten.resolves != hundred.resolves {
@@ -661,6 +767,9 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 	}
 	if ten.src != hundred.src {
 		t.Errorf("source queries grow with rows: 10 rows = %d, 100 rows = %d", ten.src, hundred.src)
+	}
+	if ten.anchors != hundred.anchors {
+		t.Errorf("anchor (TargetPaths) queries grow with rows: 10 rows = %d, 100 rows = %d", ten.anchors, hundred.anchors)
 	}
 }
 
@@ -723,5 +832,25 @@ table Things {
 	}
 	if !strings.Contains(err.Error(), "_access") {
 		t.Errorf("refusal %q does not name the column", err.Error())
+	}
+}
+
+func TestAccessState_SharedAcrossSiblingRows(t *testing.T) {
+	// Two _access fields resolved from the same parent context
+	// (as two rows of one list) share one accessState, so the
+	// second row reuses the first row's decision cache.
+	ctx := accessCtx("u1")
+	a := accessCacheFor(ctx)
+	b := accessCacheFor(ctx)
+	if accessStateFrom(a) == nil || accessStateFrom(b) == nil {
+		t.Fatal("accessCacheFor installed no state")
+	}
+	if accessStateFrom(a) != accessStateFrom(b) {
+		t.Error("sibling _access fields got different accessState values")
+	}
+	// A distinct request context gets a distinct state.
+	c := accessCacheFor(accessCtx("u1"))
+	if accessStateFrom(c) == accessStateFrom(a) {
+		t.Error("distinct request contexts share an accessState")
 	}
 }
