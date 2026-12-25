@@ -14,7 +14,6 @@ this file is safe to commit.
 | `B2_FILES_KEY_ID` / `B2_FILES_APP_KEY` | `secrets.env` | server (file storage) | yes |
 | `B2_BACKUP_KEY_ID` / `B2_BACKUP_APP_KEY` | `backup.env` | backup agent, cert hook | yes |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | `secrets.env` | server (SSO) | if SSO |
-| `MCI_CHAT_TOKEN` | `secrets.env` (appended, optional) | server (chat bridge) | no |
 | `SERVER_SECRETS_KEY` | `secrets.env` (appended) | server (seals the `server_secrets` rows) | yes, `omni deploy` refuses without it: otherwise every database backup holds the JWT key and admin token in plaintext. 32 random bytes, base64 (`openssl rand -base64 32`). Losing it after rows are sealed stops a restored server from booting, so keep it only in Doppler, never beside the backups. |
 | `COMMS_SMTP_PASSWORD` | `comms-plugin.secrets` | comms plugin | if SMTP auth |
 | `COMMS_IMAP_PASSWORD` | `comms-plugin.secrets` | comms plugin | if IMAP |

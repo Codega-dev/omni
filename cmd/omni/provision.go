@@ -269,15 +269,10 @@ func ensureSecrets(ctx context.Context) (map[string]string, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// MCI_CHAT_TOKEN is consumed by the server process itself (see
-	// chatbridge.go) but is optional: without it the chat bridge simply
-	// offers no upstream auth. A missing key must never fail provisioning,
-	// so it is appended only when present.
 	// SERVER_SECRETS_KEY seals the server_secrets rows (the JWT key) so a
 	// database backup alone yields no usable secret
 	// (serversecrets.go). Optional: without it the row stays plaintext.
 	if err := appendEnvKeysOptional("/etc/omni/secrets.env", 0o600, s, []kv{
-		{"MCI_CHAT_TOKEN", "MCI_CHAT_TOKEN"},
 		{"SERVER_SECRETS_KEY", "SERVER_SECRETS_KEY"},
 	}); err != nil {
 		return nil, err

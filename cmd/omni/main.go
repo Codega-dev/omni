@@ -1323,6 +1323,10 @@ func main() {
 		// publish. Stopping part way is safe to repeat, but reads as a
 		// failure.
 		"wiki.draft.publish": 2 * time.Minute,
+		// chat.openai.completions: a non-streamed completion waits for
+		// the whole answer, so it gets a 10-minute budget. The other
+		// chat.openai.* handlers keep the default.
+		"chat.openai.completions": 10 * time.Minute,
 	}
 	pluginShim.EnrichQuota = func(ctx context.Context, userID string, groupIDs []string) (pluginproto.Quota, pluginproto.Quota, error) {
 		return enrichQuota(ctx, pool, userID, groupIDs)
@@ -1440,16 +1444,15 @@ func main() {
 	http.Handle("/mcp", obs.HTTPMiddleware("mcp", mcpChain))
 
 	// /v1/chat/completions + /v1/models: the OpenAI-compatible chat bridge
-	// to mci's harness (see chatbridge.go). Authenticated like /query so the
-	// same API-key/JWT identity flows, but deliberately outside the query
-	// rate limiter: a harness turn runs for minutes, and the limiter charges
-	// a request's whole duration with a 30s hard timeout — meaningless here.
-	// The mci credential stays server-side (Secrets.MCIChatToken); the client
-	// presents only its omni credential.
+	// (see chatbridge.go), relayed to the chat plugin through pluginShim.
+	// Authenticated like /query so the same API-key/JWT identity flows,
+	// but deliberately outside the query rate limiter: a completion runs
+	// for minutes, and the limiter charges a request's whole duration
+	// with a 30s hard timeout — meaningless here.
 	http.Handle("/v1/chat/completions", obs.HTTPMiddleware("chat",
-		authenticator.Middleware(chatBridgeHandler(cfg, secrets.MCIChatToken))))
+		authenticator.Middleware(chatBridgeHandler(chatBridgeCall(pluginShim)))))
 	http.Handle("/v1/models", obs.HTTPMiddleware("chat-models",
-		authenticator.Middleware(chatModelsHandler(cfg, secrets.MCIChatToken))))
+		authenticator.Middleware(chatModelsHandler(chatBridgeCall(pluginShim)))))
 
 	// Dev-only: serve any LocalStorage-backed file blocks. Each handler
 	// already verifies the HMAC signature on its presigned URLs, so it
