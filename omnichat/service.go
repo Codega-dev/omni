@@ -31,6 +31,8 @@ type Service struct {
 }
 
 // NewService returns a Service for cfg.
+var _ inputs.ChatService = (*Service)(nil)
+
 func NewService(cfg Config) *Service {
 	client := llmchat.NewClient(cfg.base() + "/v1")
 	client.SetBearer(cfg.Bearer)

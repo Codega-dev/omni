@@ -62,9 +62,13 @@ server.
   streaming, with an error saying to stop the reply first.
 - `Load(ctx, id)` — returns a `History`: `Messages` is the
   conversation as the model must be sent it (user, assistant with
-  tool calls, tool, in thread order), and `Rows` is what the Chat
-  shows (person, assistant, thinking and tool rows in thread
-  order, a tool row's `Meta["status"]` from its outcome).
+  tool calls, tool, in thread order), built with the plugin's
+  matching rule: streaming rows, error rows (whatever their text),
+  and stopped rows with empty text are left out, and a stopped row
+  with text stays as an assistant message. `Rows` is what the Chat
+  shows (person, assistant, thinking, system and tool rows in
+  thread order, a tool row's `Meta["status"]` from its outcome),
+  and may keep error and stopped rows for display.
 
 `Conversation` is `{ID, Title, OpenScope, TabOrder}`.
 

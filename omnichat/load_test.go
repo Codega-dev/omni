@@ -69,6 +69,62 @@ func TestLoadThread(t *testing.T) {
 	}
 }
 
+func TestLoadSkipsErrorAndEmptyStopped(t *testing.T) {
+	f := newFake()
+	f.onQuery("ticketComments(filter", func(vars map[string]any, into any) error {
+		out := &struct {
+			Rows []map[string]any `json:"ticketComments"`
+		}{Rows: []map[string]any{
+			{"id": "m1", "body": "first", "createdAt": "2026-01-01T00:00:01Z"},
+			{"id": "m2", "body": "failed reply", "createdAt": "2026-01-01T00:00:02Z"},
+			{"id": "m3", "body": "second", "createdAt": "2026-01-01T00:00:03Z"},
+			{"id": "m4", "body": "  ", "createdAt": "2026-01-01T00:00:04Z"},
+			{"id": "m5", "body": "third", "createdAt": "2026-01-01T00:00:05Z"},
+			{"id": "m6", "body": "partial", "createdAt": "2026-01-01T00:00:06Z"},
+			{"id": "m7", "body": "fourth", "createdAt": "2026-01-01T00:00:07Z"},
+		}}
+		return json.Unmarshal(mustJSON(t, out), into)
+	})
+	f.onQuery("ticketCommentTurns(filter", func(vars map[string]any, into any) error {
+		out := &struct {
+			Rows []map[string]any `json:"ticketCommentTurns"`
+		}{Rows: []map[string]any{
+			{"id": "tr1", "commentId": "m1", "turn": 1, "role": "user", "status": "done"},
+			{"id": "tr2", "commentId": "m2", "turn": 2, "role": "assistant", "status": "error"},
+			{"id": "tr3", "commentId": "m3", "turn": 3, "role": "user", "status": "done"},
+			{"id": "tr4", "commentId": "m4", "turn": 4, "role": "assistant", "status": "stopped"},
+			{"id": "tr5", "commentId": "m5", "turn": 5, "role": "user", "status": "done"},
+			{"id": "tr6", "commentId": "m6", "turn": 6, "role": "assistant", "status": "stopped"},
+			{"id": "tr7", "commentId": "m7", "turn": 7, "role": "user", "status": "done"},
+		}}
+		return json.Unmarshal(mustJSON(t, out), into)
+	})
+	h, err := NewStore(Config{Transport: f}).Load(context.Background(), "c1")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantRoles := []string{"user", "user", "user", "assistant", "user"}
+	if len(h.Messages) != len(wantRoles) {
+		t.Fatalf("Messages = %+v, want %d", h.Messages, len(wantRoles))
+	}
+	for i, want := range wantRoles {
+		if h.Messages[i].Role != want {
+			t.Fatalf("Messages roles = %v, want %v", h.Messages, wantRoles)
+		}
+	}
+	if h.Messages[3].Content != "partial" {
+		t.Fatalf("stopped message = %q, want partial", h.Messages[3].Content)
+	}
+	// Rows still shows the display rows: the error row with text and the
+	// stopped rows.
+	if len(h.Rows) != 7 {
+		t.Fatalf("Rows = %+v, want 7 display rows", h.Rows)
+	}
+	if h.Rows[1].Text != "failed reply" || h.Rows[5].Text != "partial" {
+		t.Fatalf("Rows = %+v, want error and stopped rows kept", h.Rows)
+	}
+}
+
 func TestFiledIDs(t *testing.T) {
 	cases := []struct {
 		text, want string

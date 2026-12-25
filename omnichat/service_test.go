@@ -203,6 +203,73 @@ func TestServiceOpenThenRespond(t *testing.T) {
 	}
 }
 
+// TestServiceOpenThenRespondSkipsBadRows: Open on a thread with an error
+// row and an empty stopped row, then Respond, sends the stored messages
+// the plugin's savedRoles rule accepts plus the new user message.
+func TestServiceOpenThenRespondSkipsBadRows(t *testing.T) {
+	cs := newChatServer(t)
+	defer cs.srv.Close()
+	f, _ := serviceTransport(t)
+	f.onQuery("ticketComments(filter", func(vars map[string]any, into any) error {
+		out := &struct {
+			Rows []map[string]any `json:"ticketComments"`
+		}{Rows: []map[string]any{
+			{"id": "m1", "body": "first", "createdAt": "2026-01-01T00:00:01Z"},
+			{"id": "m2", "body": "failed reply", "createdAt": "2026-01-01T00:00:02Z"},
+			{"id": "m3", "body": "second", "createdAt": "2026-01-01T00:00:03Z"},
+			{"id": "m4", "body": "", "createdAt": "2026-01-01T00:00:04Z"},
+			{"id": "m5", "body": "third", "createdAt": "2026-01-01T00:00:05Z"},
+			{"id": "m6", "body": "partial", "createdAt": "2026-01-01T00:00:06Z"},
+			{"id": "m7", "body": "fourth", "createdAt": "2026-01-01T00:00:07Z"},
+		}}
+		return json.Unmarshal(mustJSON(t, out), into)
+	})
+	f.onQuery("ticketCommentTurns(filter", func(vars map[string]any, into any) error {
+		out := &struct {
+			Rows []map[string]any `json:"ticketCommentTurns"`
+		}{Rows: []map[string]any{
+			{"id": "tr1", "commentId": "m1", "turn": 1, "role": "user", "status": "done"},
+			{"id": "tr2", "commentId": "m2", "turn": 2, "role": "assistant", "status": "error"},
+			{"id": "tr3", "commentId": "m3", "turn": 3, "role": "user", "status": "done"},
+			{"id": "tr4", "commentId": "m4", "turn": 4, "role": "assistant", "status": "stopped"},
+			{"id": "tr5", "commentId": "m5", "turn": 5, "role": "user", "status": "done"},
+			{"id": "tr6", "commentId": "m6", "turn": 6, "role": "assistant", "status": "stopped"},
+			{"id": "tr7", "commentId": "m7", "turn": 7, "role": "user", "status": "done"},
+		}}
+		return json.Unmarshal(mustJSON(t, out), into)
+	})
+	svc := NewService(Config{Origin: cs.srv.URL, Transport: f})
+	if _, err := svc.Open(context.Background(), "conv-9"); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := respond(t, svc, "new question"); err != nil {
+		t.Fatalf("Respond: %v", err)
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if len(cs.bodies) != 1 {
+		t.Fatalf("requests = %d, want 1", len(cs.bodies))
+	}
+	var req struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(cs.bodies[0], &req); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	want := []string{"user", "user", "user", "assistant", "user", "user"}
+	if len(req.Messages) != len(want) {
+		t.Fatalf("request messages = %+v, want roles %v", req.Messages, want)
+	}
+	for i, w := range want {
+		if req.Messages[i].Role != w {
+			t.Fatalf("request message %d role = %q, want %q (all %+v)", i, req.Messages[i].Role, w, req.Messages)
+		}
+	}
+}
+
 func TestServiceStopNoConversation(t *testing.T) {
 	f, _ := serviceTransport(t)
 	svc := NewService(Config{Origin: "http://omni", Transport: f})

@@ -137,7 +137,7 @@ func waitTurnDone(t *testing.T, ft *fakeTickets, ticketID string, wantStatus str
 func TestConvFirstRequestSaves(t *testing.T) {
 	up := &convUpstream{script: []string{
 		`{"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}`,
-		`{"choices":[{"delta":{"content":" there"},"finish_reason":null}],"usage":{"prompt_tokens":11,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":2}}}`,
+		`{"choices":[{"delta":{"content":" there"},"finish_reason":null}],"usage":{"prompt_tokens":1000000,"completion_tokens":500000,"prompt_tokens_details":{"cached_tokens":200000}}}`,
 	}}
 	cfg := Config{Default: Seat{InputPricePerMillion: 2, OutputPricePerMillion: 4}, TurnTimeoutSecs: 10}
 	srv, ft, _ := newConvServer(t, up, cfg)
@@ -162,12 +162,13 @@ func TestConvFirstRequestSaves(t *testing.T) {
 	if len(turns) != 2 || turns[0].Role != "user" || turns[1].Role != "assistant" || turns[1].Status != "done" {
 		t.Fatalf("turns = %+v", turns)
 	}
-	if turns[1].Model != "m1" || turns[1].InputTokens != 11 || turns[1].OutputTokens != 5 {
+	if turns[1].Model != "m1" || turns[1].InputTokens != 1000000 || turns[1].OutputTokens != 500000 {
 		t.Errorf("assistant turn = %+v", turns[1])
 	}
-	// (11-2)*2 + 2*2 + 5*4 = 18+4+20 = 42 per million => 0 cents rounded.
-	if turns[1].CostCents != 0 {
-		t.Errorf("cost = %d, want 0 (tiny usage rounds to zero)", turns[1].CostCents)
+	// (1_000_000-200_000)*2 + 200_000*2 + 500_000*4 = 4_000_000 / 1e6
+	// = $4.00 => 400 cents.
+	if turns[1].CostCents != 400 {
+		t.Errorf("cost = %d, want 400", turns[1].CostCents)
 	}
 	if comments[1].Body != "Hello there" {
 		t.Errorf("reply body = %q", comments[1].Body)
@@ -576,11 +577,21 @@ func TestConvStoppedEmptySkipped(t *testing.T) {
 	})
 	// The stopped row's body must be empty for the skip to apply; if a
 	// draft landed, this test's premise fails loudly.
-	for _, tr := range ft.turnsSnapshot() {
-		if tr.Role == "assistant" && tr.Status == "stopped" {
-			if c := ft.commentsSnapshot(); len(c) > 0 {
-				_ = c
+	{
+		comments := ft.commentsSnapshot()
+		found := false
+		for _, tr := range ft.turnsSnapshot() {
+			if tr.Role == "assistant" && tr.Status == "stopped" {
+				found = true
+				for _, c := range comments {
+					if c.ID == tr.CommentID && strings.TrimSpace(c.Body) != "" {
+						t.Fatalf("stopped row body = %q, want empty", c.Body)
+					}
+				}
 			}
+		}
+		if !found {
+			t.Fatal("no stopped assistant row")
 		}
 	}
 	up.mu.Lock()
