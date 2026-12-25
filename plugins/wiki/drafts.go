@@ -162,10 +162,10 @@ func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if err := s.needDrafts(); err != nil {
+		return nil, err
 	}
-	infos, err := s.gate.Drafts(ctx)
+	infos, err := s.draftRows(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: list drafts: %w", err)
 	}
@@ -209,7 +209,7 @@ func baseRow(d backend.DraftRow) draftRow {
 // recorded on the row, never returned.
 func (s *server) rowOf(ctx context.Context, d backend.DraftRow) draftRow {
 	row := baseRow(d)
-	ch, err := s.gate.Changes(ctx, d.ID)
+	ch, err := s.changes(ctx, d.ID)
 	if err != nil {
 		row.Error = fmt.Sprintf("changes: %v", err)
 		return row
@@ -350,7 +350,7 @@ func (s *server) requestID(ctx context.Context, d backend.DraftRow) (string, err
 	if ok && d.MetaVersion != "" && r.version == d.MetaVersion {
 		return r.id, nil
 	}
-	st, err := s.gate.ReadMeta(ctx, d.ID)
+	st, err := s.readMeta(ctx, d.ID)
 	if err != nil {
 		return "", err
 	}
@@ -420,10 +420,10 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if err := s.needDrafts(); err != nil {
+		return nil, err
 	}
-	infos, err := s.gate.Drafts(ctx)
+	infos, err := s.draftRows(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: draft %s: %w", draft, err)
 	}
@@ -437,7 +437,7 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 		return nil, fmt.Errorf("wiki: unknown draft %q", draft)
 	}
 	out := draftDetailsOut{draftRow: baseRow(*info), Changes: []changeOut{}, Diagnostics: []validate.FileResult{}}
-	if ch, err := s.gate.Changes(ctx, draft); err != nil {
+	if ch, err := s.changes(ctx, draft); err != nil {
 		out.Error = fmt.Sprintf("changes: %v", err)
 	} else {
 		out.Head, out.Pages = ch.Head, pagesOf(ch)
@@ -505,11 +505,11 @@ func (s *server) draftAssign(ctx context.Context, body []byte) ([]byte, error) {
 	if len(assignee) > 254 || strings.ContainsAny(assignee, "\r\n") {
 		return nil, errors.New("wiki: assignee must be one line of at most 254 bytes")
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if _, err := s.draftFiles(); err != nil {
+		return nil, err
 	}
 	for attempt := 1; attempt <= maxAssignAttempts; attempt++ {
-		st, err := s.gate.ReadMeta(ctx, draft)
+		st, err := s.readMeta(ctx, draft)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
 		}
@@ -527,7 +527,7 @@ func (s *server) draftAssign(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, err
 		}
 		base := st.Version
-		res, err := s.gate.WriteMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaPut, Name: draftFile, Content: raw}})
+		res, err := s.writeMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaPut, Name: draftFile, Content: raw}})
 		if err != nil {
 			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
 		}
@@ -557,10 +557,11 @@ func (s *server) draftCreate(ctx context.Context, body []byte) ([]byte, error) {
 	if strings.TrimSpace(req.Name) == "" {
 		return nil, fmt.Errorf("wiki: draft name is required")
 	}
-	d, err := s.src.CreateDraft(ctx, strings.TrimSpace(req.Name))
-	if errors.Is(err, backend.ErrNotSupported) {
-		return nil, errors.New("wiki: drafts require the git backend")
+	drafter, err := s.drafter()
+	if err != nil {
+		return nil, err
 	}
+	d, err := drafter.CreateDraft(ctx, strings.TrimSpace(req.Name))
 	if err != nil {
 		return nil, fmt.Errorf("wiki: create draft: %w", err)
 	}
@@ -624,8 +625,8 @@ func (s *server) draftComments(ctx context.Context, body []byte) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if _, err := s.draftFiles(); err != nil {
+		return nil, err
 	}
 	comments, err := s.readComments(ctx, draft)
 	if err != nil {
@@ -664,8 +665,8 @@ func (s *server) draftComment(ctx context.Context, body []byte) ([]byte, error) 
 	if strings.TrimSpace(req.Comment) == "" {
 		return nil, fmt.Errorf("wiki: comment is required")
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if _, err := s.draftFiles(); err != nil {
+		return nil, err
 	}
 	line, err := encodeComments([]commentLine{{
 		At: time.Now().UTC().Format(time.RFC3339), Author: commentAuthor(ctx), Text: req.Comment,
@@ -673,7 +674,7 @@ func (s *server) draftComment(ctx context.Context, body []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.gate.WriteMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaAppend, Name: commentsFile, Content: line}})
+	res, err := s.writeMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaAppend, Name: commentsFile, Content: line}})
 	if err != nil {
 		return nil, fmt.Errorf("wiki: write comment: %w", err)
 	}
@@ -686,7 +687,7 @@ func (s *server) draftComment(ctx context.Context, body []byte) ([]byte, error) 
 // readComments is a draft's whole thread: comments.jsonl plus the legacy
 // file's comments not already in it, oldest first.
 func (s *server) readComments(ctx context.Context, draft string) ([]commentLine, error) {
-	st, err := s.gate.ReadMeta(ctx, draft)
+	st, err := s.readMeta(ctx, draft)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: comments of draft %s: %w", draft, err)
 	}
@@ -820,7 +821,7 @@ func (s *server) mergeLegacyComments(ctx context.Context, draft string) (string,
 		return "", err
 	}
 	for range maxMetaAttempts {
-		st, err := s.gate.ReadMeta(ctx, draft)
+		st, err := s.readMeta(ctx, draft)
 		if err != nil {
 			return "", fmt.Errorf("wiki: read the details of draft %s: %w", draft, err)
 		}
@@ -837,7 +838,7 @@ func (s *server) mergeLegacyComments(ctx context.Context, draft string) (string,
 			content = append([]byte{'\n'}, content...)
 		}
 		base := st.Version
-		res, err := s.gate.WriteMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaAppend, Name: commentsFile, Content: content}})
+		res, err := s.writeMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaAppend, Name: commentsFile, Content: content}})
 		if err != nil {
 			return "", fmt.Errorf("wiki: move the comments of draft %s to its details: %w", draft, err)
 		}
@@ -866,7 +867,7 @@ func (s *server) moveLegacyComments(ctx context.Context, draft string) error {
 		if err != nil || version == "" {
 			return err
 		}
-		res, err := s.src.Commit(ctx, backend.CommitRequest{
+		res, err := s.commit(ctx, backend.CommitRequest{
 			Worktree: draft,
 			Message:  "Move the draft's comments to its details",
 			Ops:      []backend.CommitOp{{Op: backend.OpRemove, Path: draftCommentsPath(draft), Base: &version}},

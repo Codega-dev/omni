@@ -11,19 +11,24 @@ import (
 	"example.com/omni-plugin-wiki/internal/validate"
 )
 
-// gitValidateSource feeds the validation engine from the git plugin: a
-// worktree's head costs one cheap call, its listing one git.ls, and a blob is
-// read by id.
+// gitValidateSource feeds the validation engine from a store with commits, the
+// git plugin's: a worktree's head costs one cheap call, its listing one git.ls,
+// and a blob is read by id.
 type gitValidateSource struct {
-	endpoint, apiKey string
+	// at opens the store bound to a worktree ("" = trunk).
+	at func(worktree string) (backend.Store, error)
 }
 
-func (g gitValidateSource) at(worktree string) (*backend.GitContentSource, error) {
-	return backend.NewGitContentSource(g.endpoint, g.apiKey, worktree)
+func (g gitValidateSource) versions(worktree string) (backend.Versions, error) {
+	s, err := g.at(worktree)
+	if err != nil {
+		return nil, err
+	}
+	return capable[backend.Versions](s, backend.CapVersions)
 }
 
 func (g gitValidateSource) Head(ctx context.Context, worktree string) (string, error) {
-	s, err := g.at(worktree)
+	s, err := g.versions(worktree)
 	if err != nil {
 		return "", err
 	}
@@ -35,7 +40,11 @@ func (g gitValidateSource) Listing(ctx context.Context, worktree string) (valida
 	if err != nil {
 		return validate.Listing{}, err
 	}
-	l, err := s.Listing(ctx)
+	blobs, err := capable[backend.Blobs](s, backend.CapBlobs)
+	if err != nil {
+		return validate.Listing{}, err
+	}
+	l, err := blobs.Listing(ctx)
 	if err != nil {
 		return validate.Listing{}, err
 	}
@@ -50,14 +59,12 @@ func (g gitValidateSource) Listing(ctx context.Context, worktree string) (valida
 }
 
 func (g gitValidateSource) Blob(ctx context.Context, version string) ([]byte, error) {
-	s, err := g.at("")
+	s, err := g.versions("")
 	if err != nil {
 		return nil, err
 	}
 	return s.ReadVersion(ctx, version)
 }
-
-var errValidateNeedsGit = errors.New("wiki: validation requires the git backend")
 
 // validate is wiki.validate: the findings of the pages a change touches: links,
 // anchors, images and, from the engine's schema, front matter.
@@ -86,7 +93,7 @@ var errValidateNeedsGit = errors.New("wiki: validation requires the git backend"
 // read of each page blob not seen before.
 func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 	if s.val == nil {
-		return nil, errValidateNeedsGit
+		return nil, errNeeds(backend.CapVersions)
 	}
 	var req struct {
 		Draft string `json:"draft"`
@@ -129,8 +136,8 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 	// Trunk has no changes of its own, so scope draft on trunk is scope
 	// change on trunk.
 	if scope == "draft" && draft != "" {
-		if s.gate == nil {
-			return nil, errValidateNeedsGit
+		if err := s.needDrafts(); err != nil {
+			return nil, err
 		}
 		chk, err := s.checkDraft(ctx, draft, overlay, req.Removed)
 		if err != nil {
@@ -176,7 +183,7 @@ func (s *server) validate(ctx context.Context, body []byte) ([]byte, error) {
 // **Requires:** the git backend; paths non-empty.
 func (s *server) inbound(ctx context.Context, body []byte) ([]byte, error) {
 	if s.val == nil {
-		return nil, errValidateNeedsGit
+		return nil, errNeeds(backend.CapVersions)
 	}
 	var req struct {
 		Draft string   `json:"draft"`

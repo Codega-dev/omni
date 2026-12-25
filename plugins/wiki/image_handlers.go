@@ -50,8 +50,9 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	if p == nil {
 		return nil, fmt.Errorf("wiki: page not found: %s", req.Slug)
 	}
-	if s.imgGit == nil {
-		return nil, errors.New("wiki: images require the git backend")
+	blobs, err := s.blobs()
+	if err != nil {
+		return nil, err
 	}
 	if s.files == nil {
 		return nil, errors.New("wiki: images require file storage")
@@ -93,12 +94,12 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	for n := 0; n < maxImageNameTries; n++ {
 		candidate := path.Join(dir, images.NumberedName(base, n))
-		exists, at, err := s.imgGit.Stat(ctx, draft, candidate)
+		exists, at, err := blobs.Stat(ctx, draft, candidate)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 		}
 		if !exists {
-			landed, err := s.imgGit.WriteFile(ctx, draft, candidate, req.FileID, "Add image "+candidate)
+			landed, err := blobs.WriteFile(ctx, draft, candidate, req.FileID, "Add image "+candidate)
 			if err != nil {
 				return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 			}
@@ -110,14 +111,6 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("wiki: image %s: no free name", req.Ref)
-}
-
-// imageReadGit is the slice of the git backend an image read needs beyond
-// imageSave's: Export turns a repository file into a Files row id without
-// sending any byte over the plugin channel.
-type imageReadGit interface {
-	imageGit
-	Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error)
 }
 
 // imageRead answers a Files id for a page image, from the default branch or
@@ -146,12 +139,9 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 	if strings.TrimSpace(req.Slug) == "" {
 		return nil, fmt.Errorf("wiki: slug is required")
 	}
-	if s.imgGit == nil {
-		return nil, errors.New("wiki: images require the git backend")
-	}
-	git, ok := s.imgGit.(imageReadGit)
-	if !ok {
-		return nil, errors.New("wiki: images require the git backend")
+	blobs, err := s.blobs()
+	if err != nil {
+		return nil, err
 	}
 	repoPath, err := images.ResolveRef(req.Slug+".md", req.Ref)
 	if err != nil {
@@ -161,7 +151,7 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fileID, missing, err := git.Export(ctx, strings.TrimSpace(req.Draft), repoPath, group)
+	fileID, missing, err := blobs.Export(ctx, strings.TrimSpace(req.Draft), repoPath, group)
 	if err != nil {
 		return nil, err
 	}

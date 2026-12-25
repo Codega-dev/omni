@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni/plugin"
 )
 
@@ -222,7 +221,7 @@ func TestDraftsList_FailedRowStillLists(t *testing.T) {
 // changes with their status and the diagnostics of the draft check.
 func TestDraftDetails(t *testing.T) {
 	s, _ := wtServer(t, map[string]string{"home.md": page("Home", ""), "old.md": page("Old", "")})
-	_, r := s, s.gate.(*wtRepo)
+	_, r := s, s.src.(*wtView).r
 	r.newDraft("ana-intro", "ana@example.com", map[string]*string{
 		"intro.md": str(page("Intro", "[x](missing.md)")), "home.md": str(page("Home", "Edited.")), "old.md": nil,
 	})
@@ -284,11 +283,11 @@ func TestDraftAssign_RetriesOnceOnStaleDetails(t *testing.T) {
 		return false
 	}
 	callHandler(t, s.draftAssign, map[string]any{"draft": "ana-intro", "assignee": "  cara@example.com "})
-	d, _ := s.gate.DraftDetails(context.Background(), "ana-intro")
+	d, _ := s.detailsOf(context.Background(), "ana-intro")
 	if d.Assignee != "cara@example.com" || d.Creator != "ana@example.com" || d.Name != "ana-intro" {
 		t.Errorf("details = %+v (the assignment must keep the other fields)", d)
 	}
-	st, _ := s.gate.ReadMeta(context.Background(), "ana-intro")
+	st, _ := s.readMeta(context.Background(), "ana-intro")
 	if !strings.Contains(string(st.Files[commentsFile]), "raced 1") {
 		t.Error("the concurrent change was overwritten")
 	}
@@ -304,13 +303,13 @@ func TestDraftAssign_RetriesOnceOnStaleDetails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "changed twice") {
 		t.Fatalf("err = %v", err)
 	}
-	if d, _ := s.gate.DraftDetails(context.Background(), "ana-intro"); d.Assignee != "cara@example.com" {
+	if d, _ := s.detailsOf(context.Background(), "ana-intro"); d.Assignee != "cara@example.com" {
 		t.Errorf("a failed assignment changed the assignee to %q", d.Assignee)
 	}
 
 	// Unassigning, and the refusals.
 	callHandler(t, s.draftAssign, map[string]any{"draft": "ana-intro", "assignee": ""})
-	if d, _ := s.gate.DraftDetails(context.Background(), "ana-intro"); d.Assignee != "" {
+	if d, _ := s.detailsOf(context.Background(), "ana-intro"); d.Assignee != "" {
 		t.Errorf("assignee after unassign = %q", d.Assignee)
 	}
 	for name, req := range map[string]map[string]any{
@@ -344,7 +343,7 @@ func TestDraftCreate_CreatorCanDiscardIt(t *testing.T) {
 	if r.lastReq.Message != "Refund rewrite" || !r.lastReq.AllowEmpty || r.lastReq.DraftName != "Refund rewrite" || len(r.lastReq.Ops) != 0 {
 		t.Errorf("create sent %+v, want an empty commit named for the draft", r.lastReq)
 	}
-	d, err := s.gate.DraftDetails(ana, made.ID)
+	d, err := s.detailsOf(ana, made.ID)
 	if err != nil || d.Creator != "ana@example.com" || d.Name != "Refund rewrite" {
 		t.Fatalf("details = %+v, %v", d, err)
 	}
@@ -389,5 +388,4 @@ func TestDraftsList_NeedsGit(t *testing.T) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	_ = backend.ErrNotSupported
 }

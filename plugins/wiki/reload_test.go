@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 )
 
-// fakeSource is a ContentSource backed by in-memory path→content that counts
+// fakeSource is a Store backed by in-memory path→content that counts
 // Read calls (so tests can assert reload only downloads changed files) and
 // records writes with their draft, simulating a fork when writing off the
 // default worktree.
@@ -25,7 +26,7 @@ type fakeSource struct {
 	reads  int
 	writes []fakeWrite
 	drafts map[string]backend.Draft
-	// denyWrite makes Write report ErrNotSupported, simulating the
+	// denyWrite makes the fake declare Reader only, simulating the
 	// read-only server backend.
 	denyWrite bool
 	// head is the commit Head reports ("head0" when empty); commits counts
@@ -47,6 +48,23 @@ type fakeWrite struct {
 	message  string
 }
 
+// Capabilities is everything the fake implements: no publish, details or
+// blobs.
+func (f *fakeSource) Capabilities() []backend.Capability {
+	if f.denyWrite {
+		return []backend.Capability{backend.CapReader}
+	}
+	return []backend.Capability{backend.CapReader, backend.CapVersions, backend.CapCommit, backend.CapDrafts}
+}
+
+func (f *fakeSource) Drafts(context.Context) ([]backend.DraftRow, error) {
+	return nil, errors.New("fake: no draft rows")
+}
+
+func (f *fakeSource) Changes(context.Context, string) (backend.Changes, error) {
+	return backend.Changes{}, errors.New("fake: no changes")
+}
+
 func (f *fakeSource) List(context.Context) ([]backend.FileMeta, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -66,25 +84,6 @@ func (f *fakeSource) Read(_ context.Context, path string) ([]byte, error) {
 		return nil, fmt.Errorf("fake: no file at %q", path)
 	}
 	return []byte(file.content), nil
-}
-
-func (f *fakeSource) Write(_ context.Context, worktree, path string, content []byte, message string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.denyWrite {
-		return "", backend.ErrNotSupported
-	}
-	if f.files == nil {
-		f.files = map[string]fakeFile{}
-	}
-	sum := sha256.Sum256(content)
-	f.files[path] = fakeFile{content: string(content), version: fmt.Sprintf("%x", sum)}
-	f.writes = append(f.writes, fakeWrite{worktree: worktree, path: path, message: message})
-	// Simulate the git fork: a write off the default worktree opens a draft.
-	if worktree == "" {
-		return "wt-fork", nil
-	}
-	return worktree, nil
 }
 
 func (f *fakeSource) Head(context.Context) (string, error) {
@@ -120,13 +119,10 @@ func (f *fakeSource) remember(content string) {
 
 // Commit applies the ops to the one shared file set (this fake has no
 // worktrees): stale bases and a moved head answer as statuses, nothing is
-// written then, and each write is recorded like Write does.
+// written then, and each write is recorded.
 func (f *fakeSource) Commit(_ context.Context, req backend.CommitRequest) (backend.CommitResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.denyWrite {
-		return backend.CommitResult{}, backend.ErrNotSupported
-	}
 	id := req.Worktree
 	if id == "" {
 		id = "wt-fork"
@@ -177,23 +173,6 @@ func (f *fakeSource) Commit(_ context.Context, req backend.CommitRequest) (backe
 	}, nil
 }
 
-func (f *fakeSource) Delete(_ context.Context, path string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.files, path)
-	return nil
-}
-
-func (f *fakeSource) ListDrafts(context.Context) ([]backend.Draft, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []backend.Draft
-	for _, d := range f.drafts {
-		out = append(out, d)
-	}
-	return out, nil
-}
-
 func (f *fakeSource) CreateDraft(_ context.Context, name string) (backend.Draft, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -203,16 +182,6 @@ func (f *fakeSource) CreateDraft(_ context.Context, name string) (backend.Draft,
 	d := backend.Draft{ID: "wt-" + name, Name: name}
 	f.drafts[d.ID] = d
 	return d, nil
-}
-
-func (f *fakeSource) PublishDraft(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.drafts[id]; !ok {
-		return fmt.Errorf("fake: no draft %q", id)
-	}
-	delete(f.drafts, id)
-	return nil
 }
 
 func (f *fakeSource) DiscardDraft(_ context.Context, id string) error {

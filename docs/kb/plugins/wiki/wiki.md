@@ -333,6 +333,50 @@ plugin for storage, with the server authenticating the hop.
    1 day. The sweep needs the `delete files` grant.
 - `wiki.refresh {}` — rebuild from the backend now.
 
+## Capabilities
+
+The plugin asks its store what it can do. A store is a `backend.Store`: it lists
+and reads pages and declares its capabilities, and a handler reaches anything
+else through `backend.As`. The git backend declares all of them; the server
+backend (`WIKI_BACKEND=server`) declares `reader` only. The plugin logs the
+list at startup. A handler whose capability is missing answers `wiki: this needs
+the git backend: the store has no "<capability>" capability`.
+
+| Capability | Interface | Store methods |
+|---|---|---|
+| `reader` | `Reader` | list, read |
+| `versions` | `Versions` | head, read a version, history |
+| `commit` | `Committer` | commit |
+| `drafts` | `Drafter` | list, create and discard drafts, a draft's changes |
+| `publish` | `Publisher` | publish |
+| `draft_files` | `DraftFiles` | read and write a draft's details |
+| `blobs` | `Blobs` | assets, listing, stat, write an upload, export |
+
+Every handler needs `reader`. "Besides" is what a handler needs on top of it; a
+draft read (`draft` set) also needs `drafts`.
+
+| Handler | Besides `reader` |
+|---|---|
+| `wiki.tree`, `wiki.page`, `wiki.page_path` | nothing; `wiki.page {version}` needs `versions` |
+| `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
+| `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
+| `wiki.history` | `versions` |
+| `wiki.validate`, `wiki.inbound` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
+| `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions` |
+| `wiki.image.read`, `wiki.image.save` | `blobs` |
+| `wiki.draft.pages` | `drafts` |
+| `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
+| `wiki.draft.discard` | `drafts`, `draft_files` |
+| `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign` | `draft_files` |
+| `wiki.drafts.list`, `wiki.draft.details` | `drafts`, `draft_files`, `versions` |
+| `wiki.draft.publish` | `publish`, `drafts`, `draft_files`, `commit`, `versions` |
+| `wiki.signatures.state`, `wiki.signatures.request`, `wiki.signatures.unrequest`, `wiki.sign`, `wiki.sign.withdraw` | `drafts`, `draft_files`, `versions` |
+| `wiki.signatures.history` | `publish` |
+| `wiki.can_publish` | nothing: it answers for the caller's grant, not the store |
+
+The per-draft store and the validation engine are wired only when the store
+declares `drafts`.
+
 ## Model tools
 
 The plugin also advertises model-facing tools on `/mcp` (listed as

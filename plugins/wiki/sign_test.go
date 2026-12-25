@@ -349,7 +349,7 @@ func TestSign_DoubleSubmitAcrossProcesses(t *testing.T) {
 	g := newSignRig(t)
 	g.request(t, cam)
 	req := g.signReq(t, "guides/a.md", "guides/b.md")
-	second := &server{src: g.s.src, gate: g.s.gate, gitAt: g.s.gitAt, val: g.s.val}
+	second := &server{src: g.s.src, gitAt: g.s.gitAt, val: g.s.val}
 	second.signs.store, second.signs.people = g.store, g.people
 	var other signAnswer
 	g.store.beforeInsert = func() {

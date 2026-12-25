@@ -100,7 +100,7 @@ func (s *server) planRecord(ctx context.Context, draft, head string, rows []sign
 	if err != nil {
 		return publishRecord{}, err
 	}
-	_, err = s.gate.WriteMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaPut, Name: publishFile, Content: raw}})
+	_, err = s.writeMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaPut, Name: publishFile, Content: raw}})
 	return rec, err
 }
 
@@ -179,7 +179,11 @@ func (s *server) finishPublish(ctx context.Context, draft string, rec publishRec
 			"The draft was kept for that: publish it again to finish the record."
 		return out
 	}
-	if err := s.src.DiscardDraft(ctx, draft); err != nil {
+	drafter, err := s.drafter()
+	if err == nil {
+		err = drafter.DiscardDraft(ctx, draft)
+	}
+	if err != nil {
 		log.Printf("wiki: draft %s is published and could not be deleted: %v", draft, err)
 		out.Message = "The draft is published, but could not be deleted. You can discard it."
 	}
@@ -201,7 +205,7 @@ var errUnrecorded = errors.New("the record of its last publish could not be fini
 // errUnrecorded, unless everything in the draft is published: then the caller
 // meets the failure again in finishPublish, and can say the publish stands.
 func (s *server) settlePublish(ctx context.Context, draft string) (*publishRecord, string, error) {
-	st, err := s.gate.ReadMeta(ctx, draft)
+	st, err := s.readMeta(ctx, draft)
 	if err != nil {
 		return nil, "", fmt.Errorf("wiki: details of draft %s: %w", draft, err)
 	}
@@ -214,7 +218,7 @@ func (s *server) settlePublish(ctx context.Context, draft string) (*publishRecor
 		log.Printf("wiki: draft %s: %s cannot be read, so it is ignored: %v", draft, publishFile, err)
 		return nil, "", nil
 	}
-	ch, err := s.gate.Changes(ctx, draft)
+	ch, err := s.changes(ctx, draft)
 	if err != nil {
 		return nil, "", fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
 	}
@@ -227,6 +231,6 @@ func (s *server) settlePublish(ctx context.Context, draft string) (*publishRecor
 	if err := s.recordPublish(ctx, rec, ch.Trunk); err != nil {
 		return nil, "", fmt.Errorf("wiki: draft %s: %w: %w", draft, errUnrecorded, err)
 	}
-	_, err = s.gate.WriteMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaDelete, Name: publishFile}})
+	_, err = s.writeMeta(ctx, draft, nil, []backend.MetaOp{{Op: backend.MetaDelete, Name: publishFile}})
 	return nil, "", err
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"example.com/omni-plugin-wiki/internal/backend"
 )
 
 // glimmerSchema mirrors glimmer's editors.MetaSchema JSON shape (copied, not
@@ -263,7 +265,7 @@ func sidebarServer(t *testing.T) (*server, *fakeSource) {
 		fs.files[p] = fakeFile{content: c, version: "v-" + p}
 	}
 	s := &server{src: fs}
-	s.gitAt = func(string) (draftStore, error) { return fs, nil }
+	s.gitAt = func(string) (backend.Store, error) { return fs, nil }
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}

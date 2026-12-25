@@ -259,7 +259,7 @@ func nextSeq(rows []signRow, path, email string) int {
 // published and the draft copy. Pages outside the signed languages (sign.Scope)
 // need nobody.
 //
-// **Requires:** s.gate and s.val are set.
+// **Requires:** s.val is set and the store has drafts.
 // **Ensures:** every page, requirement and fingerprint is read from one
 // snapshot of the draft, at head; rows hold everything recorded under the
 // draft's request when they were read. A missing table is an answer
@@ -281,7 +281,7 @@ func (s *server) signsAt(ctx context.Context, t draftTrees) (*draftSigns, error)
 		return nil, err
 	}
 	d := &draftSigns{draft: t.draft, head: t.changes.Head, trunk: t.changes.Trunk, pages: pages, trees: t}
-	st, err := s.gate.ReadMeta(ctx, t.draft)
+	st, err := s.readMeta(ctx, t.draft)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: details of draft %s: %w", t.draft, err)
 	}
@@ -363,7 +363,7 @@ type draftTrees struct {
 // moving for maxReadAttempts reads.
 func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error) {
 	for range maxReadAttempts {
-		ch, err := s.gate.Changes(ctx, draft)
+		ch, err := s.changes(ctx, draft)
 		if err != nil {
 			return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
 		}
@@ -604,8 +604,8 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	if s.gate == nil || s.val == nil {
-		return nil, errDraftsNeedGit
+	if err := s.needDrafts(); err != nil {
+		return nil, err
 	}
 	d, err := s.loadSigns(ctx, draft)
 	if err != nil {
@@ -718,8 +718,8 @@ func (s *server) signaturesHistory(ctx context.Context, body []byte) ([]byte, er
 	if err := checkRelPath(req.Path); err != nil {
 		return nil, err
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if _, err := s.publisher(); err != nil {
+		return nil, err
 	}
 	out := struct {
 		Available bool             `json:"available"`

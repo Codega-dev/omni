@@ -53,7 +53,7 @@ func publish(t *testing.T, s *server, draft string) pubOut {
 
 // countingGate counts Publish calls on a wtRepo.
 type countingGate struct {
-	*wtRepo
+	*wtView
 	mu       sync.Mutex
 	publishN int
 }
@@ -62,7 +62,7 @@ func (g *countingGate) Publish(ctx context.Context, req backend.PublishRequest) 
 	g.mu.Lock()
 	g.publishN++
 	g.mu.Unlock()
-	return g.wtRepo.Publish(ctx, req)
+	return g.wtView.Publish(ctx, req)
 }
 
 // TestGate_PublishLands proves a clean draft publishes pinned to the head
@@ -165,8 +165,8 @@ func TestGate_MovedAfterValidation(t *testing.T) {
 // refuses.
 func TestGate_TrunkMovedRevalidates(t *testing.T) {
 	s, r := wtServer(t, map[string]string{"home.md": page("Home", ""), "old.md": page("Old", "")})
-	g := &countingGate{wtRepo: r}
-	s.gate = g
+	g := &countingGate{wtView: r.at("")}
+	s.src = g
 	r.newDraft("ana-tidy", "ana@example.com", map[string]*string{"old.md": nil})
 	r.beforePublish = func() bool {
 		r.land("", map[string]*string{"news.md": str(page("News", "[old](old.md)"))})
@@ -197,8 +197,8 @@ func TestGate_TrunkMovedRevalidates(t *testing.T) {
 // maxPublishAttempts passes with trunk_moved, and the draft is kept.
 func TestGate_TrunkKeepsMoving(t *testing.T) {
 	s, r := wtServer(t, map[string]string{"home.md": page("Home", "")})
-	g := &countingGate{wtRepo: r}
-	s.gate = g
+	g := &countingGate{wtView: r.at("")}
+	s.src = g
 	r.newDraft("ana-intro", "ana@example.com", map[string]*string{"intro.md": str(page("Intro", ""))})
 	n := 0
 	r.beforePublish = func() bool {

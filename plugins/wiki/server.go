@@ -31,13 +31,13 @@ import (
 // under mu); hashes mirrors the search index — slug → sha256(Body) as last
 // successfully written to the search plugin — so a reload retries any index
 // or delete that failed (syncSearch un-records failures under mu).
-// **invariant:** gitAt, val and gate are nil unless the git backend is
-// configured, and main sets all three together; every draft handler reports
-// "drafts require the git backend" instead of nil-dereferencing them. Saves
-// are validated whenever val is set, so on the git backend no save skips
-// validation.
+// **invariant:** anything beyond reading is reached through the capability
+// accessors (capability.go), so a handler whose store lacks one answers
+// errNeeds. gitAt and val are nil unless the store has drafts, and main sets
+// them together. Saves are validated whenever val is set, so on the git
+// backend no save skips validation.
 type server struct {
-	src          backend.ContentSource
+	src          backend.Store
 	searchClient *searchClient // nil if WIKI_SEARCH_REPO_ID is "-"
 
 	// callerBearer names the token a request made under ctx carries: the
@@ -46,9 +46,9 @@ type server struct {
 	// refuse rather than send an unauthenticated request.
 	callerBearer func(ctx context.Context) string
 
-	// gitAt opens a draft-capable source bound to worktree for draft-aware
-	// reads and comments. Nil on the server backend.
-	gitAt func(worktree string) (draftStore, error)
+	// gitAt opens a store bound to a draft's worktree for draft-aware reads
+	// and comments. Nil on a store without drafts.
+	gitAt func(worktree string) (backend.Store, error)
 
 	// files reads Files uploads for image saves. Nil when the plugin has no
 	// Files access; image.save reports that instead of nil-dereferencing.
@@ -71,17 +71,10 @@ type server struct {
 	// scope describes the repository's language folders.
 	scope sign.Scope
 
-	// imgGit writes images into drafts. Nil on the server backend.
-	imgGit imageGit
-
 	// val answers wiki.validate and wiki.inbound and validates every save and
-	// publish; it indexes links per tree commit. Nil on the server backend,
-	// which cannot save.
+	// publish; it indexes links per tree commit. Nil on a store without
+	// drafts, which cannot save.
 	val *validate.Engine
-
-	// gate is the git plugin's publish, changes and draft-details surface for
-	// the publish gate and the discard rule. Nil on the server backend.
-	gate draftGate
 
 	// checkCache holds the drafts list's error counts per draft.
 	checkCache
@@ -169,10 +162,7 @@ func (s *server) reload() error {
 // short-lived, and caching would need invalidation against git.changed
 // events the worktree never emits.
 func (s *server) buildWorktreePages(ctx context.Context, worktree string) (map[string]*wikitree.Page, error) {
-	if s.gitAt == nil {
-		return nil, errors.New("wiki: drafts require the git backend")
-	}
-	src, err := s.gitAt(worktree)
+	src, err := s.draftSource(worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -380,10 +370,11 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	if v := strings.TrimSpace(req.Version); v != "" {
-		raw, err := s.src.ReadVersion(ctx, v)
-		if errors.Is(err, backend.ErrNotSupported) {
-			return nil, errors.New("wiki: versions require the git backend")
+		versions, err := s.versions()
+		if err != nil {
+			return nil, err
 		}
+		raw, err := versions.ReadVersion(ctx, v)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: read version %s: %w", v, err)
 		}
@@ -400,7 +391,7 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, fmt.Errorf("wiki: slug or path is required")
 	}
 	slug := strings.TrimSuffix(path, ".md")
-	var store draftStore = s.src
+	store := s.src
 	if draft == "" {
 		s.mu.RLock()
 		p := s.pages[slug]
@@ -426,8 +417,10 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	resp := newPageResponse(p, raw)
-	if head, err := store.Head(ctx); err == nil {
-		resp.Head = head
+	if v, ok := backend.As[backend.Versions](store, backend.CapVersions); ok {
+		if head, err := v.Head(ctx); err == nil {
+			resp.Head = head
+		}
 	}
 	return json.Marshal(resp)
 }
@@ -525,32 +518,10 @@ func (s *server) save(ctx context.Context, body []byte) ([]byte, error) {
 
 // --- drafts: see drafts.go -----------------------------------------------------
 
-// draftStore is the slice of the backend a draft worktree needs: list and
-// read for previews and touched-page diffs, write for saves and comments,
-// history for per-draft log reads.
-// *backend.GitContentSource is the production implementation; tests
-// substitute a fake.
-type draftStore interface {
-	List(ctx context.Context) ([]backend.FileMeta, error)
-	Read(ctx context.Context, path string) ([]byte, error)
-	Write(ctx context.Context, worktree, path string, content []byte, message string) (string, error)
-	History(ctx context.Context, worktree, path string, limit int) ([]backend.HistoryEntry, error)
-	Head(ctx context.Context) (string, error)
-}
-
-// imageGit is the slice of the git backend an image save needs: stat to see
-// whether a name is taken and by which bytes, writeFile to commit an upload's
-// bytes. *backend.GitContentSource is the production implementation; tests
-// substitute a fake.
-type imageGit interface {
-	Stat(ctx context.Context, worktree, path string) (exists bool, sha256 string, err error)
-	WriteFile(ctx context.Context, worktree, path, fileID, message string) (string, error)
-}
-
-// draftSource opens a draft-capable source bound to a draft worktree.
-func (s *server) draftSource(draft string) (draftStore, error) {
+// draftSource opens a store bound to a draft worktree.
+func (s *server) draftSource(draft string) (backend.Store, error) {
 	if s.gitAt == nil {
-		return nil, errors.New("wiki: drafts require the git backend")
+		return nil, errNeeds(backend.CapDrafts)
 	}
 	return s.gitAt(draft)
 }
@@ -595,10 +566,11 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := store.History(ctx, draft, path, 25)
-	if errors.Is(err, backend.ErrNotSupported) {
-		return nil, errors.New("wiki: history requires the git backend")
+	versions, err := capable[backend.Versions](store, backend.CapVersions)
+	if err != nil {
+		return nil, err
 	}
+	entries, err := versions.History(ctx, draft, path, 25)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: history %s: %w", path, err)
 	}
@@ -627,7 +599,7 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 // historySource finds the store that reads path's log: the served tree on
 // default, a draft worktree otherwise (where the page may exist only in the
 // draft).
-func (s *server) historySource(ctx context.Context, path, draft string) (draftStore, error) {
+func (s *server) historySource(ctx context.Context, path, draft string) (backend.Store, error) {
 	slug := strings.TrimSuffix(path, ".md")
 	if draft == "" {
 		s.mu.RLock()

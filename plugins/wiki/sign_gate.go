@@ -421,7 +421,7 @@ func (s *server) mergeTrunk(ctx context.Context, run *publishRun, d *draftSigns)
 // next publish reads the draft as it is.
 func (s *server) gateCommit(ctx context.Context, run *publishRun, head string, req backend.CommitRequest) (*publishOutcome, error) {
 	req.Worktree, req.ExpectHead = run.draft, head
-	res, err := s.src.Commit(ctx, req)
+	res, err := s.commit(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: publish draft %s: nothing was published: %w", run.draft, err)
 	}

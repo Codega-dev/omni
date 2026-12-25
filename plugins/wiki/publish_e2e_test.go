@@ -196,15 +196,12 @@ func newGitRig(t *testing.T, files map[string]string) *gitRig {
 	}))
 	t.Cleanup(proxy.Close)
 
-	at := func(wt string) (*backend.GitContentSource, error) {
-		return backend.NewGitContentSource(proxy.URL, "key", wt)
-	}
-	if g.git, err = at(""); err != nil {
+	if g.git, err = backend.NewGitContentSource(proxy.URL, "key", ""); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{src: g.git, gate: g.git}
-	s.gitAt = func(wt string) (draftStore, error) { return at(wt) }
-	s.val = validate.NewEngine(gitValidateSource{endpoint: proxy.URL, apiKey: "key"}, validate.WithSchema(validateSchema()))
+	s := &server{src: g.git}
+	s.gitAt = gitOpener(proxy.URL, "key")
+	s.val = validate.NewEngine(gitValidateSource{at: s.gitAt}, validate.WithSchema(validateSchema()))
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}

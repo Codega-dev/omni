@@ -68,6 +68,19 @@ func (g treeGate) Changes(_ context.Context, draft string) (backend.Changes, err
 	}
 	return out, nil
 }
+func (treeGate) Capabilities() []backend.Capability {
+	return []backend.Capability{backend.CapReader, backend.CapDrafts, backend.CapPublish, backend.CapDraftFiles}
+}
+func (treeGate) List(context.Context) ([]backend.FileMeta, error) { return nil, nil }
+func (treeGate) Read(_ context.Context, p string) ([]byte, error) {
+	return nil, fmt.Errorf("treeGate reads nothing: %s", p)
+}
+func (treeGate) CreateDraft(context.Context, string) (backend.Draft, error) {
+	return backend.Draft{}, fmt.Errorf("treeGate creates nothing")
+}
+func (treeGate) DiscardDraft(context.Context, string) error {
+	return fmt.Errorf("treeGate discards nothing")
+}
 func (treeGate) Publish(context.Context, backend.PublishRequest) (backend.PublishResult, error) {
 	return backend.PublishResult{}, fmt.Errorf("treeGate publishes nothing")
 }
@@ -96,7 +109,7 @@ func validateServer() *server {
 	}
 	delete(draft, "guides/install.md")
 	src := treeSource{map[string]map[string]string{"": trunk, "d1": draft}}
-	return &server{val: validate.NewEngine(src, validate.WithSchema(validateSchema())), gate: treeGate{src}}
+	return &server{val: validate.NewEngine(src, validate.WithSchema(validateSchema())), src: treeGate{src}}
 }
 
 type vOut struct {

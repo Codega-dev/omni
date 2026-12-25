@@ -60,6 +60,21 @@ type Listing struct {
 	Assets []FileMeta
 }
 
+// Capabilities declares everything: the git plugin serves it all.
+func (g *GitContentSource) Capabilities() []Capability {
+	return []Capability{CapReader, CapVersions, CapCommit, CapDrafts, CapPublish, CapDraftFiles, CapBlobs}
+}
+
+var _ interface {
+	Store
+	Versions
+	Committer
+	Drafter
+	Publisher
+	DraftFiles
+	Blobs
+} = (*GitContentSource)(nil)
+
 // List enumerates all .md files with one git.ls call. Each Version is the
 // file's blob id, so reload skips every file whose bytes are unchanged.
 func (g *GitContentSource) List(ctx context.Context) ([]FileMeta, error) {

@@ -19,7 +19,7 @@ import (
 // List populates an internal path→ID cache so Read can fetch presigned
 // download URLs without a second list round-trip.
 //
-// Write and draft operations are not supported.
+// It is a Reader and nothing more.
 //
 // **invariant:** endpoint is the full GraphQL URL (e.g. http://localhost:8080/query);
 // ids is populated after the first List call and keyed by the slash path
@@ -33,7 +33,7 @@ type ServerContentSource struct {
 	ids map[string]string // slash path → file ID, populated by List
 }
 
-// NewServerContentSource returns a ContentSource that reads .md files from the
+// NewServerContentSource returns a Store that reads .md files from the
 // omni Files GraphQL API at endpoint, authenticated with apiKey.
 func NewServerContentSource(endpoint, apiKey string) *ServerContentSource {
 	return &ServerContentSource{
@@ -42,6 +42,11 @@ func NewServerContentSource(endpoint, apiKey string) *ServerContentSource {
 		http:     &http.Client{Timeout: 30 * time.Second},
 	}
 }
+
+// Capabilities declares that the Files store is read only.
+func (s *ServerContentSource) Capabilities() []Capability { return []Capability{CapReader} }
+
+var _ Store = (*ServerContentSource)(nil)
 
 const serverListDoc = `query {
   files(limit: 5000) { id filename confirmedAt folderId }
@@ -177,42 +182,6 @@ func (s *ServerContentSource) Read(ctx context.Context, path string) ([]byte, er
 		return nil, fmt.Errorf("wikiserver: fetch %s: %w", path, err)
 	}
 	return data, nil
-}
-
-func (s *ServerContentSource) Write(_ context.Context, _, _ string, _ []byte, _ string) (string, error) {
-	return "", ErrNotSupported
-}
-
-func (s *ServerContentSource) Delete(_ context.Context, _ string) error {
-	return ErrNotSupported
-}
-
-func (s *ServerContentSource) ListDrafts(_ context.Context) ([]Draft, error) {
-	return nil, ErrNotSupported
-}
-
-func (s *ServerContentSource) CreateDraft(_ context.Context, _ string) (Draft, error) {
-	return Draft{}, ErrNotSupported
-}
-
-func (s *ServerContentSource) DiscardDraft(_ context.Context, _ string) error {
-	return ErrNotSupported
-}
-
-func (s *ServerContentSource) Head(_ context.Context) (string, error) {
-	return "", ErrNotSupported
-}
-
-func (s *ServerContentSource) ReadVersion(_ context.Context, _ string) ([]byte, error) {
-	return nil, ErrNotSupported
-}
-
-func (s *ServerContentSource) Commit(_ context.Context, _ CommitRequest) (CommitResult, error) {
-	return CommitResult{}, ErrNotSupported
-}
-
-func (s *ServerContentSource) History(_ context.Context, _, _ string, _ int) ([]HistoryEntry, error) {
-	return nil, ErrNotSupported
 }
 
 // gql POSTs a GraphQL document with optional variables to the endpoint and

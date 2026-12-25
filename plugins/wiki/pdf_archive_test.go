@@ -31,7 +31,12 @@ func ferryText(quay string) string {
 // backend has, and a Commit that can fail before or after it lands.
 type archiveSrc struct {
 	*wtView
+	noBlobs
 	failBefore, failAfter bool
+}
+
+func (a *archiveSrc) Capabilities() []backend.Capability {
+	return append(a.wtView.Capabilities(), backend.CapBlobs)
 }
 
 func (a *archiveSrc) Listing(context.Context) (backend.Listing, error) {
@@ -264,9 +269,9 @@ func TestPublishArchiveRepeat(t *testing.T) {
 			publishFails(t, a)
 		},
 		"at the merge": func(t *testing.T, a *archiveRig) {
-			a.s.gate = failingGate{a.repo}
+			a.repo.publishErr = errNoPublish
 			publishFails(t, a)
-			a.s.gate = a.repo
+			a.repo.publishErr = nil
 		},
 		"after the merge": func(t *testing.T, a *archiveRig) {
 			a.repo.losePublishReply = true
@@ -289,9 +294,9 @@ func TestPublishArchiveRepeat(t *testing.T) {
 			a.s.signs.store = store
 		},
 		"the draft's PDF is of another day": func(t *testing.T, a *archiveRig) {
-			a.s.gate = failingGate{a.repo}
+			a.repo.publishErr = errNoPublish
 			publishFails(t, a)
-			a.s.gate = a.repo
+			a.repo.publishErr = nil
 			name := a.archived("sop")[0]
 			older := "pdf/en/ferry/2020-01-01" + path.Base(name)[10:]
 			a.repo.land("sop", map[string]*string{name: nil, older: str("%PDF older")})
@@ -325,9 +330,9 @@ func TestPublishArchiveRepeat(t *testing.T) {
 	t.Run("edited in between", func(t *testing.T) {
 		a := newArchiveRig(t)
 		a.signedDraft(t, "south")
-		a.s.gate = failingGate{a.repo}
+		a.repo.publishErr = errNoPublish
 		publishFails(t, a)
-		a.s.gate = a.repo
+		a.repo.publishErr = nil
 		a.repo.land("sop", map[string]*string{ferryFile: str(ferryText("east"))})
 		a.sign(t, ana, ferryFile)
 		a.sign(t, ben, ferryFile)
