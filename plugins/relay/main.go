@@ -164,7 +164,7 @@ func main() {
 	// relay's own API key, exactly like search's newPluginCaller reaches
 	// git.readdir. No direct plugin-to-plugin addressing; the server
 	// authenticates relay and vouches its plugin-kind identity.
-	call, err := newPluginCaller(creds.Endpoint, creds.APIKey)
+	call, err := newPluginCaller(p.Client)
 	if err != nil {
 		log.Fatalf("relay plugin: %v", err)
 	}

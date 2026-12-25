@@ -58,6 +58,9 @@ type Client struct {
 	// one bootstrap call, not twenty.
 	refresh     func() (string, error)
 	lastRefresh time.Time
+	// refreshing is open while a refresh runs and closed when it ends, nil
+	// otherwise. renewKey waits on it.
+	refreshing chan struct{}
 }
 
 // refreshCooldown bounds credential refreshes: one bootstrap call per
@@ -153,16 +156,58 @@ func (c *Client) maybeRefresh() bool {
 		return false
 	}
 	c.lastRefresh = time.Now()
+	done := make(chan struct{})
+	c.refreshing = done
 	c.mu.Unlock()
 
 	key, err := refresh()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshing = nil
+	close(done)
 	if err != nil || key == "" {
 		return false
 	}
-	c.mu.Lock()
 	c.apiKey = key
-	c.mu.Unlock()
 	return true
+}
+
+// renewKey answers the key to try again with after the server refused used:
+// the client's key when that is another one by now, else one minted by
+// maybeRefresh. It waits for a refresh already running, so of many calls
+// refused together one refreshes and all get its key.
+//
+// **Ensures:** ok only with a key that is not used.
+// **On a configured key, a refresh within the last refreshCooldown that did not
+// replace used, a refresh that failed, or ctx ending:** ok is false; the refusal
+// stands.
+func (c *Client) renewKey(ctx context.Context, used string) (key string, ok bool) {
+	for {
+		c.mu.Lock()
+		key, running := c.apiKey, c.refreshing
+		c.mu.Unlock()
+		if key != used {
+			return key, true
+		}
+		if running == nil {
+			if c.maybeRefresh() {
+				key = c.APIKey()
+				return key, key != used
+			}
+			// Refused by the cooldown, which another call may have started just now.
+			c.mu.Lock()
+			key, running = c.apiKey, c.refreshing
+			c.mu.Unlock()
+			if running == nil {
+				return key, key != used
+			}
+		}
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return "", false
+		}
+	}
 }
 
 // Execute POSTs a GraphQL document to the endpoint, returns the raw
@@ -181,14 +226,14 @@ func (c *Client) Execute(ctx context.Context, query string, vars map[string]any)
 		// would not help.
 		return data, err
 	}
-	if status == http.StatusUnauthorized && c.maybeRefresh() {
+	if status == http.StatusUnauthorized {
 		// The server forgot our key (a restarted omni forgets every
 		// ephemeral bootstrap key). Retry once with the fresh key; a
 		// second 401 fails as before — a configured key the server
-		// rejects is an operator problem, and maybeRefresh already
-		// refused to touch it.
-		data, _, err = c.executeWithKey(ctx, query, vars, c.APIKey())
-		return data, err
+		// rejects is an operator problem, and renewKey refuses to touch it.
+		if fresh, ok := c.renewKey(ctx, key); ok {
+			data, _, err = c.executeWithKey(ctx, query, vars, fresh)
+		}
 	}
 	return data, err
 }

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,11 @@ type channelFixture struct {
 
 func newChannelFixture(t *testing.T, eng *permissions.Engine, groups GroupResolver) channelFixture {
 	t.Helper()
-	s := parseSchema(t, channelTestDSL)
+	return newChannelFixtureOf(t, parseSchema(t, channelTestDSL), eng, groups)
+}
+
+func newChannelFixtureOf(t *testing.T, s ir.Schema, eng *permissions.Engine, groups GroupResolver) channelFixture {
+	t.Helper()
 	hub := eventbus.NewHub()
 	src := &hubPublishingSource{hub: hub}
 	src.rows = map[string][]map[string]any{}
@@ -239,6 +244,55 @@ func TestChannel_GrantedAuthorizesOnTheChannelResource(t *testing.T) {
 		if !ok {
 			t.Errorf("the permission engine was never asked about %s on channel:chat.*; queries: %+v", action, seen)
 		}
+	}
+}
+
+// TestChannel_LongestNameDecides: with doc.* and doc.wiki.* both declared, one
+// grant is asked for, that of the longest name that fits, and a name that only
+// looks like the longer family belongs to the shorter one. A pattern in the
+// subscribed name is a name like any other and hears nothing else.
+func TestChannel_LongestNameDecides(t *testing.T) {
+	eng := allowRules(func(q permissions.Query) bool {
+		return q.UserID == "editor" && q.ResourceType == "channel:doc.wiki.*" || q.UserID == "filer" && q.ResourceType == "channel:doc.*"
+	})
+	f := newChannelFixtureOf(t, parseSchema(t, "table T {\n  id uuid pk\n}\nchannel doc.* {\n  access granted\n}\nchannel doc.wiki.* {\n  access granted\n}\n"), eng, nil)
+	for name, want := range map[string]string{
+		"doc.wiki.new%20season/a.md": "channel:doc.wiki.*",
+		"DOC.Wiki.X":                 "channel:doc.wiki.*",
+		"doc.wi\u212ai.x":            "channel:doc.wiki.*", // the Kelvin sign, a k in lower case
+		"doc.wiki.*":                 "channel:doc.wiki.*",
+		"doc.a.md":                   "channel:doc.*",
+		"doc.*":                      "channel:doc.*",
+		"doc.wiki":                   "channel:doc.*",
+		"doc.wiki.":                  "channel:doc.*",
+		"doc.wikix.a":                "channel:doc.*",
+		"doc..wiki.a":                "channel:doc.*",
+		"doc.%77iki.a":               "channel:doc.*",
+		"doc.wiki%2ea":               "channel:doc.*",
+		"doc. wiki.a":                "channel:doc.*",
+		"doc.":                       "", // not declared
+		" doc.wiki.a":                "",
+	} {
+		for who, holds := range map[string]string{"editor": "channel:doc.wiki.*", "filer": "channel:doc.*", "nobody": "none"} {
+			refusal := f.publish(t, userCtx(who), `mutation { publish(type: `+strconv.Quote(name)+`) }`)
+			if (refusal == "") != (holds == want) {
+				t.Errorf("%s publishes on %q: %q", who, name, refusal)
+			}
+			if who == "nobody" && want != "" && !strings.HasSuffix(refusal, "not authorized to write "+want) {
+				t.Errorf("%q asks for the wrong grant, want %q: %s", name, want, refusal)
+			}
+		}
+	}
+
+	out := f.subscribe(userCtx("editor"), `subscription { events(types: ["doc.wiki.*"]) { eventType } }`)
+	waitSubscribers(t, f.hub, 1)
+	for _, name := range []string{"doc.wiki.a", "doc.wiki.*"} {
+		if msg := f.publish(t, userCtx("editor"), `mutation { publish(type: "`+name+`") }`); msg != "" {
+			t.Fatal(msg)
+		}
+	}
+	if ev := expectEvent(t, out, "events"); ev["eventType"] != "doc.wiki.*" {
+		t.Errorf("listening to the pattern heard %v", ev)
 	}
 }
 

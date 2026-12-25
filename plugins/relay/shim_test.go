@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"example.com/omni/plugin"
 )
 
 // newPluginCaller over the wire, against an in-process fake server — no
@@ -39,7 +41,11 @@ func TestPluginCallerShim(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	call, err := newPluginCaller(srv.URL+"/query", "relay-key")
+	omni, err := plugin.NewClient(plugin.Credentials{Endpoint: srv.URL + "/query", APIKey: "relay-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := newPluginCaller(omni)
 	if err != nil {
 		t.Fatalf("newPluginCaller: %v", err)
 	}
@@ -90,7 +96,7 @@ func TestPluginCallerShim(t *testing.T) {
 	})
 
 	t.Run("endpoint without a host fails fast", func(t *testing.T) {
-		if _, err := newPluginCaller("not-a-url", "k"); err == nil {
+		if _, err := plugin.NewClient(plugin.Credentials{Endpoint: "not-a-url", APIKey: "k"}); err == nil {
 			t.Error("host-less endpoint accepted")
 		}
 	})

@@ -426,6 +426,22 @@ handlers answer the new state, and not when the operation failed.
   fragment, publishing and subscribing are refused; the plugin logs the failed
   publish and the operation stands.
 
+## Editing a page together
+
+People who have the same page of a draft open edit it together over the channel
+`doc.wiki.<draft id, escaped><page path>`
+([Subscriptions & events](../../subscriptions-and-events.md#editing-a-document-together)).
+The plugin declares the family `doc.wiki.*` and takes no part in it: garnish's editors
+talk to each other, and the page is saved as usual.
+
+- `wiki_editor` and `wiki_publisher` may listen and publish. `wiki_reader` may do
+  neither: the events carry text that is not saved yet, and publishing changes what the
+  others have in front of them.
+- The grant is for every page of every draft, as the editors' other grants are.
+- Until the fragment is applied the names fall under core's `doc.*`, which nobody
+  holds, and until the module is enabled again a group's editors do not have the grant.
+  Each person then edits alone.
+
 ## Capabilities
 
 The plugin asks its store what it can do. A store is a `backend.Store`: it lists
@@ -873,6 +889,36 @@ changes through the API are in the [audit trail](../../audit-trail.md). Until an
 applies the fragment, `wiki.signatures.state` answers `available: false` with what
 each page needs, and signing, withdrawing and asking are refused with the reason.
 
+## Setting it up
+
+From a server that runs and an operator who can sign in
+([Deployment](../../deployment.md#the-first-operator)). `TestWikiE2E`
+(`cmd/omni/wikie2e_test.go`) follows this on an empty database and prints each step
+with `-v`.
+
+1. Install and configure the git plugin (`GIT_REPO_URL`), then the wiki plugin. Their
+   packages' drop-ins approve both.
+2. For git, then for wiki: `POST /schema/apply {"fragment": "<plugin>", "dsl":
+   <proposedSchema of its plugins row>}`, then `POST /accessrequests/approve {"id": <its
+   request>, "mode": "extend_role", "role_id": <the role plugin:<plugin>>}`. Both rows
+   then say `ready`, and the wiki loads its pages within a minute.
+3. Make or choose the group: `mutation { createGroups(input: {name: "Harbour", path:
+   "harbour"}) { id } }`.
+4. `POST /plugins/enable {"id": <the wiki's plugins row>, "group_id": …}` makes the
+   group's roles `wiki_reader`, `wiki_editor` and `wiki_publisher`. Never enable the git
+   module for people who are to go through the wiki.
+5. `POST /access/add-people {"group_id": …, "role_id": …, "entries": ["…"]}` for each role.
+6. **Pictures** need more than a wiki role: the client moves their bytes through Files.
+   Give readers a role with `read files` in the group, and editors one with `write files`
+   too. Without it pages show no pictures and none can be added.
+7. **Signers** need a name on their account (`updateUsers`, `name`). Signing in does not
+   set one, and `wiki.sign` refuses an account without, after using up the signing proof.
+
+To upgrade, install the new plugin, repeat step 2 for it if it reports
+`needs-schema` or `needs-permissions`, and repeat step 4 for every group. Until then
+readers and editors keep what they had, and saving goes on working. Step 4 ends the web
+sessions of the group's members; API keys stay.
+
 ## Who can publish
 
 The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
@@ -880,7 +926,8 @@ group when an operator enables the module for that group, and re-enabling it
 syncs the group's roles to the current file (memberships are never touched).
 
 - Every role hears [`wiki.changed`](#the-change-event)
-  (`subscribe channel:wiki.changed`).
+  (`subscribe channel:wiki.changed`). Editors and publishers may also
+  [edit a page together](#editing-a-page-together).
 - `wiki_reader` browses, validates, reads history, lists drafts, asks what it
   may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
   text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that

@@ -50,7 +50,7 @@ func TestAccess_AnswersTheCallersGrants(t *testing.T) {
 	client, bearers := canPerformServer(t)
 	full, _ := wtServer(t, map[string]string{"home.md": page("Home", "")})
 	full.graph = client
-	readOnly := &server{src: backend.NewServerContentSource("http://127.0.0.1:1/query", "key"), graph: client}
+	readOnly := &server{src: backend.NewServerContentSource(omniClient(t, "http://127.0.0.1:1", "key")), graph: client}
 
 	// The editors' role publishes too (the day-one block in roles.txt).
 	for _, c := range []struct {

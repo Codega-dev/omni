@@ -202,7 +202,8 @@ func (s *Subscriber) pump(ctx context.Context, ws *wsConn, handler EventHandler,
 	_ = ws.conn.SetReadDeadline(time.Now().Add(wsHandshakeTimeout))
 
 	var initPayload json.RawMessage
-	if key := s.currentKey(); key != "" {
+	key := s.currentKey()
+	if key != "" {
 		initPayload, _ = json.Marshal(map[string]string{"Authorization": "Bearer " + key})
 	}
 	if err := protoSend(ws, wsMessage{Type: "connection_init", Payload: initPayload}); err != nil {
@@ -276,7 +277,7 @@ func (s *Subscriber) pump(ctx context.Context, ws *wsConn, handler EventHandler,
 			// subscriptions to one bootstrap call however many share
 			// the client.
 			if shouldRefreshAfterRejection(cause) && s.client != nil {
-				s.client.maybeRefresh()
+				s.client.renewKey(ctx, key)
 			}
 			return &SubscriptionError{Field: s.Field, Cause: cause}
 		}

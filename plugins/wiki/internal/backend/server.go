@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"example.com/omni/plugin"
 )
 
 // ServerContentSource reads markdown files from the omni server's Files store
@@ -26,20 +28,20 @@ import (
 // returned by that same List.
 type ServerContentSource struct {
 	endpoint string
-	apiKey   string
-	http     *http.Client
+	http     *http.Client // to omni
+	bytes    *http.Client // to the addresses omni gives for downloads, without its key
 
 	mu  sync.RWMutex
 	ids map[string]string // slash path → file ID, populated by List
 }
 
 // NewServerContentSource returns a Store that reads .md files from the
-// omni Files GraphQL API at endpoint, authenticated with apiKey.
-func NewServerContentSource(endpoint, apiKey string) *ServerContentSource {
+// omni Files GraphQL API of the server omni talks to, as the wiki plugin itself.
+func NewServerContentSource(omni *plugin.Client) *ServerContentSource {
 	return &ServerContentSource{
-		endpoint: endpoint,
-		apiKey:   apiKey,
-		http:     &http.Client{Timeout: 30 * time.Second},
+		endpoint: omni.Endpoint(),
+		http:     omni.HTTPClient(30 * time.Second),
+		bytes:    &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
@@ -194,12 +196,11 @@ func (s *ServerContentSource) gql(ctx context.Context, doc string, vars map[stri
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost, s.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.apiKey)
 
 	resp, err := s.http.Do(req)
 	if err != nil {
@@ -231,7 +232,7 @@ func (s *ServerContentSource) fetch(ctx context.Context, url string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.http.Do(req)
+	resp, err := s.bytes.Do(req)
 	if err != nil {
 		return nil, err
 	}

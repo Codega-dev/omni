@@ -94,7 +94,8 @@ install, start, grant, sign in:
 A sign-in method (an identity provider connection) must be configured for
 the operator to sign in. See
 [Auth & identity](auth-and-identity.md#operators) for what the command does
-in each case.
+in each case, and [Deployment](deployment.md#when-the-first-sign-in-answers-internal-error)
+for why the first sign-in through the auth plugin fails until that plugin is approved.
 
 When it starts, the server logs the routes it is serving:
 

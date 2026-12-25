@@ -57,6 +57,8 @@ type TicketKind struct {
 // keyed by kind name. Schemas without ticket blocks come back unchanged
 // with a nil map. Deterministic: expanding the same schema twice yields
 // identical results, so independent callers may each expand the original.
+//
+// **invariant:** only Tables differs from s, and s.Tables is not touched.
 func ExpandTicketKinds(s ir.Schema) (ir.Schema, map[string]TicketKind, error) {
 	var kindNames []string
 	for _, name := range s.TableNames() {
@@ -73,7 +75,10 @@ func ExpandTicketKinds(s ir.Schema) (ir.Schema, map[string]TicketKind, error) {
 		return ir.Schema{}, nil, fmt.Errorf("ticket kinds declared but table %q is missing", ir.TicketAnchorTable)
 	}
 
-	out := ir.Schema{Tables: make(map[string]ir.TableDef, len(s.Tables))}
+	// A copy with its own table map: everything else the schema declares
+	// (channels, renames, whatever comes next) is not this function's to drop.
+	out := s
+	out.Tables = make(map[string]ir.TableDef, len(s.Tables))
 	for name, t := range s.Tables {
 		out.Tables[name] = t
 	}

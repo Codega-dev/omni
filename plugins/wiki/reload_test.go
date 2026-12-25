@@ -347,7 +347,7 @@ func TestSyncSearch_RetriesFailedWrites(t *testing.T) {
 	defer ts.Close()
 
 	fs := newFakeSource(map[string]string{"a.md": "1"})
-	s := &server{src: fs, searchClient: newSearchClient(ts.URL+"/query", "key", "wiki")}
+	s := &server{src: fs, searchClient: newSearchClient(omniClient(t, ts.URL, "key"), "wiki")}
 
 	sb.setFailing(true)
 	if err := s.reload(); err != nil {

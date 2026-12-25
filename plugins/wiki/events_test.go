@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -240,31 +241,32 @@ func TestChanged_PublishErrorIsNotFatal(t *testing.T) {
 	callHandler(t, s.refresh, map[string]any{})
 }
 
-// Every wiki role hears wiki.changed, the plugin may publish it, and the
-// fragment declares it.
-func TestRoles_Changed(t *testing.T) {
+// Every wiki role hears wiki.changed; those who may save a page, and no reader,
+// may edit it together on doc.wiki.*. The plugin may publish wiki.changed, and the
+// fragment declares both, to be granted.
+func TestRoles_Channels(t *testing.T) {
 	tmpls, err := plugin.LoadRoles("roles.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
+	const changed, together = "subscribe channel:wiki.changed", "subscribe channel:doc.wiki.*, write channel:doc.wiki.*"
+	want := map[string]string{"wiki_reader": changed, "wiki_editor": changed + ", " + together, "wiki_publisher": changed + ", " + together}
 	for _, tm := range tmpls {
-		n := 0
+		var got []string
 		for _, g := range tm.Grants {
-			if g.Action == "subscribe" && g.Resource == "channel:wiki.changed" {
-				n++
+			if strings.HasPrefix(g.Resource, "channel:") {
+				got = append(got, g.Action+" "+g.Resource)
 			}
 		}
-		if n != 1 {
-			t.Errorf("%s holds the wiki.changed subscription %d times", tm.Name, n)
+		if strings.Join(got, ", ") != want[tm.Name] {
+			t.Errorf("%s holds %q, want %q", tm.Name, got, want[tm.Name])
 		}
 	}
-	for file, want := range map[string]string{
-		"permissions.txt": "\nwrite channel:wiki.changed\n",
-		"wiki.dsl":        "\nchannel wiki.changed ",
-	} {
-		raw, err := os.ReadFile(file)
-		if err != nil || !strings.Contains(string(raw), want) {
-			t.Errorf("%s lacks %q (%v)", file, want, err)
-		}
+	if raw, err := os.ReadFile("permissions.txt"); err != nil || !strings.Contains(string(raw), "\nwrite channel:wiki.changed\n") {
+		t.Errorf("permissions.txt does not let the plugin publish wiki.changed (%v)", err)
+	}
+	declared := regexp.MustCompile(`(?m)^channel (\S+) ".*" \{\n  access (\w+)\n\}$`).FindAllStringSubmatch(vocabulary, -1)
+	if len(declared) != 2 || declared[0][1] != "wiki.changed" || declared[1][1] != "doc.wiki.*" || declared[0][2] != "granted" || declared[1][2] != "granted" {
+		t.Errorf("wiki.dsl declares %q", declared)
 	}
 }

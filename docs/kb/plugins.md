@@ -114,6 +114,7 @@ is the bytes the handler returned.
 | `p.HandlerMode` | `ModeLoadBalance` (default) or `ModeExclusive` (sole owner) |
 | `p.OnEvent(field, filter, handler)` | Subscribe to an engine subscription field |
 | `p.Query / p.Mutate(ctx, q, vars, &out)` | Typed-decoded GraphQL query / mutation |
+| `p.Client.HTTPClient(timeout)` | An `http.Client` for hand-built requests to omni, such as calls to another plugin, that keeps up with the plugin's key |
 | `p.Publish(ctx, type, payload)` | Emit an ephemeral event (no table, no row) |
 | `p.Dedup.Seen(ev)` | Idempotency guard — first line of every side-effecting event handler |
 | `p.Run(ctx)` | Connect everything; block until ctx is done |
@@ -385,11 +386,38 @@ p.Tool("notes.add", "Add a note for the caller.", schema, func(ctx context.Conte
 - **Where it works.** `/query`, `/files/` and `/plugin/<name>` (calling another plugin as the
   caller). Every other route refuses it. A 401 under `AsCaller` is returned, never answered
   by refreshing the plugin's key: the caller's grants changed or the hour ran out.
-- **Hand-built requests.** `p.Client.Bearer(ctx)` returns the token a request made under ctx
-  carries (the caller token under `AsCaller`, the plugin's key otherwise); set it as
-  `Authorization: Bearer <token>`.
+- **Hand-built requests.** Send them with `p.Client.HTTPClient(timeout)` (see
+  [Calling another plugin](#calling-another-plugin)), which carries the caller token under
+  `AsCaller` and the plugin's key otherwise. `p.Client.Bearer(ctx)` returns that token for a
+  request sent some other way.
 - **Tests.** `plugin.WithCallerToken(ctx, token)` fabricates the envelope's token for a
   handler under test, as `plugin.WithIdentity` does for the identity.
+
+### Calling another plugin
+
+Plugins have no address for one another: a call is a `POST /plugin/<handler>` to omni, which
+checks the caller's `invoke` grant and vouches for who it is.
+
+```go
+omni := p.Client.HTTPClient(35 * time.Second)
+req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost, base+"/plugin/git.ls", bytes.NewReader(body))
+// ...
+resp, err := omni.Do(req)
+```
+
+- **Never keep the key.** omni forgets the keys it handed out when it restarts, and rotates
+  enrolled ones, so a copy made at startup stops working. `HTTPClient` sends the key the client
+  has at that moment; set no `Authorization` header (`TestPluginsNeverHoldTheirKey`).
+- **After a 401** it gets a fresh key once and sends the request once more, as `Execute` does.
+  A 401 comes from the server's authenticator before any handler runs, so nothing happens
+  twice; no other answer, and no network failure, is retried. Of many calls refused together
+  one refreshes. A body that is not a `bytes.Reader`, `bytes.Buffer` or `strings.Reader`
+  needs `GetBody`, or the 401 is the answer.
+- **Whose call it is.** The context decides: under `AsCaller` the person's token goes out, is
+  never retried and never replaced by the plugin's key. A request that brings its own
+  `Authorization` header is sent as it is. Use `plugin.AsSelf(ctx)` for a call that must be the
+  plugin's whatever the context.
+- **Only omni gets a token.** A request to any other host, a redirect's included, carries none.
 
 ---
 

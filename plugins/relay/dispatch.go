@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"example.com/omni/plugin"
 )
 
 // shimTimeout is the per-dispatch budget for the target's HTTP shim call
@@ -31,29 +33,28 @@ type PluginCaller func(ctx context.Context, handler string, body, result any) er
 // through the omni server's proxy — the same shape as search's
 // newPluginCaller reaching git.readdir. Relay authenticates with its own
 // API key; the server vouches relay's plugin-kind identity to the target.
-func newPluginCaller(omniEndpoint, apiKey string) (PluginCaller, error) {
-	u, err := url.Parse(strings.TrimSpace(omniEndpoint))
+func newPluginCaller(omni *plugin.Client) (PluginCaller, error) {
+	u, err := url.Parse(strings.TrimSpace(omni.Endpoint()))
 	if err != nil {
 		return nil, fmt.Errorf("relay: plugin caller: parse endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("relay: plugin caller: endpoint %q needs a scheme and host", omniEndpoint)
+		return nil, fmt.Errorf("relay: plugin caller: endpoint %q needs a scheme and host", omni.Endpoint())
 	}
 	base := u.Scheme + "://" + u.Host
-	client := &http.Client{Timeout: shimTimeout + 5*time.Second}
+	client := omni.HTTPClient(shimTimeout + 5*time.Second)
 
 	return func(ctx context.Context, handler string, body, result any) error {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return &CallError{Handler: handler, Err: fmt.Errorf("encode request: %w", err)}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost,
 			base+"/plugin/"+handler, bytes.NewReader(raw))
 		if err != nil {
 			return &CallError{Handler: handler, Err: fmt.Errorf("build request: %w", err)}
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+apiKey)
 		resp, err := client.Do(req)
 		if err != nil {
 			// Transport failure: the target may or may not have run.

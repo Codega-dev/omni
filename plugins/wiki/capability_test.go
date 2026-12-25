@@ -43,12 +43,22 @@ func filesStoreServer(t *testing.T) *httptest.Server {
 	return ts
 }
 
+// omniClient is the plugin's client to the server at url, holding key.
+func omniClient(t *testing.T, url, key string) *plugin.Client {
+	t.Helper()
+	c, err := plugin.NewClient(plugin.Credentials{Endpoint: url + "/query", APIKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 // TestServerStore_BrowsesAndRefusesTheRest runs the handlers over the server
 // backend as buildSource makes it: reading works, and everything a capability
 // is needed for answers errNeeds, naming it.
 func TestServerStore_BrowsesAndRefusesTheRest(t *testing.T) {
 	ts := filesStoreServer(t)
-	src, at, err := buildSource(plugin.Credentials{Endpoint: ts.URL + "/query", APIKey: "key"}, Config{Backend: "server"})
+	src, at, err := buildSource(omniClient(t, ts.URL, "key"), Config{Backend: "server"})
 	if err != nil || at != nil {
 		t.Fatalf("buildSource: at set %v, err %v", at != nil, err)
 	}
@@ -133,7 +143,7 @@ func TestNoConcreteGitStoreOutsideBackend(t *testing.T) {
 	// The lines that may name it, by file, and why.
 	allowed := map[string]string{
 		// gitOpener is where the git store is built; its callers see a Store.
-		"main.go": "src, err := backend.NewGitContentSource(endpoint, apiKey, worktree)",
+		"main.go": "src, err := backend.NewGitContentSource(omni, worktree)",
 	}
 	seen := map[string]int{}
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
