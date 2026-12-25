@@ -101,7 +101,7 @@ The mode check is skipped on a Windows drive mounted into WSL without the
 can be stored.
 `loadSecrets` parses it with `iniconfig.Pairs`, which touches no environment
 variable. The server's own secrets are `JWT_SECRET`,
-`GOOGLE_OAUTH_CLIENT_SECRET`, `MCI_CHAT_TOKEN`, `SERVER_SECRETS_KEY` and
+`GOOGLE_OAUTH_CLIENT_SECRET`, `SERVER_SECRETS_KEY` and
 `PGPASSWORD` for a passworded database role (applied to the server's pools when
 the DSN omits the password, so a DSN in an ini never carries one); every other
 pair in the file is a storage-backend credential — including a leftover
@@ -396,7 +396,7 @@ certbot deploy hook restarts the server after each renewal.
 Strict `.ini` vs Doppler split: `DOMAIN` (as `OAUTH_REDIRECT_BASE`),
 `CERTBOT_EMAIL`, and `GOOGLE_OAUTH_CLIENT_ID` are configuration and live in
 `omni.ini` — never in Doppler. Doppler holds secrets only (`DO_API_TOKEN`,
-`B2_*_KEY_*`, `GOOGLE_OAUTH_CLIENT_SECRET`, plugin passwords, `MCI_CHAT_TOKEN`,
+`B2_*_KEY_*`, `GOOGLE_OAUTH_CLIENT_SECRET`, plugin passwords,
 `SERVER_SECRETS_KEY`); see `packaging/doppler-inventory.md`. `omni provision`
 never demands a domain from Doppler and never rewrites `omni.ini`.
 

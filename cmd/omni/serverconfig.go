@@ -21,7 +21,7 @@ import (
 // os.Getenv("PORT") / ("DATABASE_URL") / ... directly.
 //
 // Secrets (JWT_SECRET, GOOGLE_OAUTH_CLIENT_SECRET,
-// B2_KEY_ID/B2_APP_KEY, DOPPLER_TOKEN, MCI_CHAT_TOKEN) NEVER flow through
+// B2_KEY_ID/B2_APP_KEY, DOPPLER_TOKEN) NEVER flow through
 // this struct; they come from the secrets file into Secrets (see
 // secrets.go). A database role's password is a secret too: a configured
 // DSN carries none, and the secrets file's PGPASSWORD fills it.
@@ -62,11 +62,6 @@ type serverConfig struct {
 	B2Bucket  string
 	B2Region  string
 	StateFile string
-	// MCIChatURL is the mci harness chat-completions URL (MCI_CHAT_URL).
-	MCIChatURL string
-	// MCIChatTimeoutSecs bounds one federated chat turn in seconds
-	// (MCI_CHAT_TIMEOUT_SECS). Parsed at load; garbage falls back.
-	MCIChatTimeoutSecs int
 	// MCPResultLimit cuts one MCP tool result at this many bytes
 	// (MCP_RESULT_LIMIT, the mcp_result_limit setting). Garbage falls back.
 	MCPResultLimit int
@@ -151,8 +146,6 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		OAuthRedirectBase:      "https://codega.io",
 		OAuthAllowedRedirects:  "",
 		StateFile:              "",
-		MCIChatURL:             "http://127.0.0.1:11500/v1/chat/completions",
-		MCIChatTimeoutSecs:     600,
 		MCPResultLimit:         262144,
 		QueryReplyLimit:        8388608,
 		AuditRetentionYears:    7,
@@ -223,14 +216,6 @@ func serverConfigFrom(ini map[string]string) serverConfig {
 		}
 		if v, ok := ini["STATE_FILE"]; ok && v != "" {
 			cfg.StateFile = v
-		}
-		if v, ok := ini["MCI_CHAT_URL"]; ok && strings.TrimSpace(v) != "" {
-			cfg.MCIChatURL = strings.TrimSpace(v)
-		}
-		if v, ok := ini["MCI_CHAT_TIMEOUT_SECS"]; ok && strings.TrimSpace(v) != "" {
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
-				cfg.MCIChatTimeoutSecs = n
-			}
 		}
 		if v, ok := ini["MCP_RESULT_LIMIT"]; ok && strings.TrimSpace(v) != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {

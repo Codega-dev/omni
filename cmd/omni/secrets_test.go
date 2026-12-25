@@ -21,11 +21,11 @@ func writeSecretsFile(t *testing.T, body string, mode os.FileMode) string {
 }
 
 func TestLoadSecretsUsesTheSecretsFile(t *testing.T) {
-	p := writeSecretsFile(t, "JWT_SECRET=file-jwt\n"+retiredOperatorTokenName+"=file-admin\nGOOGLE_OAUTH_CLIENT_SECRET=file-google\nMCI_CHAT_TOKEN=file-chat\nSERVER_SECRETS_KEY=file-key\nPGPASSWORD=file-pg\nB2_KEY_ID=file-b2\n", 0o600)
+	p := writeSecretsFile(t, "JWT_SECRET=file-jwt\n"+retiredOperatorTokenName+"=file-admin\nGOOGLE_OAUTH_CLIENT_SECRET=file-google\nSERVER_SECRETS_KEY=file-key\nPGPASSWORD=file-pg\nB2_KEY_ID=file-b2\n", 0o600)
 	sec := loadSecrets(p)
 	want := Secrets{
 		JWTSecret: "file-jwt", GoogleOAuthClientSecret: "file-google",
-		MCIChatToken: "file-chat", ServerSecretsKey: "file-key", PGPassword: "file-pg",
+		ServerSecretsKey: "file-key", PGPassword: "file-pg",
 	}
 	if got := sec.Storage["B2_KEY_ID"]; got != "file-b2" {
 		t.Errorf("Storage[B2_KEY_ID] = %q, want the file value", got)
@@ -125,7 +125,7 @@ func TestLoadSecretsIgnoresASecretSetOnlyInTheEnvironment(t *testing.T) {
 	p := writeSecretsFile(t, "# nothing here\n", 0o600)
 	sec := loadSecrets(p)
 	if sec.JWTSecret != "" || sec.GoogleOAuthClientSecret != "" ||
-		sec.MCIChatToken != "" || sec.ServerSecretsKey != "" || sec.PGPassword != "" {
+		sec.ServerSecretsKey != "" || sec.PGPassword != "" {
 		t.Errorf("environment values reached the Secrets struct: %+v", sec)
 	}
 	if v, ok := sec.Storage["B2_KEY_ID"]; ok {

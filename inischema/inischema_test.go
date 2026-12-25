@@ -415,8 +415,6 @@ func TestParseIniSchema_RealFiles(t *testing.T) {
 			"OAUTH_ALLOWED_REDIRECTS": {Label: "OAuth allowed redirects", Type: ConfigString},
 			"TLS_CERT_FILE":           {Label: "TLS cert file", Type: ConfigString},
 			"HTTPS_PORT":              {Label: "HTTPS port", Type: ConfigInt},
-			"MCI_CHAT_URL":            {Label: "MCI chat URL", Type: ConfigString},
-			"MCI_CHAT_TIMEOUT_SECS":   {Label: "MCI chat timeout", Type: ConfigInt},
 			"AUDIT_RETENTION_YEARS":   {Label: "Audit retention", Type: ConfigInt},
 			"SCHEMA_ENDPOINTS":        {Label: "Schema endpoints", Type: ConfigString},
 			"OMNI_BACKUP_MAX_AGE":     {Label: "Backup max age", Type: ConfigString},

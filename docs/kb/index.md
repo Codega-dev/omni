@@ -105,6 +105,8 @@ Read the orientation pages first; the rest is reference you can dip into.
   over HTTP.
 - **[MCP](mcp.md)** — omni as a datastore for AI clients: `POST /mcp`, the six tools,
   the DSL reference resources, and attribution in the audit trail.
+- **[OpenAI API](openai-api.md)** — `POST /v1/chat/completions` and `GET /v1/models`,
+  relayed to the chat plugin, streaming included.
 - **[Saved views](saved-views.md)** — screens an AI client writes as text, stores in the
   `SavedViews` table, and garnish opens: the file form, the Bindings JSON, and what renders live.
 - **[Saved tree filters](saved-tree-filters.md)** — named filters for one bound table,

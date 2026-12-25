@@ -33,8 +33,6 @@ type Secrets struct {
 	JWTSecret string
 	// GoogleOAuthClientSecret is the legacy Google OIDC client secret.
 	GoogleOAuthClientSecret string
-	// MCIChatToken is the bearer the mci harness requires (MCI_CHAT_TOKEN).
-	MCIChatToken string
 	// ServerSecretsKey seals the server_secrets rows (SERVER_SECRETS_KEY).
 	ServerSecretsKey string
 	// PGPassword is the database role's password (PGPASSWORD); applied to
@@ -50,7 +48,7 @@ type Secrets struct {
 // are kept out of Secrets.Storage.
 var secretNames = []string{
 	"JWT_SECRET", "GOOGLE_OAUTH_CLIENT_SECRET",
-	"MCI_CHAT_TOKEN", "SERVER_SECRETS_KEY", "PGPASSWORD",
+	"SERVER_SECRETS_KEY", "PGPASSWORD",
 }
 
 // secretsFromPairs maps secrets-file pairs onto the struct.
@@ -66,7 +64,6 @@ func secretsFromPairs(m map[string]string) Secrets {
 		Storage:                 creds,
 		JWTSecret:               get("JWT_SECRET"),
 		GoogleOAuthClientSecret: get("GOOGLE_OAUTH_CLIENT_SECRET"),
-		MCIChatToken:            get("MCI_CHAT_TOKEN"),
 		ServerSecretsKey:        get("SERVER_SECRETS_KEY"),
 		PGPassword:              get("PGPASSWORD"),
 	}

@@ -50,12 +50,6 @@ func TestServerConfigDefaults(t *testing.T) {
 	if cfg.StateFile != "" {
 		t.Errorf("StateFile = %q, want empty", cfg.StateFile)
 	}
-	if cfg.MCIChatURL != "http://127.0.0.1:11500/v1/chat/completions" {
-		t.Errorf("MCIChatURL = %q", cfg.MCIChatURL)
-	}
-	if cfg.MCIChatTimeoutSecs != 600 {
-		t.Errorf("MCIChatTimeoutSecs = %d, want 600", cfg.MCIChatTimeoutSecs)
-	}
 	if cfg.AuditRetentionYears != 7 {
 		t.Errorf("AuditRetentionYears = %d, want 7", cfg.AuditRetentionYears)
 	}
@@ -97,8 +91,6 @@ func TestServerConfigIniWinsOverDefaults(t *testing.T) {
 		"STATE_FILE":              "/tmp/state.json",
 		"GOOGLE_OAUTH_CLIENT_ID":  "client.apps.test",
 		"MIGRATE_DATABASE_URL":    "postgres:///omni_ddl",
-		"MCI_CHAT_URL":            "http://harness.test/v1/chat/completions",
-		"MCI_CHAT_TIMEOUT_SECS":   "30",
 		"AUDIT_RETENTION_YEARS":   "3",
 		"SCHEMA_ENDPOINTS":        "off",
 		"SCHEMA_AUTO_MIGRATE":     "off",
@@ -146,12 +138,6 @@ func TestServerConfigIniWinsOverDefaults(t *testing.T) {
 	}
 	if cfg.MigrateDatabaseURL != "postgres:///omni_ddl" {
 		t.Errorf("MigrateDatabaseURL = %q", cfg.MigrateDatabaseURL)
-	}
-	if cfg.MCIChatURL != "http://harness.test/v1/chat/completions" {
-		t.Errorf("MCIChatURL = %q", cfg.MCIChatURL)
-	}
-	if cfg.MCIChatTimeoutSecs != 30 {
-		t.Errorf("MCIChatTimeoutSecs = %d, want 30", cfg.MCIChatTimeoutSecs)
 	}
 	if cfg.AuditRetentionYears != 3 {
 		t.Errorf("AuditRetentionYears = %d, want 3", cfg.AuditRetentionYears)
@@ -245,8 +231,8 @@ func TestServerConfigIgnoresEnv(t *testing.T) {
 func TestServerIniFiles_Layers(t *testing.T) {
 	repo := t.TempDir()
 	project := t.TempDir()
-	writeIni(t, repo, "omni.ini", "PORT = 8080\nDATABASE_URL = postgres:///base\nOMNI_SCHEMA_DIR = schema\nOAUTH_REDIRECT_BASE = https://codega.io\nMCI_CHAT_TIMEOUT_SECS = 1\n")
-	writeIni(t, repo, "omni.dev.ini", "DATABASE_URL = postgres://postgres@localhost:5432/omni\nMCI_CHAT_TIMEOUT_SECS = 2\n")
+	writeIni(t, repo, "omni.ini", "PORT = 8080\nDATABASE_URL = postgres:///base\nOMNI_SCHEMA_DIR = schema\nOAUTH_REDIRECT_BASE = https://codega.io\n")
+	writeIni(t, repo, "omni.dev.ini", "DATABASE_URL = postgres://postgres@localhost:5432/omni\n")
 	writeIni(t, repo, "omni.local.ini", "OAUTH_REDIRECT_BASE = http://localhost:8080\nDATABASE_URL = postgres://postgres@localhost:5432/mine\n")
 	writeIni(t, project, "omni.local.ini", "PORT = 8081\nDATABASE_URL = postgres://postgres@localhost:5432/omni_codega\n")
 
@@ -257,8 +243,8 @@ func TestServerIniFiles_Layers(t *testing.T) {
 	if cfg.DatabaseURL != "postgres://postgres@localhost:5432/mine" || cfg.OAuthRedirectBase != "http://localhost:8080" {
 		t.Errorf("checkout overlay: db %q redirect %q", cfg.DatabaseURL, cfg.OAuthRedirectBase)
 	}
-	if cfg.MCIChatTimeoutSecs != 2 || cfg.Port != "8080" {
-		t.Errorf("dev file then base: timeout %d port %q", cfg.MCIChatTimeoutSecs, cfg.Port)
+	if cfg.Port != "8080" {
+		t.Errorf("dev file then base: port %q", cfg.Port)
 	}
 
 	t.Chdir(project)
@@ -280,15 +266,11 @@ func TestServerIniFiles_Layers(t *testing.T) {
 // never unbounded) — same rule the old env parsing enforced.
 func TestServerConfigGarbageIniFallsBack(t *testing.T) {
 	ini := map[string]string{
-		"MCI_CHAT_TIMEOUT_SECS": "banana",
 		"AUDIT_RETENTION_YEARS": "999",
 		"OMNI_BACKUP_MAX_AGE":   "not-a-duration",
 		"OMNI_BACKUP_TIMEOUT":   "-5m",
 	}
 	cfg := serverConfigFrom(ini)
-	if cfg.MCIChatTimeoutSecs != 600 {
-		t.Errorf("MCIChatTimeoutSecs = %d, want fallback 600", cfg.MCIChatTimeoutSecs)
-	}
 	if cfg.AuditRetentionYears != 7 {
 		t.Errorf("AuditRetentionYears = %d, want fallback 7", cfg.AuditRetentionYears)
 	}
