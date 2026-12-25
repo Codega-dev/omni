@@ -328,6 +328,16 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		if !ok {
 			return engine.GroupSet{Direct: []string{}, Visible: []string{}, Ancestors: []string{}}, nil
 		}
+		return groupSetForUser(ctx, pool, u)
+	}
+}
+
+// groupSetForUser is groupResolver's body for one named user: the same
+// membership expansion, personal-group and bound cuts, keyed on u rather
+// than on the request's caller. POST /access/explain uses it to ask for
+// the explained user's Visible set instead of the caller's.
+func groupSetForUser(ctx context.Context, pool *pgxpool.Pool, u auth.User) (engine.GroupSet, error) {
+	{
 		if u.Kind == "plugin" {
 			rows, err := pool.Query(ctx, `SELECT id::text FROM groups`)
 			if err != nil {
@@ -1083,6 +1093,13 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
+	// /access/explain: why the engine allows or refuses a user an
+	// action on a resource in a group (see accessexplain.go). Mounted
+	// behind plain authenticator.Middleware like the other caller
+	// routes: session or API key only, no OAuth audience.
+	http.Handle("/access/explain", obs.HTTPMiddleware("access-explain",
+		authenticator.Middleware(rateLimit(limiter,
+			accessExplainHandler(accessExplainFor(pool, permEngine, ir))))))
 	// /access/add-people: add members and invites in one call, behind the
 	// ordinary authenticator (see accessaddpeople.go).
 	http.Handle("/access/add-people", obs.HTTPMiddleware("access-add-people",
@@ -1574,11 +1591,17 @@ func extractAllowDestructive(args []string) bool {
 // (user, resource, action) tuple. With a target path ($4), only grants
 // held in that group or an ancestor apply, plus grants held in the root
 // "system" group, which reach every tree (top-level groups included).
+// The trailing role and group columns let POST /access/explain name
+// the membership each rule came through; the engine ignores them.
 const resolvePermissionsSQL = `
 SELECT
   rp.effect,
   rp.conditions,
-  nlevel(mg.path)::integer AS depth
+  nlevel(mg.path)::integer AS depth,
+  gr.id::text AS role_id,
+  gr.name AS role_name,
+  mg.id::text AS group_id,
+  mg.path::text AS group_path
 FROM memberships m
 JOIN grouproles gr      ON gr.id = m.group_role_id
 JOIN groups mg          ON mg.id = m.group_id
@@ -1673,10 +1696,17 @@ func resolvePermissions(pool *pgxpool.Pool) permissions.RuleResolver {
 				effect     string
 				conditions []byte
 				depth      int32
+				roleID     string
+				roleName   string
+				groupID    string
+				groupPath  string
 			)
-			if err := rows.Scan(&effect, &conditions, &depth); err != nil {
+			if err := rows.Scan(&effect, &conditions, &depth, &roleID, &roleName, &groupID, &groupPath); err != nil {
 				return nil, err
 			}
+			// roleID, roleName, groupID and groupPath are scanned for
+			// column alignment only: POST /access/explain reads them
+			// from the same query; the engine ignores them.
 			rules = append(rules, permissions.Rule{
 				Effect:     permissions.Effect(effect),
 				Conditions: json.RawMessage(conditions),

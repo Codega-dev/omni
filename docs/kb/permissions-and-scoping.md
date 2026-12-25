@@ -202,10 +202,13 @@ The engine's two invariants: *Authorize is default-deny — true only when an
 applicable allow is found and no applicable deny is*; and *an explicit deny always
 outranks an allow, regardless of group depth or rule order.*
 
+`POST /access/explain` reports which memberships counted and which rules matched for one
+(user, resource, action, group) question — see [Access explain](access-explain.md).
+
 ### Conditions
 
-A `RolePermissions.conditions` value is the JSON object of a
-`predicate.Node` — what `json.Marshal` of the node gives — or null for an
+A `RolePermissions.conditions` value is the JSON object of a glimmer
+`predicate` node — what `json.Marshal` of the node gives — or null for an
 unconditional rule:
 
 ```json
