@@ -279,7 +279,35 @@ completions buffer each upstream `data:` payload as an event for `next`
 failure ends the stream with one OpenAI error event. Usage is priced from
 the model entry's `cost.text` prices when present, else the seat's ini
 prices, and recorded as AI spend. These handlers write no ticket, comment
-or turn rows; `conversation` is used only for the session header.
+or turn rows unless the request names a `conversation` — see
+[Saving a conversation](#saving-a-conversation).
+
+## Saving a conversation
+
+When `chat.openai.completions` receives a non-empty `conversation`, it is
+a Conversations ticket id and the request is saved exactly as the ticket
+path saves a turn: new `user` messages as the caller's comments, new
+`tool` messages as tool-result comments with turn rows (outcome always
+`ok` through this path), the reply comment and its streaming turn row
+under the plugin's key, draft rewrites every 300 ms, the final write
+with model, tokens and cost, `idle` → `running` → `idle` moves, and
+chunk events on `chat.<ticket id>`. The request's messages (without
+`system`) must match the saved thread by role — skipping `error` rows
+and empty stopped rows — or the request is refused 409
+`conversation_mismatch`; a new `assistant` message is refused the same
+way. A non-owner or non-Conversations ticket is 404
+`conversation_not_found` with no upstream call; a running turn is 409
+`conversation_busy`. A `user` message's `image_url` part with URL
+`omni-file:<file id>` is recorded as an attachment, read as the caller,
+and sent upstream as a `data:` URI (at most 8 per message, with the
+one-line notes for a model that takes no images — by the model entry's
+`modalities.input` / `architecture.input_modalities`, else
+`CHAT_VISION_MODELS` — or an unreadable file). For a stream that named a
+conversation, `chat.openai.completions.cancel` and the 60 second idle
+rule end only the stream; `chat.conversation.stop` (`{"ticket_id"}`)
+stops the running turn the way `chat.turn.stop` does (body from the
+last draft, row `stopped`, state back to `idle`), and answers `{}` when
+no turn is running.
 
 ## Images
 

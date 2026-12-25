@@ -181,7 +181,66 @@ mid-stream failure ends the stream with one OpenAI error event. Callers
 must be humans and within their AI quota (401 / 429). Usage is priced from
 the model entry's `cost.text` prices when present, else the seat's ini
 prices, and recorded as AI spend. These handlers write no ticket, comment
-or turn rows.
+or turn rows unless the request names a conversation — see
+[Saving a conversation](#saving-a-conversation).
+
+## Saving a conversation
+
+When `chat.openai.completions` receives a non-empty `conversation`, it is
+the id of a Conversations ticket and the request is saved exactly as the
+ticket path (`chat.turn.start` with `ticket_id`) saves a turn: the
+person's new comments as the caller, the reply comment and its turn row
+under the plugin's key in `streaming`, the draft rewritten at most every
+300 ms, the final write with body, model, tokens and cost, the ticket's
+`idle` → `running` → `idle` moves, and the chunk events on
+`chat.<ticket id>`. The session header still carries the conversation id.
+A request without a `conversation` writes no ticket, comment, turn or
+attachment row.
+
+The request carries the whole conversation. The plugin takes its
+messages without the `system` ones and matches the saved thread against
+the start of that list by role (`user`, `assistant`, `tool`), in thread
+order, leaving out rows whose turn ended `error` and stopped rows with
+empty text (a stopped row with text counts as an `assistant` row). When
+the saved rows are not a prefix of the request's roles it answers 409
+`conversation_mismatch` and saves nothing. The messages after the
+matched part are new and are saved in order: a `user` message as the
+person's comment, written as the caller; a `tool` message as a
+tool-result comment with its turn row (`tool_call_id` from the message,
+the tool's name from the assistant message that asked for it, the output
+cut to the ticket path's 64 KiB cap, outcome always `ok` through this
+path). A new `assistant` message after the matched part is refused with
+409 `conversation_mismatch`. When the saved rows already end with a
+person or tool row and the request is no longer than them, nothing new
+is saved and the turn runs (a retry after a failed turn).
+
+Before saving, the caller must be a human who owns the Conversations
+ticket and no turn may be running on it: an unreadable or non-Conversations
+ticket answers 404 `conversation_not_found` with no upstream call, and a
+running or streaming turn answers 409 `conversation_busy`.
+
+A `user` message's `image_url` part whose URL is `omni-file:<file id>`
+names a file already stored in omni: it is recorded as that comment's
+attachment (`TicketAttachments`, kind `screenshot`), read as the caller,
+and sent upstream as a `data:` URI. At most 8 images per message; a
+model that takes no images or a file that cannot be read yields the
+one-line notes (`[image <id> not sent: model <model> does not take
+images]`, `[image <id> not sent: more than 8 images]`, `[image <id>
+could not be read]`). Whether a model takes images is the model
+entry's `modalities.input` or `architecture.input_modalities` when the
+server reported one, else `CHAT_VISION_MODELS`. `omni-file:` URLs are
+resolved for requests without a conversation too, without saving
+anything.
+
+Disconnect versus stop: for a stream that named a conversation,
+`chat.openai.completions.cancel` and the 60 second idle rule end only
+the stream — the upstream call runs to its end and the reply is saved.
+`chat.conversation.stop` (`{"ticket_id"}`, reply `{}`) stops the
+running turn on a conversation the caller owns the way `chat.turn.stop`
+does on the ticket path: body from the last draft, row `stopped`, state
+back to `idle`; with no turn running it answers `{}`. A stream that
+named no conversation keeps the Epic 1203 behaviour (cancel and idle
+cancel the upstream call).
 
 ## Seats and tiers
 
