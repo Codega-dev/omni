@@ -201,13 +201,15 @@ func (h *HandlerConn) currentKey() string {
 	return h.apiKey
 }
 
-// tryRefresh swaps in a fresh key when the client has a Refresh (a
-// bootstrap-sourced credential). Reports whether it did.
-func (h *HandlerConn) tryRefresh() bool {
-	if h.client != nil {
-		return h.client.maybeRefresh()
+// tryRefresh makes sure the next dial has another key than used, which the
+// server refused: one the client got meanwhile, or a fresh one when it has a
+// Refresh (a bootstrap-sourced credential). Reports whether it does.
+func (h *HandlerConn) tryRefresh(ctx context.Context, used string) bool {
+	if h.client == nil {
+		return false
 	}
-	return false
+	_, ok := h.client.renewKey(ctx, used)
+	return ok
 }
 
 // SetMode sets the registration mode (e.g. ModeExclusive for a
@@ -362,7 +364,8 @@ func (h *HandlerConn) runOnce(ctx context.Context) error {
 func (h *HandlerConn) pump(ctx context.Context, ws *wsConn) error {
 	// connection_init + ack — same dance the Subscriber does.
 	var initPayload json.RawMessage
-	if key := h.currentKey(); key != "" {
+	key := h.currentKey()
+	if key != "" {
 		initPayload, _ = json.Marshal(map[string]string{"Authorization": "Bearer " + key})
 	}
 	_ = ws.conn.SetReadDeadline(time.Now().Add(wsHandshakeTimeout))
@@ -504,7 +507,7 @@ func (h *HandlerConn) pump(ctx context.Context, ws *wsConn) error {
 			// finds the cooldown spent and stays terminal, so "retry
 			// once" holds. The administrator's verdict never refreshes.
 			cause := string(msg.Payload)
-			if shouldRefreshAfterRejection(cause) && h.tryRefresh() {
+			if shouldRefreshAfterRejection(cause) && h.tryRefresh(ctx, key) {
 				return fmt.Errorf("plugin: credential rejected, re-bootstrapped: %s", cause)
 			}
 			return fmt.Errorf("%w: %s", ErrRegistrationRejected, cause)

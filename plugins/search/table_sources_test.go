@@ -41,7 +41,11 @@ func TestDSLFetcherSendsKey(t *testing.T) {
 		w.Write([]byte("table X {}"))
 	}))
 	defer srv.Close()
-	fetch, err := newDSLFetcher(srv.URL+"/query", func() string { return "k1" })
+	omni, err := plugin.NewClient(plugin.Credentials{Endpoint: srv.URL + "/query", APIKey: "k1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch, err := newDSLFetcher(omni)
 	if err != nil {
 		t.Fatal(err)
 	}

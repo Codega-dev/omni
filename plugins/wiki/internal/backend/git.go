@@ -28,27 +28,25 @@ import (
 // **invariant:** baseURL is a valid scheme+host with no trailing slash.
 type GitContentSource struct {
 	baseURL  string // e.g. http://localhost:8080
-	apiKey   string
 	worktree string // "" = default branch
 	http     *http.Client
 }
 
 // NewGitContentSource builds a GitContentSource that calls the git plugin
-// at the server derived from omniEndpoint. worktree selects the git worktree
-// to read from; empty means the default branch.
-func NewGitContentSource(omniEndpoint, apiKey, worktree string) (*GitContentSource, error) {
-	u, err := url.Parse(strings.TrimSpace(omniEndpoint))
+// through the server omni talks to, as the wiki plugin itself. worktree selects
+// the git worktree to read from; empty means the default branch.
+func NewGitContentSource(omni *plugin.Client, worktree string) (*GitContentSource, error) {
+	u, err := url.Parse(strings.TrimSpace(omni.Endpoint()))
 	if err != nil {
 		return nil, fmt.Errorf("wikigit: parse endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("wikigit: endpoint %q needs a scheme and host", omniEndpoint)
+		return nil, fmt.Errorf("wikigit: endpoint %q needs a scheme and host", omni.Endpoint())
 	}
 	return &GitContentSource{
 		baseURL:  u.Scheme + "://" + u.Host,
-		apiKey:   apiKey,
 		worktree: worktree,
-		http:     &http.Client{Timeout: 30 * time.Second},
+		http:     omni.HTTPClient(30 * time.Second),
 	}, nil
 }
 
@@ -621,13 +619,12 @@ func (g *GitContentSource) call(ctx context.Context, handler string, body, resul
 	if err != nil {
 		return fmt.Errorf("wikigit: encode request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost,
 		g.baseURL+"/plugin/"+handler, bytes.NewReader(raw))
 	if err != nil {
 		return fmt.Errorf("wikigit: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+g.apiKey)
 	resp, err := g.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("wikigit: %s: %w", handler, err)

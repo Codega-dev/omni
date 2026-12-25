@@ -210,7 +210,7 @@ func main() {
 	}
 
 	// Build the store, and what opens it at a draft.
-	src, at, err := buildSource(creds, cfg)
+	src, at, err := buildSource(p.Client, cfg)
 	if err != nil {
 		log.Fatalf("wiki plugin: %v", err)
 	}
@@ -220,7 +220,7 @@ func main() {
 	var sc *searchClient
 	searchRepoID := cfg.SearchRepoID
 	if searchRepoID != "-" {
-		sc = newSearchClient(creds.Endpoint, creds.APIKey, searchRepoID)
+		sc = newSearchClient(p.Client, searchRepoID)
 	}
 
 	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope}
@@ -380,12 +380,12 @@ const gitChangedEvent = "git.changed"
 // buildSource builds the configured store, the one place a concrete store is
 // made. at opens the same backend bound to a draft's worktree, and is nil for a
 // backend without drafts.
-func buildSource(creds plugin.Credentials, cfg Config) (src backend.Store, at func(worktree string) (backend.Store, error), err error) {
+func buildSource(omni *plugin.Client, cfg Config) (src backend.Store, at func(worktree string) (backend.Store, error), err error) {
 	switch cfg.Backend {
 	case "server":
-		return backend.NewServerContentSource(creds.Endpoint, creds.APIKey), nil, nil
+		return backend.NewServerContentSource(omni), nil, nil
 	case "git":
-		at = gitOpener(creds.Endpoint, creds.APIKey)
+		at = gitOpener(omni)
 		src, err = at(cfg.GitWorktree)
 		return src, at, err
 	default:
@@ -396,9 +396,9 @@ func buildSource(creds plugin.Credentials, cfg Config) (src backend.Store, at fu
 }
 
 // gitOpener opens the git backend bound to a worktree ("" = trunk).
-func gitOpener(endpoint, apiKey string) func(worktree string) (backend.Store, error) {
+func gitOpener(omni *plugin.Client) func(worktree string) (backend.Store, error) {
 	return func(worktree string) (backend.Store, error) {
-		src, err := backend.NewGitContentSource(endpoint, apiKey, worktree)
+		src, err := backend.NewGitContentSource(omni, worktree)
 		if err != nil {
 			return nil, err // never a typed nil
 		}

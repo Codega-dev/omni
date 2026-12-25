@@ -293,9 +293,8 @@ func signStoreError(err error) error {
 
 // commsMailer sends through the comms plugin's comms.send.
 type commsMailer struct {
-	url    string
-	client *plugin.Client
-	http   *http.Client
+	url  string
+	http *http.Client
 }
 
 // newCommsMailer builds the mailer for the server client talks to.
@@ -304,7 +303,7 @@ func newCommsMailer(client *plugin.Client) (*commsMailer, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("wiki: endpoint %q needs a scheme and host", client.Endpoint())
 	}
-	return &commsMailer{url: u.Scheme + "://" + u.Host + "/plugin/comms.send", client: client, http: &http.Client{Timeout: 30 * time.Second}}, nil
+	return &commsMailer{url: u.Scheme + "://" + u.Host + "/plugin/comms.send", http: client.HTTPClient(30 * time.Second)}, nil
 }
 
 func (m *commsMailer) Send(ctx context.Context, to, subject, text string) error {
@@ -312,12 +311,11 @@ func (m *commsMailer) Send(ctx context.Context, to, subject, text string) error 
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.url, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost, m.url, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+m.client.APIKey())
 	resp, err := m.http.Do(req)
 	if err != nil {
 		return err

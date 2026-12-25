@@ -767,13 +767,12 @@ func computeHashes(pages map[string]*wikitree.Page) map[string]string {
 // searchClient makes fire-and-forget calls to the search plugin.
 type searchClient struct {
 	baseURL string
-	apiKey  string
 	repoID  string
 	http    *http.Client
 }
 
-func newSearchClient(omniEndpoint, apiKey, repoID string) *searchClient {
-	baseURL := omniEndpoint
+func newSearchClient(omni *plugin.Client, repoID string) *searchClient {
+	baseURL := omni.Endpoint()
 	if idx := strings.Index(baseURL, "/query"); idx > 0 {
 		baseURL = baseURL[:idx]
 	}
@@ -784,9 +783,8 @@ func newSearchClient(omniEndpoint, apiKey, repoID string) *searchClient {
 	}
 	return &searchClient{
 		baseURL: baseURL,
-		apiKey:  apiKey,
 		repoID:  repoID,
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http:    omni.HTTPClient(30 * time.Second),
 	}
 }
 
@@ -826,11 +824,11 @@ func (c *searchClient) query(ctx context.Context, bearer string, body, result an
 }
 
 func (c *searchClient) call(ctx context.Context, handler string, body, result any) error {
-	return c.callWith(ctx, c.apiKey, handler, body, result)
+	return c.callWith(plugin.AsSelf(ctx), "", handler, body, result)
 }
 
 // callWith posts one handler call to the search plugin under bearer, the token
-// the Authorization header carries.
+// the Authorization header carries, or for "" the plugin's own current key.
 func (c *searchClient) callWith(ctx context.Context, bearer, handler string, body, result any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -842,7 +840,9 @@ func (c *searchClient) callWith(ctx context.Context, bearer, handler string, bod
 		return fmt.Errorf("wiki: search call build: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("wiki: search %s: %w", handler, err)

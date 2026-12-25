@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"example.com/omni/plugin"
@@ -210,7 +211,7 @@ func testGitSource(t *testing.T, stub *gitStub) *GitContentSource {
 	t.Helper()
 	ts := httptest.NewServer(stub.handler())
 	t.Cleanup(ts.Close)
-	src, err := NewGitContentSource(ts.URL+"/query", "key", "")
+	src, err := NewGitContentSource(omniClient(t, ts.URL, "key"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,5 +646,41 @@ func TestGit_CommitStaleIsData(t *testing.T) {
 	}
 	if res.Status != StatusStale || len(res.Stale) != 1 || res.Stale[0].Current != "v9" || res.Head != "h" {
 		t.Errorf("res = %+v", res)
+	}
+}
+
+// TestGit_SurvivesARestartOfOmni: omni forgets the keys it handed out when it
+// restarts, and a store opened before that goes on working with the new one.
+func TestGit_SurvivesARestartOfOmni(t *testing.T) {
+	stub := (&gitStub{}).handler()
+	var known atomic.Value
+	known.Store("first")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+known.Load().(string) {
+			http.Error(w, "auth: unrecognised API key", http.StatusUnauthorized)
+			return
+		}
+		stub.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	omni, err := plugin.NewClient(plugin.Credentials{Endpoint: ts.URL + "/query", APIKey: "first",
+		Refresh: func() (string, error) { return known.Load().(string), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := NewGitContentSource(omni, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Under AsCaller too it calls as the plugin: the person's grants are not git's.
+	ctx, err := plugin.AsCaller(plugin.WithCallerToken(context.Background(), "a person's"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"first", "second"} {
+		known.Store(key)
+		if _, err := src.Listing(ctx); err != nil {
+			t.Errorf("with omni knowing the %s key: %v", key, err)
+		}
 	}
 }

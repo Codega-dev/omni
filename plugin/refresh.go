@@ -47,7 +47,7 @@ func isCredentialFailure(msg string) bool {
 // shouldRefreshAfterRejection is the shared gate for refusal-triggered
 // refreshes: a credential-looking failure that is not the
 // administrator's verdict. Without a Refresh on the client (a configured
-// key) the caller's maybeRefresh/tryRefresh still says no, so behaviour
+// key) the caller's renewKey/tryRefresh still says no, so behaviour
 // there is unchanged.
 func shouldRefreshAfterRejection(msg string) bool {
 	return !isAdminRejection(msg) && isCredentialFailure(msg)

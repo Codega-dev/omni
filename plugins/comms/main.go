@@ -182,7 +182,7 @@ func startInboxIfConfigured(ctx context.Context, p *plugin.Plugin, srv *server, 
 		log.Printf("comms plugin: inbox dormant: %v", err)
 		return
 	}
-	call, err := newPluginCaller(cfg.Endpoint, p.Client.APIKey())
+	call, err := newPluginCaller(p.Client)
 	if err != nil {
 		log.Printf("comms plugin: inbox dormant: %v", err)
 		return

@@ -1,11 +1,25 @@
 package backend
 
-import "testing"
+import (
+	"testing"
+
+	"example.com/omni/plugin"
+)
+
+// omniClient is the plugin's client to the server at url, holding key.
+func omniClient(t *testing.T, url, key string) *plugin.Client {
+	t.Helper()
+	c, err := plugin.NewClient(plugin.Credentials{Endpoint: url + "/query", APIKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
 
 // TestStoresImplementWhatTheyDeclare proves As answers for every capability a
 // store declares, and for no other.
 func TestStoresImplementWhatTheyDeclare(t *testing.T) {
-	git, err := NewGitContentSource("http://localhost:1/query", "key", "")
+	git, err := NewGitContentSource(omniClient(t, "http://localhost:1", "key"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +35,7 @@ func TestStoresImplementWhatTheyDeclare(t *testing.T) {
 	for _, c := range []struct {
 		store Store
 		want  int
-	}{{git, len(as)}, {NewServerContentSource("http://localhost:1/query", "key"), 1}, {nil, 0}} {
+	}{{git, len(as)}, {NewServerContentSource(omniClient(t, "http://localhost:1", "key")), 1}, {nil, 0}} {
 		var declared []Capability
 		if c.store != nil {
 			declared = c.store.Capabilities()

@@ -116,7 +116,7 @@ func main() {
 		return
 	}
 
-	eng, reason := buildEngine(ctx, p, cfg, creds.Endpoint, creds.APIKey)
+	eng, reason := buildEngine(ctx, p, cfg)
 	if reason != "" {
 		log.Printf("auth plugin: %s — registering as unconfigured", reason)
 		if rerr := p.RunUnconfigured(ctx, "%s", reason); rerr != nil && rerr != context.Canceled {
@@ -146,14 +146,14 @@ func main() {
 // per-driver (reported in describe), never fatal. With zero usable
 // drivers it returns a reason for RunUnconfigured — an issuance plugin
 // with nothing to issue must say so on its row.
-func buildEngine(ctx context.Context, p *plugin.Plugin, cfg Config, omniEndpoint, apiKey string) (*engine, string) {
+func buildEngine(ctx context.Context, p *plugin.Plugin, cfg Config) (*engine, string) {
 	reg := NewRegistry()
 	resolver := NewResolver(p)
 	eng := &engine{registry: reg, resolver: resolver}
 	enabled := cfg.enabledDrivers()
 
 	if enabled["email"] {
-		send, serr := commsSender(omniEndpoint, apiKey)
+		send, serr := commsSender(p.Client)
 		if serr != nil {
 			log.Printf("auth plugin: email sender unavailable: %v", serr)
 		}
@@ -202,29 +202,28 @@ func buildEngine(ctx context.Context, p *plugin.Plugin, cfg Config, omniEndpoint
 // goes through the server, which authenticates us with our own API key and
 // vouches our plugin-kind identity to comms. A 503 (comms not registered)
 // surfaces as a send failure the caller reports, never a silent drop.
-func commsSender(omniEndpoint, apiKey string) (sender, error) {
-	u, err := url.Parse(strings.TrimSpace(omniEndpoint))
+func commsSender(omni *plugin.Client) (sender, error) {
+	u, err := url.Parse(strings.TrimSpace(omni.Endpoint()))
 	if err != nil {
 		return nil, fmt.Errorf("parse endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("endpoint %q needs a scheme and host", omniEndpoint)
+		return nil, fmt.Errorf("endpoint %q needs a scheme and host", omni.Endpoint())
 	}
 	base := u.Scheme + "://" + u.Host
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := omni.HTTPClient(35 * time.Second)
 	return func(ctx context.Context, to, subject, text string) error {
 		raw, _ := json.Marshal(map[string]any{
 			"to":      []string{to},
 			"subject": subject,
 			"text":    text,
 		})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost,
 			base+"/plugin/comms.send", bytes.NewReader(raw))
 		if err != nil {
 			return fmt.Errorf("build request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+apiKey)
 		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("comms.send: %w", err)

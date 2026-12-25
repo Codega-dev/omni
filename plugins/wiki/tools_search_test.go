@@ -67,7 +67,7 @@ func searchServer(t *testing.T, bearer func(ctx context.Context) string, repoID 
 		bearer = clientBearer
 	}
 	s := &server{
-		searchClient: newSearchClient(endpoint+"/query", "plugin-key", repoID),
+		searchClient: newSearchClient(omniClient(t, endpoint, "plugin-key"), repoID),
 		callerBearer: bearer,
 	}
 	return s, f

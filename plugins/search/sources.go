@@ -395,29 +395,28 @@ func (s *server) sourceRemove(ctx context.Context, body []byte) ([]byte, error) 
 // through the omni server's proxy. Plugins have no direct address for one
 // another by design — every hop goes through the server, which authenticates
 // the caller and vouches for its identity.
-func newPluginCaller(omniEndpoint, apiKey string) (source.PluginCaller, error) {
-	u, err := url.Parse(strings.TrimSpace(omniEndpoint))
+func newPluginCaller(omni *plugin.Client) (source.PluginCaller, error) {
+	u, err := url.Parse(strings.TrimSpace(omni.Endpoint()))
 	if err != nil {
 		return nil, fmt.Errorf("plugin caller: parse endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("plugin caller: endpoint %q needs a scheme and host", omniEndpoint)
+		return nil, fmt.Errorf("plugin caller: endpoint %q needs a scheme and host", omni.Endpoint())
 	}
 	base := u.Scheme + "://" + u.Host
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := omni.HTTPClient(60 * time.Second)
 
 	return func(ctx context.Context, handler string, body, result any) error {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("%s: encode request: %w", handler, err)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost,
 			base+"/plugin/"+handler, bytes.NewReader(raw))
 		if err != nil {
 			return fmt.Errorf("%s: build request: %w", handler, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+apiKey)
 		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("%s: %w", handler, err)
@@ -453,24 +452,22 @@ func newPluginCaller(omniEndpoint, apiKey string) (source.PluginCaller, error) {
 // ---- table sources: schema, manifest ------------------------------------------
 
 // newDSLFetcher builds the function a table driver reads the merged schema DSL
-// with (GET /schema/dsl, readable by any authenticated client). key is read on
-// every call so a refreshed plugin key is picked up.
-func newDSLFetcher(omniEndpoint string, key func() string) (source.DSLFunc, error) {
-	u, err := url.Parse(strings.TrimSpace(omniEndpoint))
+// with (GET /schema/dsl, readable by any authenticated client).
+func newDSLFetcher(omni *plugin.Client) (source.DSLFunc, error) {
+	u, err := url.Parse(strings.TrimSpace(omni.Endpoint()))
 	if err != nil {
 		return nil, fmt.Errorf("schema fetcher: parse endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("schema fetcher: endpoint %q needs a scheme and host", omniEndpoint)
+		return nil, fmt.Errorf("schema fetcher: endpoint %q needs a scheme and host", omni.Endpoint())
 	}
 	base := u.Scheme + "://" + u.Host
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := omni.HTTPClient(60 * time.Second)
 	return func(ctx context.Context) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/schema/dsl", nil)
+		req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodGet, base+"/schema/dsl", nil)
 		if err != nil {
 			return "", err
 		}
-		req.Header.Set("Authorization", "Bearer "+key())
 		resp, err := client.Do(req)
 		if err != nil {
 			return "", err

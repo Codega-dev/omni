@@ -301,11 +301,11 @@ func main() {
 	// Sources: the plugin pulls its own content on a schedule it owns. The
 	// caller reaches sibling plugins (the git driver's git.readdir/git.read)
 	// through the server's proxy with this plugin's own key.
-	pluginCall, err := newPluginCaller(creds.Endpoint, creds.APIKey)
+	pluginCall, err := newPluginCaller(p.Client)
 	if err != nil {
 		log.Fatalf("search plugin: %v", err)
 	}
-	dslFetch, err := newDSLFetcher(creds.Endpoint, p.Client.APIKey)
+	dslFetch, err := newDSLFetcher(p.Client)
 	if err != nil {
 		log.Fatalf("search plugin: %v", err)
 	}

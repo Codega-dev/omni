@@ -184,11 +184,11 @@ func TestBuildEngineNeedsDrivers(t *testing.T) {
 		t.Fatalf("plugin.New: %v", err)
 	}
 	cfg := Config{Endpoint: "http://localhost:9/query", Drivers: ""}
-	if _, reason := buildEngine(context.Background(), p, cfg, cfg.Endpoint, "x"); reason == "" {
+	if _, reason := buildEngine(context.Background(), p, cfg); reason == "" {
 		t.Fatal("zero usable drivers must report unconfigured")
 	}
 	cfg.Drivers = "email"
-	eng, reason := buildEngine(context.Background(), p, cfg, "http://localhost:9/query", "x")
+	eng, reason := buildEngine(context.Background(), p, cfg)
 	if reason != "" || eng == nil || eng.email == nil {
 		t.Fatalf("email-only config must build: %q", reason)
 	}

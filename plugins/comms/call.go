@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"example.com/omni/plugin"
 )
 
 // shimTimeout budgets one sibling-handler call through the server proxy.
@@ -22,29 +24,28 @@ const shimTimeout = 30 * time.Second
 type PluginCaller func(ctx context.Context, handler string, body, result any) error
 
 // newPluginCaller builds the caller from the bootstrap credentials.
-func newPluginCaller(omniEndpoint, apiKey string) (PluginCaller, error) {
-	u, err := url.Parse(strings.TrimSpace(omniEndpoint))
+func newPluginCaller(omni *plugin.Client) (PluginCaller, error) {
+	u, err := url.Parse(strings.TrimSpace(omni.Endpoint()))
 	if err != nil {
 		return nil, fmt.Errorf("comms: plugin caller: parse endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("comms: plugin caller: endpoint %q needs a scheme and host", omniEndpoint)
+		return nil, fmt.Errorf("comms: plugin caller: endpoint %q needs a scheme and host", omni.Endpoint())
 	}
 	base := u.Scheme + "://" + u.Host
-	client := &http.Client{Timeout: shimTimeout + 5*time.Second}
+	client := omni.HTTPClient(shimTimeout + 5*time.Second)
 
 	return func(ctx context.Context, handler string, body, result any) error {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("comms: call %s: encode: %w", handler, err)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		req, err := http.NewRequestWithContext(plugin.AsSelf(ctx), http.MethodPost,
 			base+"/plugin/"+handler, bytes.NewReader(raw))
 		if err != nil {
 			return fmt.Errorf("comms: call %s: build: %w", handler, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+apiKey)
 		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("comms: call %s: %w", handler, err)

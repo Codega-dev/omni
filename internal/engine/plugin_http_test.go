@@ -82,6 +82,43 @@ func TestPluginHTTPHandler_PluginErrorIs502(t *testing.T) {
 	}
 }
 
+// TestPluginHTTPHandler_401MeansNothingRan: behind the authenticator a 401 is a
+// refused credential and the plugin was not called; whatever the plugin answers
+// has another status. The SDK sends a call again on a 401 because of this
+// (plugin.Client.HTTPClient).
+func TestPluginHTTPHandler_401MeansNothingRan(t *testing.T) {
+	ran := 0
+	r := NewPluginRouter()
+	conn := &fakePluginConn{identity: "plugin-test", id: "p1", router: r, auto: func(PluginFrame) PluginFrame {
+		ran++
+		payload, _ := json.Marshal(RPCErrorPayload{Code: "401", Message: "auth: unrecognised API key"})
+		return PluginFrame{Type: FrameRPCError, Payload: payload}
+	}}
+	r.Register(conn, RegisterPayload{Handlers: []string{"embed"}})
+	keys := func(_ context.Context, key string) (auth.User, error) {
+		if key == "good" {
+			return auth.User{ID: "u", Kind: "plugin"}, nil
+		}
+		return auth.User{}, errors.New("auth: unrecognised API key")
+	}
+	srv := httptest.NewServer(auth.NewAuthenticator(auth.NewIssuer([]byte("s"), time.Hour), nil, keys).
+		MiddlewareFor(auth.DelegatedAudience)(NewPluginHTTPHandler(r)))
+	defer srv.Close()
+	for key, want := range map[string]struct{ status, ran int }{"forgotten": {http.StatusUnauthorized, 0}, "good": {http.StatusBadGateway, 1}} {
+		ran = 0
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/plugin/embed", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want.status || ran != want.ran {
+			t.Errorf("%s key: status %d, ran %d times; want %+v", key, resp.StatusCode, ran, want)
+		}
+	}
+}
+
 func TestPluginHTTPHandler_MethodNotPOST(t *testing.T) {
 	srv := httptest.NewServer(NewPluginHTTPHandler(NewPluginRouter()))
 	defer srv.Close()
