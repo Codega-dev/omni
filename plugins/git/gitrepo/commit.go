@@ -695,12 +695,18 @@ func (r *Repo) resolveFromLocked(from string) (string, error) {
 	return "", fmt.Errorf("gitrepo: from %s is not on %s", from, r.defaultBranch)
 }
 
+// plainDraftID reports whether id is one path segment that names an entry of
+// the worktree folder, and so cannot lead out of it.
+func plainDraftID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\\x00")
+}
+
 // draftDirLocked resolves an existing draft id to its worktree directory.
 //
 // **On error:** the id is not a plain name (it could otherwise reach the
 // main checkout, as "../main" would), or the draft has no worktree.
 func (r *Repo) draftDirLocked(id string) (string, error) {
-	if id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+	if !plainDraftID(id) {
 		return "", fmt.Errorf("gitrepo: unknown worktree %q", id)
 	}
 	dir := filepath.Join(r.worktreeRoot, id)

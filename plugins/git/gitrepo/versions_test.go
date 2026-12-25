@@ -331,3 +331,48 @@ func TestReadDir_Contract(t *testing.T) {
 		t.Errorf("names = %v", names)
 	}
 }
+
+// TestWorktreeIDIsAPlainName: every operation takes a draft's id and nothing else.
+func TestWorktreeIDIsAPlainName(t *testing.T) {
+	r, err := Open(Config{URL: setupOrigin(t), Dir: filepath.Join(t.TempDir(), "clone")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Write("", "a.md", []byte("x"), "A", "a@example.test", "Real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(r.worktreeRoot), "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "a.png"), []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"..", ".", "../other", "../" + filepath.Base(r.mainDir), res.Worktree + "/../../other", "../..", other, `..\other`} {
+		if b, err := r.Read(id, "a.png"); err == nil {
+			t.Errorf("Read(%q) = %q", id, b)
+		}
+		if _, err := r.ReadDir(id, ""); err == nil {
+			t.Errorf("ReadDir(%q) succeeded", id)
+		}
+		if _, err := r.Ls(id, ""); err == nil {
+			t.Errorf("Ls(%q) succeeded", id)
+		}
+		if _, err := r.Log(id, "a.png", 1); err == nil {
+			t.Errorf("Log(%q) succeeded", id)
+		}
+		if _, err := r.Show(id, "abcdef0", "a.png"); err == nil || !strings.Contains(err.Error(), "unknown worktree") {
+			t.Errorf("Show(%q): %v", id, err)
+		}
+		if _, err := r.CreateWorktree("", id); err == nil {
+			t.Errorf("CreateWorktree(%q) succeeded", id)
+		}
+		if err := r.DeleteWorktree(id); err == nil {
+			t.Errorf("DeleteWorktree(%q) succeeded", id)
+		}
+	}
+	if b, err := r.Read(res.Worktree, "a.md"); err != nil || string(b) != "x" {
+		t.Errorf("the real draft: %q, %v", b, err)
+	}
+}

@@ -105,6 +105,9 @@ rejected. Commit authorship comes from the server-vouched identity
   for now. Follow-up: narrow `git_writer` (no publish, merge or delete) once
   operators have assigned `git_publisher`.
 
+A `worktree` is a draft's id: one plain name, never a path. Every handler checks it
+the same way and answers "unknown worktree" for anything else.
+
 The repo is a partial clone (`--filter=blob:none`): full history, blobs
 fetched on demand. A shallow clone from an earlier version is converted in
 place on startup.

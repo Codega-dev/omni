@@ -22,11 +22,9 @@ type DirEntry struct {
 func (r *Repo) ReadDir(worktree, path string) ([]DirEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dir := r.dirFor(worktree)
-	if worktree != "" && worktree != r.defaultBranch {
-		if _, err := os.Stat(dir); err != nil {
-			return nil, fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-		}
+	dir, err := r.checkWorktree(worktree)
+	if err != nil {
+		return nil, err
 	}
 	target := dir
 	if path != "" && path != "/" {
@@ -106,11 +104,9 @@ func (r *Repo) Rename(worktree, oldPath, newPath, authorName, authorEmail string
 func (r *Repo) Read(worktree, path string) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dir := r.dirFor(worktree)
-	if worktree != "" && worktree != r.defaultBranch {
-		if _, err := os.Stat(dir); err != nil {
-			return nil, fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-		}
+	dir, err := r.checkWorktree(worktree)
+	if err != nil {
+		return nil, err
 	}
 	full, err := safeJoin(dir, path)
 	if err != nil {
@@ -155,6 +151,9 @@ func (r *Repo) CreateWorktree(from, id string) (Worktree, error) {
 	defer r.mu.Unlock()
 	if id == "" {
 		return Worktree{}, fmt.Errorf("gitrepo: worktree id is required")
+	}
+	if !plainDraftID(id) {
+		return Worktree{}, fmt.Errorf("gitrepo: %q is not a name for a worktree", id)
 	}
 	return r.createWorktreeLocked(from, id)
 }
@@ -220,9 +219,9 @@ func (r *Repo) worktreesLocked() ([]Worktree, error) {
 func (r *Repo) DeleteWorktree(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dir := filepath.Join(r.worktreeRoot, id)
-	if _, err := os.Stat(dir); err != nil {
-		return fmt.Errorf("gitrepo: unknown worktree %q", id)
+	dir, err := r.draftDirLocked(id)
+	if err != nil {
+		return err
 	}
 	branch := r.draftPrefix + "/" + id
 	if _, err := run(r.mainDir, "worktree", "remove", "--force", dir); err != nil {
