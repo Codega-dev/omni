@@ -17,16 +17,19 @@ import (
 // turn, then by createdAt, then by comment id. A comment with no
 // turn row is a plain user message.
 //
-// The Messages shape drops thinking and tool rows' display facts:
-// an assistant row carries its text and tool calls, a tool row
-// carries its output under the call id, and a user row carries its
-// text. The Rows shape keeps everything the Chat shows: thinking
-// rows, assistant rows, and tool rows whose Meta["status"] comes
-// from the turn's tool outcome. An assistant row whose status is
-// error contributes nothing to Messages when its text is empty, and
-// a stopped assistant row contributes its text when non-empty (the
-// llmchat.Session keeps a partial reply the same way); Rows keeps
-// every row except error rows with no text.
+// Messages is built with the plugin's matching rule (savedRoles in
+// plugins/chat): every row whose turn status is streaming is left
+// out, every row whose turn status is error is left out whatever
+// its text (assistant and tool rows alike), and every stopped row
+// whose text is empty after trimming is left out. A stopped row
+// with text stays as an assistant message holding that text. The
+// Messages shape also drops thinking and system rows entirely: an
+// assistant row carries its text and tool calls, a tool row carries
+// its output under the call id, and a user row carries its text.
+// Rows is the display shape and may keep error rows with text and
+// stopped rows for display; it keeps thinking, assistant, system
+// and tool rows (a tool row's Meta["status"] comes from the turn's
+// tool outcome), except error rows with no text.
 func (s *Store) Load(ctx context.Context, id string) (History, error) {
 	comments, err := s.threadComments(ctx, id)
 	if err != nil {
@@ -74,9 +77,16 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 			status = it.turn.Status
 		}
 		text := it.comment.Body
+		// Messages replay rule: no streaming rows, no error rows
+		// whatever their text, and no empty stopped rows. Rows keeps
+		// display rows, including error and stopped rows.
+		inMessages := status != "streaming" && status != "error" &&
+			!(status == "stopped" && strings.TrimSpace(text) == "")
 		switch role {
 		case "user":
-			h.Messages = append(h.Messages, llmchat.Message{Role: "user", Content: text})
+			if inMessages {
+				h.Messages = append(h.Messages, llmchat.Message{Role: "user", Content: text})
+			}
 			h.Rows = append(h.Rows, inputs.ChatMessage{
 				ID: it.comment.ID, Role: inputs.ChatRoleUser, Text: text,
 			})
@@ -84,13 +94,15 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 			if status == "error" && strings.TrimSpace(text) == "" {
 				continue
 			}
-			var calls []llmchat.ToolCall
-			if it.turn != nil && strings.TrimSpace(it.turn.ToolCalls) != "" {
-				calls = parseToolCalls(it.turn.ToolCalls)
+			if inMessages {
+				var calls []llmchat.ToolCall
+				if it.turn != nil && strings.TrimSpace(it.turn.ToolCalls) != "" {
+					calls = parseToolCalls(it.turn.ToolCalls)
+				}
+				h.Messages = append(h.Messages, llmchat.Message{
+					Role: "assistant", Content: text, ToolCalls: calls,
+				})
 			}
-			h.Messages = append(h.Messages, llmchat.Message{
-				Role: "assistant", Content: text, ToolCalls: calls,
-			})
 			h.Rows = append(h.Rows, inputs.ChatMessage{
 				ID: it.comment.ID, Role: inputs.ChatRoleAssistant, Text: text,
 			})
@@ -105,9 +117,11 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 			if it.turn == nil {
 				continue
 			}
-			h.Messages = append(h.Messages, llmchat.Message{
-				Role: "tool", Content: it.turn.ToolOutput, ToolCallID: it.turn.ToolCallID,
-			})
+			if inMessages {
+				h.Messages = append(h.Messages, llmchat.Message{
+					Role: "tool", Content: it.turn.ToolOutput, ToolCallID: it.turn.ToolCallID,
+				})
+			}
 			row := inputs.ChatMessage{
 				ID:     it.comment.ID,
 				Role:   inputs.ChatRoleTool,
