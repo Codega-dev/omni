@@ -18,6 +18,7 @@ invoke chat.models
 invoke chat.conversation.create
 invoke chat.turn.start
 invoke chat.turn.stop
+invoke chat.conversation.stop
 invoke chat.conversations.import
 invoke chat.openai.models
 invoke chat.openai.completions

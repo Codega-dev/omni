@@ -233,6 +233,7 @@ func main() {
 	p.Handle("chat.openai.completions", srv.openAICompletions)
 	p.Handle("chat.openai.completions.next", srv.openAICompletionsNext)
 	p.Handle("chat.openai.completions.cancel", srv.openAICompletionsCancel)
+	p.Handle("chat.conversation.stop", srv.conversationStop)
 	if voice.TranscribePending() {
 		p.Handle("transcribe", voice.TranscribeHandler)
 	}

@@ -511,6 +511,20 @@ func (s *server) openAICompletions(ctx context.Context, body []byte) ([]byte, er
 		b, _ := json.Marshal(opts)
 		fields["stream_options"] = b
 	}
+	if req.Conversation != "" {
+		conv, _ := json.Marshal(req.Conversation)
+		fields["__conversation"] = conv
+		saved, err := s.openAICompletionsSaved(ctx, fields, routed, upstreamModel, stream)
+		if err != nil && err == errNoTicketStore {
+			delete(fields, "__conversation")
+			// fall through: no ticket store, conversation is a header only
+		} else {
+			return saved, err
+		}
+	} else {
+		delete(fields, "__conversation")
+	}
+	s.resolveOmniFileInFields(ctx, fields, userID, routed, upstreamModel)
 	upstreamBody, _ := json.Marshal(fields)
 	sessionID := req.Conversation
 	if sessionID == "" {
@@ -619,6 +633,7 @@ type openAIStream struct {
 	nextSeq  int
 	done     bool
 	lastPoll time.Time
+	saved    bool // a conversation turn: cancel/idle end only the stream
 }
 
 func (st *openAIStream) append(payload string) {
@@ -734,7 +749,9 @@ func (s *server) openAICompletionsCancel(ctx context.Context, body []byte) ([]by
 		userID = id.UserID
 	}
 	if st := s.lookupStream(req.StreamID, userID); st != nil {
-		st.cancel()
+		if !st.saved {
+			st.cancel()
+		}
 		s.removeStream(req.StreamID)
 	}
 	return []byte("{}"), nil
@@ -773,7 +790,9 @@ func (s *server) startIdleWatchdog() {
 				s.removeStream(id)
 			}
 			for _, st := range idle {
-				st.cancel()
+				if !st.saved {
+					st.cancel()
+				}
 				s.removeStream(st.id)
 			}
 		}
