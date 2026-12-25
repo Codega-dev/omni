@@ -130,6 +130,18 @@ func TestAddPeopleKinds(t *testing.T) {
 	}
 }
 
+func TestAddPeoplePluginAccountBlocked(t *testing.T) {
+	pool := addPeoplePool(t)
+	groupID, roleID, _, _, _ := addPeopleSetup(t, pool)
+	code, resp, raw := callAddPeople(t, pool, addPeopleAuthz(false), fmt.Sprintf(`{"group_id":%q,"role_id":%q,"entries":["plug@example.com"]}`, groupID, roleID))
+	if code != 200 || len(resp.Steps) != 1 || resp.Steps[0].Kind != "blocked" || resp.Steps[0].Reason != "cannot_add" {
+		t.Fatalf("code %d resp %+v raw %s", code, resp, raw)
+	}
+	if strings.Contains(raw, "not_a_person") {
+		t.Errorf("answer contains not_a_person: %s", raw)
+	}
+}
+
 func TestAddPeopleAccountWithNoMembership(t *testing.T) {
 	pool := addPeoplePool(t)
 	groupID, roleID, _, _, _ := addPeopleSetup(t, pool)
