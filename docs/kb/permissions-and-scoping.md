@@ -205,6 +205,11 @@ outranks an allow, regardless of group depth or rule order.*
 `POST /access/explain` reports which memberships counted and which rules matched for one
 (user, resource, action, group) question — see [Access explain](access-explain.md).
 
+Per row, the `_access` field on every row type answers what the caller may
+change on that row as it is stored now — `writable`, `delete`, `moves` —
+using the same decisions this section describes, without recording
+anything. See [Row access](row-access.md).
+
 ### Conditions
 
 A `RolePermissions.conditions` value is the JSON object of a glimmer
