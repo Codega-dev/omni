@@ -248,8 +248,12 @@ func (w *world) testSavingThroughRestart(t *testing.T) {
 type e2eSigns struct {
 	Available, Requested, Satisfied bool
 	CanSign                         bool `json:"can_sign"`
-	Head                            string
-	Pages                           []struct {
+	CannotSign                      *struct {
+		Reason string
+		Pages  []string
+	} `json:"cannot_sign"`
+	Head  string
+	Pages []struct {
 		Path, Change, Requirement, Fingerprint string
 		Missing                                []string
 		Signed, Stale                          []struct{ Email, Name, Title, Meaning, Reason string }
@@ -279,6 +283,64 @@ func (w *world) freshProof(t *testing.T, p *person) (proof, code string) {
 	return proof, code
 }
 
+// testNames is where the name on a signature comes from. Rita's is the one her
+// provider gave when signing in made her account; Eli's provider gives none, so
+// he cannot sign until an operator names him.
+func (w *world) testNames(t *testing.T, state func(*person) e2eSigns, expect func(what string, p *person, proof, code, status string)) {
+	nameOf := func(p *person) *string {
+		t.Helper()
+		var out struct{ UsersByID struct{ Name *string } }
+		w.graph(`query($id: ID!) { usersByID(id: $id) { name } }`, obj{"id": p.id}, &out)
+		return out.UsersByID.Name
+	}
+	if n := nameOf(w.rita); n == nil || *n != "Rita Quay" {
+		t.Fatalf("Rita's account is called %v", n)
+	}
+	if n := nameOf(w.eli); n != nil {
+		t.Fatalf("Eli's account is called %q", *n)
+	}
+	// Calling herself something else at the provider changes nothing here.
+	w.idp.calls(w.rita.email, "Harbour Authority")
+	id := w.rita.id
+	if err := w.rita.signIn("apikey"); err != nil || w.rita.id != id {
+		t.Fatalf("Rita signs in again: %v", err)
+	}
+	if n := nameOf(w.rita); n == nil || *n != "Rita Quay" {
+		t.Errorf("after another name at the provider: %v", n)
+	}
+	var trail struct {
+		AuditEvents []struct{ Message, Source, ActorID string }
+	}
+	w.graph(`query($id: String!) { auditEvents(filter: {resourceId: {_eq: $id}, resourceType: {_eq: "users"}, action: {_eq: "update"}}) { message source actorId } }`, obj{"id": id}, &trail)
+	if len(trail.AuditEvents) != 1 || !strings.Contains(trail.AuditEvents[0].Message, "sign-in provider "+idpName) || trail.AuditEvents[0].Source != "auth" || trail.AuditEvents[0].ActorID != id {
+		t.Errorf("the trail of Rita's name: %+v", trail.AuditEvents)
+	}
+	// Nobody names an account but an operator, not even its own.
+	for _, p := range w.staff() {
+		if err := p.query(`mutation($id: ID!) { updateUsers(id: $id, input: {name: "Harbour Master"}) { id } }`, obj{"id": p.id}, nil); err == nil || !strings.Contains(err.Error(), "not authorized") {
+			t.Errorf("%s changes their own name: %v", p.email, err)
+		}
+	}
+
+	if s := state(w.rita); s.CannotSign != nil {
+		t.Errorf("Rita: %+v", s.CannotSign)
+	}
+	if s := state(w.eli); s.CannotSign == nil || s.CannotSign.Reason != "no_name" {
+		t.Errorf("Eli's state does not say his account has no name: %+v", s)
+	}
+	// He is told before he signs in again; and if he does anyway, omni has used the
+	// proof up before the plugin can refuse.
+	expect("no name, and no proof yet", w.eli, "", "502 NOT_ALLOWED", "")
+	proof, _ := w.freshProof(t, w.eli)
+	expect("no name", w.eli, proof, "502 NOT_ALLOWED", "")
+	expect("the same proof, after that refusal", w.eli, proof, "403 SIGNING_PROOF_USED", "")
+	w.step(`mutation { updateUsers(id: <eli>, input: {name: "Eli Mole"}) { id } }`)
+	w.graph(`mutation($id: ID!) { updateUsers(id: $id, input: {name: "Eli Mole"}) { id } }`, obj{"id": w.eli.id}, nil)
+	if s := state(w.eli); s.CannotSign != nil {
+		t.Errorf("with a name: %+v", s.CannotSign)
+	}
+}
+
 func (w *world) testSigning(t *testing.T) {
 	w.signInWorks()
 	const path = "policies/fuel.md"
@@ -300,7 +362,11 @@ func (w *world) testSigning(t *testing.T) {
 	sign := func(p *person, proof string) (string, e2eSigned) {
 		t.Helper()
 		var out e2eSigned
-		err := p.post("/plugin/wiki.sign", body(), map[string]string{"X-Omni-Signing-Proof": proof}, &out)
+		header := map[string]string{"X-Omni-Signing-Proof": proof}
+		if proof == "" {
+			header = nil
+		}
+		err := p.post("/plugin/wiki.sign", body(), header, &out)
 		return codeOf(err), out
 	}
 	expect := func(what string, p *person, proof, code, status string) {
@@ -340,15 +406,10 @@ func (w *world) testSigning(t *testing.T) {
 	expect("a made-up proof", w.rita, "a.b.c", "403 SIGNING_PROOF_INVALID", "")
 	expect("her own API key", w.rita, w.rita.key, "403 SIGNING_PROOF_INVALID", "")
 
-	// An account made by signing in has no name, and a signature needs one. The
-	// proof is spent on finding out.
-	proof, _ := w.freshProof(t, w.rita)
-	expect("an account without a name", w.rita, proof, "502 NOT_ALLOWED", "")
-	expect("the same proof, after that refusal", w.rita, proof, "403 SIGNING_PROOF_USED", "")
-	w.graph(`mutation($id: ID!) { updateUsers(id: $id, input: {name: "Rita Quay"}) { id } }`, obj{"id": w.rita.id}, nil)
+	w.testNames(t, state, expect)
 
 	// Somebody else's proof, which it does not spend.
-	proof, _ = w.freshProof(t, w.rita)
+	proof, _ := w.freshProof(t, w.rita)
 	expect("Eli with Rita's proof", w.eli, proof, "403 SIGNING_PROOF_FOREIGN", "")
 	if s := state(w.rita); s.Satisfied || len(s.Pages[0].Signed) != 0 {
 		t.Errorf("refusals signed something: %+v", s)
@@ -401,7 +462,6 @@ func (w *world) testSigning(t *testing.T) {
 		t.Errorf("signed in as somebody else: proof %v, %q", proof != "", code)
 	}
 	// An editor may prove who they are, and the page still does not name them.
-	w.graph(`mutation($id: ID!) { updateUsers(id: $id, input: {name: "Eli Mole"}) { id } }`, obj{"id": w.eli.id}, nil)
 	proof, _ = w.freshProof(t, w.eli)
 	expect("an editor the page does not name", w.eli, proof, "", "not_required")
 

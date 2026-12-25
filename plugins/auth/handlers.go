@@ -19,7 +19,7 @@ import (
 //	auth.email.sign.start    {email}                                     -> {ok}
 //	auth.email.sign.complete {email, code}                               -> {email, purpose: "sign"} (proves the inbox; no user resolved)
 //	auth.oidc.begin      {connection, state, verifier, redirect_url, fresh?} -> {url}
-//	auth.oidc.complete   {connection, code, verifier, redirect_url}     -> {provider, subject, email, verified, link_by_email, auth_time?}
+//	auth.oidc.complete   {connection, code, verifier, redirect_url}     -> {provider, subject, email, verified, link_by_email, auth_time?, name?, given_name?, family_name?}
 //	auth.scim.request    {connection, method, path, query, ...}         -> {status, etag, body}
 //	ad/local/totp/webauthn/saml.*  (stubs)                               -> error: not implemented
 //
@@ -205,6 +205,11 @@ func (e *engine) oidcComplete(ctx context.Context, body []byte) ([]byte, error) 
 	}
 	if id.AuthTime > 0 {
 		out["auth_time"] = id.AuthTime
+	}
+	for claim, text := range map[string]string{"name": id.Name, "given_name": id.GivenName, "family_name": id.FamilyName} {
+		if text != "" {
+			out[claim] = text
+		}
 	}
 	return json.Marshal(out)
 }

@@ -205,6 +205,8 @@ func refused(t *testing.T, as *person, handler string, body any, want string) {
 func newWorld(t *testing.T, o *operated) *world {
 	t.Helper()
 	w := &world{operated: o, nobody: &person{in: o.install, email: "nobody"}}
+	// The provider knows what Rita is called, untidily, and of nobody else.
+	o.idp.calls("rita@example.test", " Rita\u202e\n Quay ")
 	w.rita = o.invite("rita@example.test", "wiki_reader")
 	w.eli = o.invite("eli@example.test", "wiki_editor")
 	w.emma = o.invite("emma@example.test", "wiki_editor")

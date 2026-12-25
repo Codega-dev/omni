@@ -321,6 +321,7 @@ func (h *oidcHandler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditAdmin(r.Context(), h.pool, h.log, adminAuditEvent{Action: "login", ResourceType: "users", ResourceID: user.ID, Message: "sso login via " + provider.Name(), Source: "auth", RequestIP: r.RemoteAddr, ActorID: user.ID, ActorKind: user.Kind})
+	h.fillEmptyName(r, user, provider.Name(), id.Names)
 	h.finishLogin(w, r, st, token)
 }
 
@@ -386,6 +387,7 @@ func (h *oidcHandler) pluginCallback(w http.ResponseWriter, r *http.Request, nam
 		return
 	}
 	auditAdmin(r.Context(), h.pool, h.log, adminAuditEvent{Action: "login", ResourceType: "users", ResourceID: user.ID, Message: "sso login via " + provider, Source: "auth", RequestIP: r.RemoteAddr, ActorID: user.ID, ActorKind: user.Kind})
+	h.fillEmptyName(r, user, provider, auth.ProfileNames{Name: pid.Name, Given: pid.GivenName, Family: pid.FamilyName})
 	h.finishLogin(w, r, st, token)
 }
 

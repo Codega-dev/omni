@@ -33,6 +33,7 @@ type Identity struct {
 	Email         string
 	EmailVerified bool
 	HostedDomain  string // Google "hd" claim; "" for providers that do not set it
+	Names         ProfileNames
 }
 
 // OIDCProvider drives the OAuth2 authorization-code + OIDC flow for one provider:
@@ -106,11 +107,17 @@ func (p *OIDCProvider) Exchange(ctx context.Context, code, pkceVerifier string) 
 	if err := idTok.Claims(&c); err != nil {
 		return Identity{}, fmt.Errorf("auth: decoding id_token claims: %w", err)
 	}
+	// Read apart from the claims above: a provider that sends a name as anything
+	// but text must not fail the sign-in.
+	var profile map[string]any
+	_ = idTok.Claims(&profile)
+	text := func(claim string) string { s, _ := profile[claim].(string); return s }
 	return Identity{
 		Subject:       idTok.Subject, // taken from the verified token, not the raw claims
 		Email:         c.Email,
 		EmailVerified: c.EmailVerified,
 		HostedDomain:  c.HostedDomain,
+		Names:         ProfileNames{Name: text("name"), Given: text("given_name"), Family: text("family_name")},
 	}, nil
 }
 

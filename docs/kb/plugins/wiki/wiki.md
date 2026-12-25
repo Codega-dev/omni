@@ -291,7 +291,7 @@ plugin for storage, with the server authenticating the hop.
   an error, never a guess. It is advice for the client only: every handler
   keeps its own grant.
 - `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
-  requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
+  requested, requested_by?, requested_at?, satisfied, can_sign, cannot_sign?, last_title,
   pages, minor_correction, status_text, signers_text, signed_text,
   waiting_text }` (the `*_text` fields are for
   [the signatures view](#the-signatures-view)). Each page is `{ path, change (A | M | D | image), requirement (required |
@@ -303,7 +303,11 @@ plugin for storage, with the server authenticating the hop.
   until one has; nobody is in both lists. `signed` are the signatures that count and `stale` the
   ones that no longer do, each `{ id, email, name, title, meaning, at,
   fingerprint, reason? }` with `reason` one of `page_changed`, `withdrawn` or
-  `no_longer_required`. `can_sign` is about the caller; `last_title` is the title
+  `no_longer_required`. `can_sign` is about the caller. `cannot_sign`, `{ reason:
+  "no_name", message, pages }`, is there when the caller's account has no name, which
+  a signature needs: `can_sign` is then false everywhere, and `pages` are the paths
+  it would be true for. Test `reason`, and say so before the person signs in again.
+  `last_title` is the title
   they last signed with, to prefill the next one. `minor_correction`, for the
   draft and for each page short of signatures, is `{ possible, why?, reasons?:
   [{ code, message }] }`: whether `wiki.draft.publish { minor_correction: true }`
@@ -323,6 +327,9 @@ plugin for storage, with the server authenticating the hop.
   marks a row left by a failure part way through a batch; it never counted.
 - `wiki.sign { draft, title, pages: [{ path, fingerprint }] }` — the caller
   approves those pages, or the deletion of those the draft deletes. Needs a [fresh sign-in](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+  An account without a name is `NOT_ALLOWED`. A call without a proof is told so
+  instead of `FRESH_SIGN_IN_REQUIRED`, so no proof is spent on it; with a proof it
+  is too late, because omni uses a proof up before the plugin sees the call.
   `{ status: "signed", draft, head, moved?, pages: [{ path, fingerprint, id, at,
   already?, counts }] }`, or with nothing recorded `{ status, draft, head, pages:
   [{ path, fingerprint, reason, message }] }` listing the pages that failed.
@@ -953,14 +960,17 @@ with `-v`.
 6. **Pictures** need nothing more: the wiki roles read and add them. A role with
    `read files` or `write files` that was made for this can go, once every client in
    use reads `url` and calls `wiki.image.upload`.
-7. **Signers** need a name on their account (`updateUsers`, `name`). Signing in does not
-   set one, and `wiki.sign` refuses an account without, after using up the signing proof.
+7. **Signers** need a name on their account. Signing in through an identity provider
+   that sends one fills it in ([Auth & identity](../../auth-and-identity.md#the-accounts-name)).
+   For everybody else, such as people who sign in with an email code, an operator
+   sets it: `mutation { updateUsers(id: …, input: {name: "…"}) { id } }`.
 
 To upgrade, upgrade omni first, then the git plugin, then the wiki: image links and
 the sweeps use arguments an older omni refuses. Install the new plugin, repeat step 2 for it if it reports
 `needs-schema` or `needs-permissions`, and repeat step 4 for every group. Until then
 readers and editors keep what they had, and saving goes on working. Step 4 ends the web
-sessions of the group's members; API keys stay.
+sessions of the group's members; API keys stay. People without a name who hold an API
+key get one the next time they sign in.
 
 ## Who can publish
 

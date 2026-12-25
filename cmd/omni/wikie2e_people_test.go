@@ -46,6 +46,7 @@ type testIdP struct {
 
 	mu       sync.Mutex
 	accounts map[string]string // email to password
+	names    map[string]string // email to the name claim, for those who have one
 	sessions map[string]*idpSession
 	codes    map[string]idpCode
 	// keepSession makes it ignore prompt=login, as some providers do.
@@ -74,7 +75,7 @@ func newTestIdP(t *testing.T) *testIdP {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &testIdP{key: key, secret: randomText(), accounts: map[string]string{}, sessions: map[string]*idpSession{}, codes: map[string]idpCode{}}
+	p := &testIdP{key: key, secret: randomText(), accounts: map[string]string{}, names: map[string]string{}, sessions: map[string]*idpSession{}, codes: map[string]idpCode{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		idpJSON(w, map[string]any{"issuer": p.url, "authorization_endpoint": p.url + "/authorize", "token_endpoint": p.url + "/token",
@@ -152,6 +153,7 @@ func (p *testIdP) token(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	c, found := p.codes[r.PostFormValue("code")]
+	name, named := p.names[c.email]
 	delete(p.codes, r.PostFormValue("code"))
 	p.mu.Unlock()
 	sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
@@ -164,8 +166,12 @@ func (p *testIdP) token(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 		return
 	}
-	claims, _ := json.Marshal(map[string]any{"iss": p.url, "aud": idpClient, "sub": "sub-" + c.email, "email": c.email, "email_verified": true,
-		"name": "Known to the provider", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(), "auth_time": c.at.Unix()})
+	says := map[string]any{"iss": p.url, "aud": idpClient, "sub": "sub-" + c.email, "email": c.email, "email_verified": true,
+		"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(), "auth_time": c.at.Unix()}
+	if named {
+		says["name"] = name
+	}
+	claims, _ := json.Marshal(says)
 	signed := b64([]byte(`{"alg":"RS256","kid":"k"}`)) + "." + b64(claims)
 	hash := sha256.Sum256([]byte(signed))
 	sig, _ := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, hash[:])
@@ -182,6 +188,13 @@ type person struct {
 	key      string // the bearer their client sends
 	browser  *http.Client
 	patience time.Duration // how long their client waits for an answer; 0 is a minute
+}
+
+// calls has the provider say name of email from now on.
+func (p *testIdP) calls(email, name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.names[email] = name
 }
 
 // newPerson gives email an account at the provider, and nothing in omni.

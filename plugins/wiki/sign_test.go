@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -773,4 +774,50 @@ func TestRoles_Signing(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestSign_NoName: a person whose account has no name is told so by the state,
+// and by wiki.sign before they sign in again for it, and signs nothing either way.
+func TestSign_NoName(t *testing.T) {
+	g := newSignRig(t)
+	if st := g.state(t, ana); st.CannotSign != nil {
+		t.Errorf("Ana has a name: %+v", st.CannotSign)
+	}
+	req := g.signReq(t, "guides/a.md")
+	blank := g.people[anaID]
+	blank.Name = " \t"
+	g.people[anaID] = blank
+
+	st := g.state(t, ana)
+	if st.CannotSign == nil || st.CannotSign.Reason != "no_name" || st.CannotSign.Message == "" || len(st.CannotSign.Pages) != 0 {
+		t.Errorf("before asking: %+v", st.CannotSign)
+	}
+	g.request(t, cam)
+	st = g.state(t, ana)
+	if st.CannotSign == nil || !slices.Equal(st.CannotSign.Pages, []string{"guides/a.md", "guides/b.md"}) || st.CanSign || st.page(t, "guides/a.md").CanSign {
+		t.Errorf("asked: %+v, can sign %v", st.CannotSign, st.CanSign)
+	}
+	if st := g.state(t, ben); st.CannotSign != nil || !st.CanSign {
+		t.Errorf("Ben: %+v, can sign %v", st.CannotSign, st.CanSign)
+	}
+
+	// Without a proof, so that none is made and used up for nothing; and with one.
+	wantCode(t, call(as(ana), g.s.signPages, req, nil), plugin.CodeNotAllowed, "no name")
+	wantCode(t, call(fresh(ana), g.s.signPages, req, nil), plugin.CodeNotAllowed, "no name")
+	// It only ever replaces a refusal: a name is no way round the fresh sign-in,
+	// and nobody but a person is told about one.
+	wantCode(t, call(as(ben), g.s.signPages, req, nil), plugin.CodeFreshSignInRequired, "")
+	bot := ana
+	bot.Kind = "service"
+	wantCode(t, call(as(bot), g.s.signPages, req, nil), plugin.CodeFreshSignInRequired, "")
+	if rows := g.store.all(); len(rows) != 0 {
+		t.Errorf("recorded %+v", rows)
+	}
+
+	// Not knowing is no reason to warn, or to fail the state.
+	delete(g.people, anaID)
+	if st := g.state(t, ana); st.CannotSign != nil {
+		t.Errorf("an account that cannot be read: %+v", st.CannotSign)
+	}
+	wantCode(t, call(as(ana), g.s.signPages, req, nil), plugin.CodeFreshSignInRequired, "")
 }

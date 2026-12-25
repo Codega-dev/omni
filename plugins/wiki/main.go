@@ -59,7 +59,7 @@
 //	                                                     editors.Review), on the details branch, never in the page or on trunk
 //	wiki.review.comment { draft, path, review, review_version? } -> { version, review }; merges the comments of review; suggestions may not change
 //	wiki.review.write   { draft, path, review, review_version?, moved_from? } -> { version, review } (editors): suggestions too
-//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title, minor_correction,
+//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, cannot_sign?, last_title, minor_correction,
 //	                                                     pages: [{path, change, requirement, signers, any_of?, fingerprint, signed, missing,
 //	                                                     missing_any_of?, stale, ...}] }; one of any_of has to sign when a draft
 //	                                                     drops a published page's signers or deletes it

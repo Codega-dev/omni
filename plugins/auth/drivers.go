@@ -41,6 +41,10 @@ type VerifiedIdentity struct {
 	// AuthTime is when the provider last authenticated the person (the
 	// verified ID token's auth_time, Unix seconds); 0 when it did not say.
 	AuthTime int64
+	// Name, GivenName and FamilyName are the verified ID token's claims as the
+	// provider wrote them, "" for one that is missing or not text. The server
+	// cleans them and decides whether an account gets one.
+	Name, GivenName, FamilyName string
 }
 
 // Driver is the seam every issuance path implements. Implemented drivers

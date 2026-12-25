@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -62,6 +63,10 @@ type adminAuditEvent struct {
 	ActorID      string // "" resolves from ctx
 	ActorKind    string
 	ActorName    string
+	// Before and After are the columns an update changed, for a change to a row
+	// made here and not through GraphQL; nil otherwise. They are written as they
+	// are: never put a secret in them.
+	Before, After map[string]any
 }
 
 // auditAdminInsertSQL writes one auditevents row and returns its id.
@@ -70,7 +75,7 @@ type adminAuditEvent struct {
 const auditAdminInsertSQL = `INSERT INTO auditevents
     (actor_id, actor_kind, actor_name, action, resource_type, resource_id,
      group_id, before, after, result, message, source, request_ip, origin)
-    VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, NULL, $7, $8, $9, $10, 'engine')
+    VALUES ($1, $2, $3, $4, $5, $6, NULL, $11::jsonb, $12::jsonb, $7, $8, $9, $10, 'engine')
     RETURNING id::text`
 
 // auditAdmin records one auth/admin-plane trail row plus its
@@ -110,6 +115,7 @@ func auditAdmin(ctx context.Context, db adminAuditDB, log *slog.Logger, e adminA
 		nullAuditText(actorID), nullAuditText(actorKind), nullAuditText(actorName),
 		e.Action, e.ResourceType, nullAuditText(e.ResourceID),
 		result, nullAuditText(e.Message), nullAuditText(e.Source), nullAuditText(e.RequestIP),
+		auditColumns(e.Before), auditColumns(e.After),
 	).Scan(&id)
 	if err != nil {
 		log.Error("audit trail: admin event write failed (continuing)",
@@ -125,6 +131,18 @@ func auditAdmin(ctx context.Context, db adminAuditDB, log *slog.Logger, e adminA
 		log.Error("audit trail: admin event publish failed (continuing)",
 			"action", e.Action, "resource", e.ResourceType, "err", perr)
 	}
+}
+
+// auditColumns is a row image as JSON text, or nil for none.
+func auditColumns(row map[string]any) any {
+	if row == nil {
+		return nil
+	}
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return nil
+	}
+	return string(raw)
 }
 
 func nullAuditText(s string) any {
@@ -151,6 +169,7 @@ type adminRoute struct {
 // central mutation capture that cannot be opted out of (central).
 var adminAuditRoutes = []adminRoute{
 	{Route: "/auth/{provider}/callback", Handler: "oidcHandler.callback", Kind: "explicit", Event: "login"},
+	{Route: "/auth/{provider}/callback (empty name filled)", Handler: "oidcHandler.fillEmptyName", Kind: "explicit", Event: "update"},
 	{Route: "apikey issuance (server apikey)", Handler: "ensureAPIKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "apikey issuance (SSO desktop)", Handler: "oidcHandler.mintAPIKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "apikey revocation", Handler: "deleteApiKeys mutation", Kind: "central", Event: "delete"},

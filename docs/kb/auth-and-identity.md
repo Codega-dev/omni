@@ -162,6 +162,31 @@ it alone owns:
 This is the only place omni creates user rows, and it does so only when the
 database signup policy explicitly admits the email — closed by default.
 
+### The account's name
+
+`Users.name` is what others see, and what a signature is printed with. A sign-in through
+an identity provider fills it in when it is empty, for a new account and an old one alike
+(`fillEmptyName` in `cmd/omni/signinname.go`).
+
+- **Where it comes from.** The `name` claim of the ID token, or `given_name` and
+  `family_name` when `name` says nothing. The provider sends them for the `profile`
+  scope, which a connection asks for by default.
+- **What is taken.** One line of at most 100 characters. White space is collapsed;
+  controls, bidirectional overrides and invisible characters are dropped. A value that
+  is blank or only an email address is no name (`auth.ProfileNames.Display`).
+- **invariant:** a name that is there is never changed, whoever set it. The test is part
+  of the write, so a name an operator gives at the same moment stays.
+- **invariant:** only a sign-in that succeeded names an account: the token has passed
+  every check, and the account is a person's and not disabled. A fresh sign-in for
+  signing names nobody.
+- **The trail** has it as an `update` of the user, source `auth`, with the name and the
+  provider it came from.
+- **An email code gives no name.** Nor does a provider without the claim. An operator
+  sets it: `mutation { updateUsers(id: …, input: {name: "…"}) { id } }`.
+- **People cannot change their own.** Writing `Users` takes a grant in the root group. A
+  provider may let people edit their name there, so the first one it sends is as
+  reliable as the provider; correct it with the same mutation.
+
 **SignupRules enroll at signup; AccessRequests afterwards.** After the
 callback enrolls a new user, later access changes never come from another
 rule evaluation — they come from **AccessRequests** tickets: the user (or

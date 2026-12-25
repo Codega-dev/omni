@@ -44,7 +44,8 @@ One closed `ConnectionType` enum — the login page, the
   (`comms.send`). Numeric 6–8 digit codes, SHA-256 at rest, single-use,
   10-minute TTL (configurable, rendered into the message), 1–10 attempt
   cap, 60-second resend throttle, and a per-address budget (see below).
-  No SMTP in this plugin — exactly one mail path to operate.
+  No SMTP in this plugin — exactly one mail path to operate. A code proves an
+  address and gives no name: an operator sets `Users.name` for these people.
 - `ad` (Phase-4 stub) — Active Directory: LDAP bind now, Kerberos SSO
   later, **inside the same driver**. Join on `objectGUID`, LDAPS/StartTLS
   only, no NTLM ever. There will be no generic-LDAP driver.
@@ -74,8 +75,11 @@ One closed `ConnectionType` enum — the login page, the
   `fresh: true` (signing) adds `prompt=login` and `max_age=0`.
 - `auth.oidc.complete { connection, code, verifier, redirect_url }` —
   answers `{ provider, subject, email, verified, link_by_email,
-  auth_time? }`: a
-  verified identity, never a user. A verification failure is an error,
+  auth_time?, name?, given_name?, family_name? }`: a
+  verified identity, never a user. The names are the token's claims as the
+  provider wrote them, left out when they are missing or not text; the server
+  cleans them and fills in an empty
+  [account name](../../auth-and-identity.md#the-accounts-name). A verification failure is an error,
   never a partial identity. `auth_time` is the verified ID token's claim,
   left out when the provider omits it; sign-in ignores it. Resolution
   (`auth.resolve`) and minting stay server-side.
