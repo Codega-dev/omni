@@ -11,7 +11,7 @@
 //
 // Handlers:
 //
-//	wiki.tree           { draft?, include_hidden? }   -> { nodes: [PageNode] }; hidden pages are left out unless include_hidden or draft
+//	wiki.tree           { draft?, include_hidden? }   -> { nodes: [PageNode], root?: PageNode }; hidden pages are left out unless include_hidden or draft
 //	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
 //	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }

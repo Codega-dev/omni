@@ -17,7 +17,8 @@ plugin for storage, with the server authenticating the hop.
 
 ## Handlers
 
-- `wiki.tree { draft?, include_hidden? }` — the sidebar node list. A page
+- `wiki.tree { draft?, include_hidden? }` — `{ nodes, root? }`, the sidebar
+  node list and the root folder page. A page
   whose front matter says `hidden: true` (or `bookHidden: true`) is left out,
   and a hidden folder page leaves out its folder; the pages stay readable
   through `wiki.page` and by link. A folder with no page of its own and nothing
@@ -29,7 +30,15 @@ plugin for storage, with the server authenticating the hop.
   matched exactly). `weight` wins over its alias `order`. The front matter is
   read with a real YAML parse; when the block is not valid YAML a line reader
   takes the same keys from plain `key: value` lines. Reading never changes the
-  file: front matter is written back byte for byte.
+  file: front matter is written back byte for byte. A node is `{ slug, title,
+  weight?, hidden?, collapsed?, children?, page?, shadowed_page? }`. `page` is
+  the path of a folder node's own page (`guides/_index.md`), absent on a folder
+  without one and on other pages. A folder's page is its `_index.md`, else its
+  `index.md`; with both, `index.md` is in no node and the folder's node says so
+  in `shadowed_page` (it stays readable through `wiki.page`). `root` is the same
+  shape for the root folder page, with no children. It is beside `nodes`, never
+  one of them, and is absent when there is no such page or when it is hidden
+  outside the editor view; a hidden root page hides nothing else.
 - `wiki.meta_schema {}` — the front-matter keys the wiki acts on, as
   `{ fields, groups_in_use }`. `fields` is glimmer's `MetaSchema` JSON (`key`,
   `aliases`, `label`, `help`, `context_help`, `placeholder`, `type`, `required`,

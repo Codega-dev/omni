@@ -41,6 +41,12 @@ type PageNode struct {
 	// and on folders that start open.
 	Collapsed bool        `json:"collapsed,omitempty"`
 	Children  []*PageNode `json:"children,omitempty"`
+	// Page is the path of a folder node's own page ("guides/_index.md"), set
+	// on folders that have one and on the root page. Absent on other pages.
+	Page string `json:"page,omitempty"`
+	// ShadowedPage is the path of the folder's index.md when it has _index.md
+	// too: the folder page is _index.md, and index.md is in no node.
+	ShadowedPage string `json:"shadowed_page,omitempty"`
 }
 
 // ParsePage parses raw markdown file content into a Page.

@@ -13,7 +13,9 @@ import (
 //
 // index.md and _index.md in a directory become that directory's own node
 // (their title and weight apply to the directory entry, and clicking the
-// directory navigates to the index page).
+// directory navigates to the index page). With both, _index.md is the folder's
+// page and index.md is left out, named in the node's ShadowedPage. The root's
+// page is no node: see RootPage.
 //
 // Pages whose front matter says hidden (or bookHidden) are left out, and a
 // hidden folder page leaves out the whole folder; a folder with no page of its
@@ -36,6 +38,8 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 		slug     string // slug of the index page, "" if no index
 		hidden   bool
 		expanded bool
+		page     string
+		shadowed string
 	}
 
 	// Pass 1: collect directory metadata from index pages.
@@ -47,6 +51,10 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 			continue
 		}
 		parentPath := strings.Join(parts[:len(parts)-1], "/")
+		own, shadowed := ownPage(pages, parentPath)
+		if own != page {
+			continue
+		}
 		title := page.Meta.Title
 		if title == "" && len(parts) >= 2 {
 			title = titleize(parts[len(parts)-2])
@@ -57,6 +65,8 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 			slug:     slug,
 			hidden:   page.Meta.Hidden,
 			expanded: page.Meta.Expanded,
+			page:     page.Path,
+			shadowed: shadowed,
 		}
 	}
 
@@ -115,12 +125,12 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 
 			var title string
 			var weight float64
-			var slug string
+			var slug, page, shadowed string
 			hidden, expanded := false, false
 			if meta != nil {
 				title = meta.title
 				weight = meta.weight
-				slug = meta.slug
+				slug, page, shadowed = meta.slug, meta.page, meta.shadowed
 				hidden, expanded = meta.hidden, meta.expanded
 			}
 			if hidden && !includeHidden {
@@ -135,12 +145,14 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 				continue // no page of its own and nothing visible inside
 			}
 			dirNode := &PageNode{
-				Slug:      slug,
-				Title:     title,
-				Weight:    weight,
-				Hidden:    hidden,
-				Collapsed: !expanded,
-				Children:  children,
+				Slug:         slug,
+				Title:        title,
+				Weight:       weight,
+				Hidden:       hidden,
+				Collapsed:    !expanded,
+				Children:     children,
+				Page:         page,
+				ShadowedPage: shadowed,
 			}
 			result = append(result, dirNode)
 		}
@@ -150,6 +162,45 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 	}
 
 	return build("")
+}
+
+// RootPage is the root folder's own page (_index.md, else index.md) as a node
+// with no children, or nil when there is none. A hidden one is left out unless
+// includeHidden, as in BuildTreeFor; it hides nothing else.
+//
+// **Requires:** pages values are non-nil.
+func RootPage(pages map[string]*Page, includeHidden bool) *PageNode {
+	p, shadowed := ownPage(pages, "")
+	if p == nil || (p.Meta.Hidden && !includeHidden) {
+		return nil
+	}
+	title := p.Meta.Title
+	if title == "" {
+		title = extractH1(p.Body)
+	}
+	if title == "" {
+		title = "Home"
+	}
+	return &PageNode{
+		Slug: p.Slug, Title: title, Weight: p.Meta.Weight, Hidden: p.Meta.Hidden,
+		Page: p.Path, ShadowedPage: shadowed,
+	}
+}
+
+// ownPage is the page of the folder dir ("" = root): _index, else index, else
+// nil. shadowed is the path of the index page that an _index page displaces.
+func ownPage(pages map[string]*Page, dir string) (own *Page, shadowed string) {
+	if dir != "" {
+		dir += "/"
+	}
+	own, index := pages[dir+"_index"], pages[dir+"index"]
+	if own == nil {
+		return index, ""
+	}
+	if index != nil {
+		shadowed = index.Path
+	}
+	return own, shadowed
 }
 
 // sortNodes sorts in place: weighted entries first (ascending weight > 0),

@@ -300,22 +300,25 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, s.waitingErr()
 		}
 		s.mu.RLock()
-		root, pages := s.root, s.pages
+		nodes, pages := s.root, s.pages
 		s.mu.RUnlock()
 		if req.IncludeHidden {
-			root = wikitree.BuildTreeFor(pages, true)
+			nodes = wikitree.BuildTreeFor(pages, true)
 		}
-		return json.Marshal(struct {
-			Nodes []*wikitree.PageNode `json:"nodes"`
-		}{root})
+		return json.Marshal(treeResponse{nodes, wikitree.RootPage(pages, req.IncludeHidden)})
 	}
 	pages, err := s.buildWorktreePages(ctx, strings.TrimSpace(req.Draft))
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(struct {
-		Nodes []*wikitree.PageNode `json:"nodes"`
-	}{wikitree.BuildTreeFor(pages, true)})
+	return json.Marshal(treeResponse{wikitree.BuildTreeFor(pages, true), wikitree.RootPage(pages, true)})
+}
+
+// treeResponse is wiki.tree's answer. Root is the root folder page, beside the
+// nodes rather than one of them so a client that draws only nodes is unchanged.
+type treeResponse struct {
+	Nodes []*wikitree.PageNode `json:"nodes"`
+	Root  *wikitree.PageNode   `json:"root,omitempty"`
 }
 
 // pageResponse is wiki.page's answer. Body is the page without front matter;
