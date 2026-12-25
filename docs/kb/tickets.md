@@ -365,11 +365,16 @@ five rules. They narrow `transition`; they never grant it.
    as permission grants). A request with no authenticated user has no kind and no
    roles.
 4. **The guard passes.** The edge's guard allows. An empty guard allows. Guard
-   operands use the names clients see: `ticket.<GraphQL field name>`
-   (`ticket.filePath`, not `ticket.file_path`), `data.*` from the ticket's
-   `data` object, `actor.kind` / `actor.id` / `actor.email`, `links.*`
-   (including `links.blocked_by_open`, the inward `blocks` edges whose source
-   is not in a `done` or `dropped` category state). A guard may compare one
+    operands use the names clients see: `ticket.<GraphQL field name>`
+    (`ticket.filePath`, not `ticket.file_path`), `data.*` from the ticket's
+    `data` object, `actor.kind` / `actor.id` / `actor.email` / `actor.agent`, `links.*`
+    (including `links.blocked_by_open`, the inward `blocks` edges whose source
+    is not in a `done` or `dropped` category state). `actor.agent` is the
+    agent acting for the caller: the plugin's user id when a plugin relays
+    the call under a delegated token, `client:<name>` when an AI client
+    (for example Claude Code) is signed in as the person, and empty when
+    the person is acting by hand — so "by hand" is `actor.agent` being
+    empty. A guard may compare one
    operand with another, for example `ticket.assigneeId` equal to `actor.id`;
    such a comparison denies when either side is unset. `history` is always
    empty, so a guard on it denies. A read failure while building these
@@ -411,7 +416,9 @@ read; nothing was written". Denials and their messages are listed in
 `TicketLog` row of kind `transition`: `ok` after the write, with the transition's
 name, the from and to states, the caller as `actor_id`, and "moved to <state> via
 <transition>"; or `denied`, with the from and to states, the denial as the
-message, and `data.guard_result` when a guard denied. The log is best-effort: a
+message, and `data.guard_result` when a guard denied. When an agent acted
+for the caller, `data.agent` holds it (the plugin's user id, or
+`client:<name>` for an AI client); a move by hand has no `agent` key. The log is best-effort: a
 failed log write never changes the outcome. Filing a ticket writes no row.
 
 **Row rules.** The server validates workflow rows when they are written, in a
