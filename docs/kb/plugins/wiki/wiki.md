@@ -426,6 +426,22 @@ handlers answer the new state, and not when the operation failed.
   fragment, publishing and subscribing are refused; the plugin logs the failed
   publish and the operation stands.
 
+## Editing a page together
+
+People who have the same page of a draft open edit it together over the channel
+`doc.wiki.<draft id, escaped><page path>`
+([Subscriptions & events](../../subscriptions-and-events.md#editing-a-document-together)).
+The plugin declares the family `doc.wiki.*` and takes no part in it: garnish's editors
+talk to each other, and the page is saved as usual.
+
+- `wiki_editor` and `wiki_publisher` may listen and publish. `wiki_reader` may do
+  neither: the events carry text that is not saved yet, and publishing changes what the
+  others have in front of them.
+- The grant is for every page of every draft, as the editors' other grants are.
+- Until the fragment is applied the names fall under core's `doc.*`, which nobody
+  holds, and until the module is enabled again a group's editors do not have the grant.
+  Each person then edits alone.
+
 ## Capabilities
 
 The plugin asks its store what it can do. A store is a `backend.Store`: it lists
@@ -880,7 +896,8 @@ group when an operator enables the module for that group, and re-enabling it
 syncs the group's roles to the current file (memberships are never touched).
 
 - Every role hears [`wiki.changed`](#the-change-event)
-  (`subscribe channel:wiki.changed`).
+  (`subscribe channel:wiki.changed`). Editors and publishers may also
+  [edit a page together](#editing-a-page-together).
 - `wiki_reader` browses, validates, reads history, lists drafts, asks what it
   may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
   text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that

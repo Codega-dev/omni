@@ -2,7 +2,10 @@
 # the module for it (re-enabling syncs a group's roles to this file).
 # Readers browse, follow history and see drafts, their details and comments.
 # Everyone holds wiki.access, which only says what they may do, and may hear
-# wiki.changed, which names drafts and paths and no page's text.
+# wiki.changed, which names drafts and paths and no page's text. Editors and
+# publishers also hold doc.wiki.*, on which people edit a page together: its
+# events carry the text being typed, and whoever publishes there edits with them,
+# so readers do not.
 # They also hold wiki.sign: being named on a page is what lets a person sign it,
 # and a signer need not be an editor. Readers comment on a page's text
 # (wiki.review.comment); only editors hold wiki.review.write, which changes
@@ -52,6 +55,8 @@ invoke wiki.search
 
 [wiki_editor]
 subscribe channel:wiki.changed
+subscribe channel:doc.wiki.*
+write channel:doc.wiki.*
 invoke wiki.tree
 invoke wiki.access
 invoke wiki.page
@@ -96,6 +101,8 @@ invoke wiki.can_publish
 
 [wiki_publisher]
 subscribe channel:wiki.changed
+subscribe channel:doc.wiki.*
+write channel:doc.wiki.*
 invoke wiki.*
 invoke wiki.find_pages
 invoke wiki.get_page

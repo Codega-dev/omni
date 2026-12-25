@@ -180,9 +180,41 @@ The grant resource is the declared name, pattern included (`channel:chat.*`), so
 one grant covers the family. Plugins declare their channels in their schema
 fragment and are granted both actions on approval; a human role gets its grants
 through the rule editor or a plugin's role template (the chat plugin's
-`chat_user` carries `subscribe channel:chat.*`). The core deployment declares
-`doc.*` (garnish's collaborative editor) as `open` in `schema/core-collab.dsl`.
-See [Schema DSL](schema-dsl.md#channel-blocks) for the block grammar.
+`chat_user` carries `subscribe channel:chat.*`). See
+[Schema DSL](schema-dsl.md#channel-blocks) for the block grammar.
+
+When several declared names fit, the longest decides alone: with `doc.*` and
+`doc.wiki.*`, a grant on `channel:doc.*` does not reach `doc.wiki.a`. Names are
+compared without case and otherwise as they are, so `doc.%77iki.a` is no
+`doc.wiki.` name. A subscription hears exactly the names in its `types`: naming a
+pattern listens to the channel spelled that way and to no other.
+
+A refused subscribe answers at once with an `error` frame for that subscription
+(`not authorized to subscribe channel:doc.*`), and the socket stays open for others.
+A refused `publish` is a GraphQL error.
+
+### Editing a document together
+
+garnish's collaborative editor publishes what people type on `doc.<document>`.
+Whoever may listen reads it, and whoever may publish types along, so:
+
+- The wiki's pages are `doc.wiki.<draft>/<page>`, declared by the wiki plugin and
+  granted to its editors and publishers
+  ([wiki](plugins/wiki/wiki.md#editing-a-page-together)).
+- Every other document is `doc.*` (`schema/core-collab.dsl`), granted to **no role**.
+  Until an operator does, each person edits alone. To turn it on, give a role both
+  grants:
+
+  ```graphql
+  mutation($role: UUID!) {
+    listen: createRolePermissions(input: {groupRoleId: $role, action: "subscribe", resource: "channel:doc.*", effect: "allow"}) { id }
+    type: createRolePermissions(input: {groupRoleId: $role, action: "write", resource: "channel:doc.*", effect: "allow"}) { id }
+  }
+  ```
+
+  The names can be guessed and carry no group, so everybody with that role can follow
+  and change every such document while somebody edits it, whether or not they may open
+  the file. Give it only to people who may see them all.
 
 ```graphql
 mutation {

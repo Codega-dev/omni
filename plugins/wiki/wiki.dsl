@@ -43,3 +43,11 @@ table WikiSignatures {
 channel wiki.changed "Fired when the published pages or a draft change; subscribers re-read" {
   access granted
 }
+
+# People editing one page of a draft together. The events carry what they type,
+# so only those who may save the page have it (roles.txt): a reader reads what
+# has been saved. garnish names a session doc.wiki.<draft id, escaped><page path>.
+# This name is longer than core's doc.*, so it alone decides here.
+channel doc.wiki.* "Co-editing session of one page of a wiki draft" {
+  access granted
+}
