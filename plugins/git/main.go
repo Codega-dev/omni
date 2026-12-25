@@ -23,7 +23,7 @@
 //	git.remove            { worktree, path }                  -> { ok }
 //	git.rename            { worktree, oldPath, newPath }      -> { ok }
 //	git.drafts.list       {}                                  -> { drafts: [{ id, branch, head, updated, ahead, pushed, meta_version, details? }] }
-//	git.drafts.meta.read  { worktree }                        -> { version, files: { name: content_b64 } }
+//	git.drafts.meta.read  { worktree, names?, prefix? }       -> { version, files: { name: content_b64 } }
 //	git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}] } -> { status: "written"|"stale", version }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
@@ -350,15 +350,18 @@ func (s *server) draftsList(_ context.Context, _ []byte) ([]byte, error) {
 	return jsonResp(map[string]any{"drafts": drafts})
 }
 
-// metaRead serves git.drafts.meta.read.
+// metaRead serves git.drafts.meta.read. names and prefix narrow the files
+// returned (see gitrepo.MetaFilter); with neither, every file is returned.
 func (s *server) metaRead(_ context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Worktree string `json:"worktree"`
+		Worktree string   `json:"worktree"`
+		Names    []string `json:"names"`
+		Prefix   string   `json:"prefix"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	st, err := s.repo.ReadMeta(req.Worktree)
+	st, err := s.repo.ReadMetaFiltered(req.Worktree, gitrepo.MetaFilter{Names: req.Names, Prefix: req.Prefix})
 	if err != nil {
 		return nil, err
 	}

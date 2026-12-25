@@ -36,7 +36,7 @@ it never trusts identity from the request body.
 | `git.remove` | `{ worktree, path }` | `{ ok: true }` |
 | `git.rename` | `{ worktree, oldPath, newPath }` | `{ ok: true }` |
 | `git.drafts.list` | `{}` | `{ drafts: [{id, branch, head, updated, ahead, pushed, meta_version, details?}] }` |
-| `git.drafts.meta.read` | `{ worktree }` | `{ version, files: {name: content_b64} }` |
+| `git.drafts.meta.read` | `{ worktree, names?, prefix? }` | `{ version, files: {name: content_b64} }` |
 | `git.drafts.meta.write` | `{ worktree, base?, ops: [{op: "put"\|"append"\|"delete", name, content_b64?}] }` | `{ status: "written"\|"stale", version }` |
 | `git.worktrees.list` | `{}` | `{ worktrees: [{id, branch, path}] }` |
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
@@ -97,6 +97,18 @@ it never trusts identity from the request body.
   or failed push keeps them. `git.drafts.list` shows each draft's `ahead` (its
   own commits), `pushed` (false while the local branch differs from origin),
   `meta_version` and `details` (its `draft.json`).
+- **Details names.** A details file name is a relative forward-slash path of
+  at most 1024 bytes (`review/guides/setup.md.json`); any Unicode is fine. It
+  is refused, never rewritten, if it has an empty, `.`, `..` or `.git` (any
+  case) segment, a leading or trailing slash, a backslash or a control
+  character. This holds for every write op and for the `names` of a read. A
+  write that would leave one name both a file and a folder is refused whole.
+  `delete` of a folder name removes everything under it.
+- **Filtered reads.** `git.drafts.meta.read` returns every file unless `names`
+  (exact names) or `prefix` (a plain string prefix of the name) narrows it;
+  with both, the union. A name that does not exist is absent, `names: []`
+  returns no files, an empty `prefix` counts as absent, and `version` is the
+  details branch commit either way. Only returned files' blobs are read.
 - **Restore.** On startup (`Open`) the plugin fetches every
   `<prefix>/*` and `<prefix>-meta/*` branch from origin, gives each draft a
   worktree and each details branch a local branch, and fast-forwards any that

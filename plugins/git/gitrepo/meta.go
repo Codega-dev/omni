@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Details-branch op kinds.
@@ -23,13 +25,16 @@ const StatusWritten = "written"
 // draftFile is the details file Commit writes for every new draft.
 const draftFile = "draft.json"
 
+// maxMetaName is the longest details file name, in bytes.
+const maxMetaName = 1024
+
 // MetaOp is one change to a draft's details files.
 type MetaOp struct {
 	// Op is MetaPut, MetaAppend or MetaDelete.
 	Op string
 	// Name is a file name relative to the details tree, with forward
-	// slashes ("draft.json", "review/a.json"). A delete of a folder name
-	// removes everything under it.
+	// slashes ("draft.json", "review/a.json"), as checkMetaName accepts it.
+	// A delete of a folder name removes everything under it.
 	Name string
 	// Content is the bytes a put stores or an append adds to the end.
 	Content []byte
@@ -41,6 +46,14 @@ type MetaState struct {
 	Version string
 	// Files maps each file name to its bytes.
 	Files map[string][]byte
+}
+
+// MetaFilter picks the details files a read returns: those listed in Names
+// together with those whose name starts with Prefix. The zero value picks
+// every file. A non-nil empty Names is a filter that lists nothing.
+type MetaFilter struct {
+	Names  []string
+	Prefix string
 }
 
 // MetaWriteResult is WriteMeta's answer. Status is StatusWritten, or
@@ -64,12 +77,34 @@ type draftDetails struct {
 	Name     string `json:"name"`
 }
 
-// ReadMeta returns a draft's details files.
+// ReadMeta returns all of a draft's details files.
 //
 // **Requires:** id names an existing draft.
 // **Ensures:** a draft with no details branch yields Version "" and no files.
 // **On error:** an unknown draft or a git failure.
 func (r *Repo) ReadMeta(id string) (MetaState, error) {
+	return r.ReadMetaFiltered(id, MetaFilter{})
+}
+
+// ReadMetaFiltered returns the details files filter picks.
+//
+// **Requires:** id names an existing draft; every filter name passes
+// checkMetaName.
+// **Ensures:** Version is the details branch's commit whatever the filter
+// picks; a picked name that does not exist is absent from Files; only the
+// blobs of returned files are read. A draft with no details branch yields
+// Version "" and no files.
+// **On error:** an invalid filter name, an unknown draft or a git failure.
+func (r *Repo) ReadMetaFiltered(id string, filter MetaFilter) (MetaState, error) {
+	wanted := make(map[string]bool, len(filter.Names))
+	for _, name := range filter.Names {
+		if err := checkMetaName(name); err != nil {
+			return MetaState{}, err
+		}
+		wanted[name] = true
+	}
+	all := filter.Names == nil && filter.Prefix == ""
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, err := r.draftDirLocked(id); err != nil {
@@ -88,6 +123,9 @@ func (r *Repo) ReadMeta(id string) (MetaState, error) {
 		return MetaState{}, err
 	}
 	for name, blob := range blobs {
+		if !all && !wanted[name] && (filter.Prefix == "" || !strings.HasPrefix(name, filter.Prefix)) {
+			continue
+		}
 		b, err := run(r.mainDir, "cat-file", "blob", blob)
 		if err != nil {
 			return MetaState{}, err
@@ -95,6 +133,29 @@ func (r *Repo) ReadMeta(id string) (MetaState, error) {
 		st.Files[name] = []byte(b)
 	}
 	return st, nil
+}
+
+// checkMetaName reports whether name is a valid details file name. Names are
+// never rewritten: what is accepted is stored exactly as given.
+//
+// **Ensures:** a nil answer means name is valid UTF-8 of 1 to maxMetaName
+// bytes, a relative forward-slash path with no empty, "." or ".." segment
+// (so no leading, trailing or doubled slash), no segment equal to ".git" in
+// any case, no backslash and no control character.
+// **On error:** name breaks one of those rules.
+func checkMetaName(name string) error {
+	if name == "" || len(name) > maxMetaName {
+		return fmt.Errorf("gitrepo: invalid details name %.80q: must be 1 to %d bytes", name, maxMetaName)
+	}
+	if !utf8.ValidString(name) || strings.ContainsRune(name, '\\') || strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("gitrepo: invalid details name %q: not UTF-8, or holds a backslash or control character", name)
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") {
+			return fmt.Errorf("gitrepo: invalid details name %q: segment %q is not allowed", name, part)
+		}
+	}
+	return nil
 }
 
 // WriteMeta applies ops, in order, to a draft's details as one commit on its
@@ -107,8 +168,9 @@ func (r *Repo) ReadMeta(id string) (MetaState, error) {
 // **invariant:** the branch's history is linear, and origin never holds a
 // details commit the local branch lacks because of WriteMeta.
 //
-// **Requires:** id names an existing draft; at least one op; names stay
-// inside the tree and never name .git.
+// **Requires:** id names an existing draft; at least one op; every op name
+// passes checkMetaName; after the last op no name is both a file and a
+// folder.
 // **Ensures:** on StatusWritten the commit is on origin. An append is made
 // under the repo lock, so concurrent appends all survive without a base.
 // **On stale base:** base (the version the caller read, "" = no branch yet)
@@ -148,8 +210,8 @@ func (r *Repo) writeMetaLocked(id string, base *string, ops []MetaOp, authorName
 		}
 	}
 	for _, op := range ops {
-		name, err := cleanRepoPath(op.Name)
-		if err != nil {
+		name := op.Name
+		if err := checkMetaName(name); err != nil {
 			return MetaWriteResult{}, err
 		}
 		switch op.Op {

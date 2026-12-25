@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -238,5 +240,52 @@ func TestCommitHandler_AllowEmptyRecordsCreator(t *testing.T) {
 	details, _ := row["details"].(map[string]any)
 	if row["id"] != id || row["ahead"] != float64(1) || details["creator"] != "ana@example.com" || details["name"] != "Refund rewrite" {
 		t.Errorf("row = %v", row)
+	}
+}
+
+// TestDraftsHandlers_FilteredRead proves git.drafts.meta.read's names and
+// prefix fields, their union, the unchanged answer with neither, and that
+// nested names are written over the wire and invalid ones refused.
+func TestDraftsHandlers_FilteredRead(t *testing.T) {
+	_, srv, _ := eventFixture(t)
+	c, err := call(t, srv.commit, map[string]any{
+		"message": "Add notes", "author_email": "ana@example.com",
+		"ops":  []map[string]any{{"op": "write", "path": "notes.md", "content_b64": b64("n\n")}},
+		"meta": []map[string]any{{"op": "put", "name": "review/guides/setup.md.json", "content_b64": b64("{}")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := c["worktree"].(string)
+	w, err := call(t, srv.metaWrite, map[string]any{"worktree": id,
+		"ops": []map[string]any{{"op": "put", "name": "review/top.json", "content_b64": b64("t")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		req  map[string]any
+		want []string
+	}{
+		{map[string]any{}, []string{"draft.json", "review/guides/setup.md.json", "review/top.json"}},
+		{map[string]any{"names": []string{"draft.json", "nope"}}, []string{"draft.json"}},
+		{map[string]any{"names": []string{}}, []string{}},
+		{map[string]any{"prefix": "review/guides/"}, []string{"review/guides/setup.md.json"}},
+		{map[string]any{"names": []string{"draft.json"}, "prefix": "review/t"}, []string{"draft.json", "review/top.json"}},
+	} {
+		tc.req["worktree"] = id
+		r, err := call(t, srv.metaRead, tc.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, _ := r["files"].(map[string]any)
+		got := slices.AppendSeq([]string{}, maps.Keys(files))
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) || r["version"] != w["version"] {
+			t.Errorf("%v: files = %q at %v, want %q at %v", tc.req, got, r["version"], tc.want, w["version"])
+		}
+	}
+	if _, err := call(t, srv.metaRead, map[string]any{"worktree": id, "names": []string{"/draft.json"}}); err == nil {
+		t.Error("an invalid name was accepted in a read")
 	}
 }

@@ -62,6 +62,28 @@ rejected. Commit authorship comes from the server-vouched identity
 - `git.export { worktree?, path, group_id } -> { file_id, sha256, size }` or
   `{ missing: true }` — copies a file into Files storage. `group_id` is
   required. A missing file answers `{ missing: true }`.
+- `git.drafts.meta.read { worktree, names?, prefix? }` — `{ version, files:
+  { name: content_b64 } }`: the files of a draft's details branch, a side
+  branch (`<prefix>-meta/<id>`) that is never checked out or merged.
+  `version` is that branch's commit (`""` = none yet). With neither `names`
+  nor `prefix`, every file; `names` picks exact names, `prefix` every name
+  starting with that string, both together the union. A name that does not
+  exist is absent, `names: []` picks nothing and an empty `prefix` counts as
+  absent. Only the returned files' blobs are read.
+- `git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}] }`
+  — `{ status: "written" | "stale", version }`: `put`, `append` and `delete`
+  ops, in order, as one commit and one push under the repo lock; a failed
+  push saves nothing. `base` is the `version` the caller read (`""` = no
+  details yet): if it differs, the answer is `stale` with the current version
+  and nothing is written. Without `base`, concurrent appends all survive.
+  `content_b64` is required for `put` and `append`. A `delete` of a folder
+  name removes everything under it.
+- Details names may hold folders (`review/guides/setup.md.json`, any
+  Unicode), at most 1024 bytes. A read's `names` and every write op refuse an
+  empty, `.`, `..` or `.git` (any case) segment, a leading or trailing slash,
+  a backslash and control characters; a write that would leave a name both a
+  file and a folder is refused whole. Discarding or publishing a draft deletes
+  its whole details branch, locally and on origin.
 - `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
   `git.worktrees.delete { worktree }`, `git.worktrees.merge { worktree,
   delete_after? }` — draft lifecycle. A merge first fetches origin and
