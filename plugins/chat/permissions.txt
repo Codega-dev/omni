@@ -3,6 +3,11 @@
 # (chat.dsl) declares ChatSessions and ChatMessages; approving the
 # fragment grants the plugin its own tables, and the manifest states the
 # spend side so the static check sees it.
+# The chat.openai.* handlers (chat.openai.models, chat.openai.completions,
+# chat.openai.completions.next, chat.openai.completions.cancel) proxy
+# omni's /v1 routes to the seats' model servers: they list each server's
+# models and forward completions, recording priced usage as AI spend
+# under the same aicalls grant. They write no transcript rows.
 write aicalls
 # The worker publishes each turn's stream deltas on chat.<session_id>
 # (fragment channel family); the approval of the fragment grants the

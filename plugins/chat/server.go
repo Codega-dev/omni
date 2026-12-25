@@ -68,6 +68,12 @@ type server struct {
 	// voice serves transcribe: the controller holding the model, nil
 	// when no voice source was configured.
 	voice *voiceController
+	// openaiMu guards the chat.openai.* state: the per-endpoint /models
+	// cache and the live completion streams.
+	openaiMu            sync.Mutex
+	modelCache          map[string]*modelListCache
+	streams             map[string]*openAIStream
+	idleWatchdogStarted bool
 }
 
 // turnRequestKey keys the request-row cache: rows are per person.

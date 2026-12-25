@@ -159,6 +159,30 @@ person, like their messages: `ChatTurnRequests` is
 At startup the plugin marks every row still `streaming` as `error`
 (`interrupted by a restart`), for turns the previous process orphaned.
 
+## The OpenAI handlers
+
+`chat.openai.models`, `chat.openai.completions`, `chat.openai.completions.next`
+and `chat.openai.completions.cancel` serve omni's `/v1` routes. Each seat's
+endpoint is treated as a model server: `chat.openai.models` asks every
+configured server for `GET <endpoint>/models` (once per distinct endpoint,
+cached 60 s) and passes entries through unchanged, filtered to `CHAT_MODELS`
+plus the two seat models when `CHAT_MODELS` is non-empty. A server whose
+list cannot be read contributes its seat's model (and, for the default seat,
+the `CHAT_MODELS` ids with their labels). `chat.openai.completions` routes
+`default` and `strong` to their seats and any other id to the server that
+listed it (refreshing once; 404 `model_not_found` when nobody lists it),
+forwarding the client's body with only the model alias, the seat's
+`reasoning_effort` (when the request has none and the seat is not
+`default`), and streamed `stream_options.include_usage` changed; the session
+header carries the `conversation` value or a fresh id. Streamed completions
+return a `stream_id` and buffer upstream `data:` payloads as events for
+`next` (up to 20 s wait, 60 s idle expiry, `cancel` cancels upstream); a
+mid-stream failure ends the stream with one OpenAI error event. Callers
+must be humans and within their AI quota (401 / 429). Usage is priced from
+the model entry's `cost.text` prices when present, else the seat's ini
+prices, and recorded as AI spend. These handlers write no ticket, comment
+or turn rows.
+
 ## Seats and tiers
 
 The plugin holds two seats, each with its own endpoint, model, session

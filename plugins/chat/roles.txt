@@ -19,6 +19,10 @@ invoke chat.conversation.create
 invoke chat.turn.start
 invoke chat.turn.stop
 invoke chat.conversations.import
+invoke chat.openai.models
+invoke chat.openai.completions
+invoke chat.openai.completions.next
+invoke chat.openai.completions.cancel
 invoke transcribe
 read chatsessions
 write chatsessions

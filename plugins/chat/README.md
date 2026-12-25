@@ -141,6 +141,10 @@ person, like their messages.
 | `chat.conversations.import` | `{ group_id? }` | as the caller: ensures the caller's personal group (named by `group_id` when given) and copies the caller's old chat sessions into Conversations tickets in it, once per session — see [Conversations import](#conversations-import); returns `{ copied, skipped, failed: [{session_id, messages, copied}] }`. Refuses `NOT_ALLOWED` without a caller token or to a non-human identity |
 | `chat.conversations.pending` | `{}` | the operator's report on the import: `{ people: [{user_id, sessions, copied, pending}] }`, listing only the people with sessions still pending; reads under the plugin's own key. Not in `roles.txt`: operators run it |
 | `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model, words }`; `words` is an array of `{ text, start_ms, end_ms }`, always present (`[]` when nothing was heard); refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
+| `chat.openai.models` | `{}` | `{ status, body: { object: "list", data: [...] } }`: every configured model server's `/models` entries, passed through unchanged (cached 60 s; filtered to `CHAT_MODELS` plus the two seat models when `CHAT_MODELS` is set), falling back to the seat model (and `CHAT_MODELS` labels) when a server's list cannot be read. See [The OpenAI handlers](#the-openai-handlers) |
+| `chat.openai.completions` | `{ request, conversation? }` | forwards the client's body to the server that listed the model (aliases `default`/`strong` map to the seats), with only the model, reasoning effort and streamed usage changes; non-streamed returns `{ status, body }`, streamed returns `{ status: 200, stream_id }`. Refuses 401 without a human caller, 429 over quota, 404 `model_not_found` |
+| `chat.openai.completions.next` | `{ stream_id, after }` | `{ events, next, done }`: buffered upstream `data:` payloads after `after`, waiting up to 20 s for new ones; unknown or foreign streams answer `done: true` with no events |
+| `chat.openai.completions.cancel` | `{ stream_id }` | `{}`: cancels the upstream call and forgets the stream (as does 60 s without a `next` call) |
 
 At startup every row still `streaming` is marked `error`
 (`interrupted by a restart`), and every ticket turn row still streaming
@@ -257,6 +261,25 @@ Refusals: `TIER_UNAVAILABLE` for an unknown tier or one this deployment
 does not configure; `MODEL_NOT_OFFERED` for a model that is neither the
 default nor in `CHAT_MODELS`, or a model sent together with a tier. One
 function decides the seat for both `chat.models` and `chat.turn.start`.
+
+## The OpenAI handlers
+
+`chat.openai.models`, `chat.openai.completions`, `chat.openai.completions.next`
+and `chat.openai.completions.cancel` serve omni's `/v1` routes: the plugin
+treats each seat's endpoint as a model server whose whole `/models` list is
+offered, and forwards completion requests to the server that listed the
+requested model (aliases `default` and `strong` map to the seats; an id
+nobody lists is 404 `model_not_found`). The upstream body is the client's
+with only three changes: the model replaced when it was an alias, the seat's
+`reasoning_effort` added when the request has none and the seat is not
+`default`, and `stream_options.include_usage` set for streamed requests. The
+session header carries the `conversation` value, or a fresh id. Streamed
+completions buffer each upstream `data:` payload as an event for `next`
+(20 s wait, 60 s idle expiry, `cancel` cancels upstream); a mid-stream
+failure ends the stream with one OpenAI error event. Usage is priced from
+the model entry's `cost.text` prices when present, else the seat's ini
+prices, and recorded as AI spend. These handlers write no ticket, comment
+or turn rows; `conversation` is used only for the session header.
 
 ## Images
 

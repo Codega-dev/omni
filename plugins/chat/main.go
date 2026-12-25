@@ -229,6 +229,10 @@ func main() {
 	p.Handle("chat.turn.stop", srv.turnStop)
 	p.Handle("chat.conversations.import", srv.conversationsImport)
 	p.Handle("chat.conversations.pending", srv.conversationsPending)
+	p.Handle("chat.openai.models", srv.openAIModels)
+	p.Handle("chat.openai.completions", srv.openAICompletions)
+	p.Handle("chat.openai.completions.next", srv.openAICompletionsNext)
+	p.Handle("chat.openai.completions.cancel", srv.openAICompletionsCancel)
 	if voice.TranscribePending() {
 		p.Handle("transcribe", voice.TranscribeHandler)
 	}
