@@ -1,0 +1,679 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// --- restarts --------------------------------------------------------------------
+
+// answers waits until the wiki serves p again.
+func (w *world) answers(t *testing.T, p *person) {
+	t.Helper()
+	w.eventually("the wiki answers after a restart", 30*time.Second, func() error { return p.call("wiki.drafts.list", nil, nil) })
+}
+
+func (w *world) testRestart(t *testing.T) {
+	const path = "guides/watch.md"
+	draft := w.newDraft(t, w.eli, "Long haul")
+	pg := w.page(t, w.eli, draft, path)
+	text := pg.Source + "\nHalf done.\n"
+	w.save(t, w.eli, obj{"draft": draft, "message": "Half", "files": []any{obj{"path": path, "source": text, "base_version": pg.Version}}})
+	w.emma.must(t, "wiki.review.write", obj{"draft": draft, "path": path, "review": reviewOf([]string{aComment("r1", "Hm", "x")}, []string{anInsert("r2", "well ", w.emma.id)})}, nil)
+	w.rita.must(t, "wiki.draft.comment", obj{"draft": draft, "comment": "Soon?"}, nil)
+	web := &person{in: w.install, email: w.pat.email, browser: w.pat.browser}
+	if err := web.signIn(""); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string {
+		return strings.Join([]string{w.refs(), jsonOf(t, w.rita, "wiki.page", obj{"draft": draft, "path": path}), jsonOf(t, w.rita, "wiki.review.read", obj{"draft": draft, "path": path}),
+			jsonOf(t, w.rita, "wiki.draft.details", obj{"draft": draft}), jsonOf(t, w.rita, "wiki.tree", obj{"draft": draft})}, "\n")
+	}
+	before := state()
+
+	w.run(t, "the plugins are killed", func(t *testing.T) {
+		for _, p := range []string{"git", "wiki"} {
+			w.stop(p, syscall.SIGKILL)
+		}
+		if got := codeOf(w.rita.call("wiki.page", obj{"path": path}, nil)); got != "503" {
+			t.Errorf("with the plugins gone: %q, want 503", got)
+		}
+		w.start("git")
+		w.start("wiki")
+		w.answers(t, w.rita)
+		if after := state(); after != before {
+			t.Errorf("after the plugins were killed:\n%s\nwas\n%s", after, before)
+		}
+	})
+	w.run(t, "omni restarts", func(t *testing.T) {
+		defer w.recoverWiki()
+		w.stop("omni", syscall.SIGTERM)
+		w.startServer() // the plugins are left running, and must find it again
+		w.answers(t, w.rita)
+		if after := state(); after != before {
+			t.Errorf("after omni restarted:\n%s\nwas\n%s", after, before)
+		}
+		if err := web.call("wiki.can_publish", nil, nil); err != nil {
+			t.Errorf("a web session from before the restart: %v", err)
+		}
+		w.signInWorks()
+	})
+	w.run(t, "clients subscribe again", func(t *testing.T) {
+		defer w.recoverWiki()
+		l := w.rita.listen(t, nil)
+		w.stop("omni", syscall.SIGTERM)
+		for open, limit := true, time.After(5*time.Second); open; {
+			var c change
+			select {
+			case c, open = <-l.got:
+				// Nobody is changing anything; a wiki plugin that has only just come back
+				// says so, about the published pages and with no paths.
+				if open && (c.Draft != "" || len(c.Paths) > 0) {
+					t.Errorf("an event as omni stopped: %s", c.Raw)
+				}
+			case <-limit:
+				t.Fatal("the socket stayed open after omni stopped")
+			}
+		}
+		w.startServer()
+		w.answers(t, w.rita)
+		l = w.rita.listen(t, nil)
+		w.save(t, w.eli, obj{"draft": draft, "message": "Done", "files": []any{obj{"path": path, "source": text + "\nDone.\n", "base_version": blobID(text)}}})
+		if c := l.next(t, draft); !slices.Equal(c.Paths, []string{path}) {
+			t.Errorf("event after resubscribing: %v", c)
+		}
+		// The wiki must be hearing the git plugin again.
+		pushed := mdPage("title: Winter berth\nhidden: true", "Open again.")
+		w.pushPast("guides/winter.md", pushed)
+		if c := l.next(t, ""); !slices.Equal(c.Paths, []string{"guides/winter.md"}) || w.page(t, w.rita, "", "guides/winter.md").Source != pushed {
+			t.Errorf("a commit pushed past omni after the restart: %v", c)
+		}
+	})
+	w.eli.must(t, "wiki.draft.discard", obj{"draft": draft}, nil)
+	w.run(t, "two people save meanwhile", w.testSavingThroughRestart)
+}
+
+// signInWorks waits until the auth plugin serves sign-in again after a restart of
+// omni, which takes it a few seconds.
+func (w *world) signInWorks() {
+	w.t.Helper()
+	w.eventually("somebody signs in after the restart", 60*time.Second, func() error { return w.op.signIn("apikey") })
+}
+
+// recoverWiki restarts the wiki plugin if it did not come back by itself, so that
+// one failure is not every later one.
+func (w *world) recoverWiki() {
+	if w.rita.call("wiki.drafts.list", nil, nil) == nil {
+		return
+	}
+	w.stop("wiki", syscall.SIGTERM)
+	w.start("wiki")
+	for end := time.Now().Add(60 * time.Second); w.rita.call("wiki.drafts.list", nil, nil) != nil && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// writer saves one page again and again as an editor does: from the version it
+// has, reading the page again whenever it cannot tell what became of a save.
+type writer struct {
+	p           *person
+	path, draft string
+
+	mu     sync.Mutex
+	landed []string // the texts known to be in the draft, in order
+	err    error
+}
+
+func (wr *writer) count() int { wr.mu.Lock(); defer wr.mu.Unlock(); return len(wr.landed) }
+
+func (wr *writer) run(stop <-chan struct{}) {
+	version := ""
+	for n := 0; ; n++ {
+		text := mdPage("title: "+wr.p.email, fmt.Sprintf("Text %d.", n))
+		for saved := false; !saved; {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			var out e2eSaved
+			err := wr.p.call("wiki.save_many", obj{"draft": wr.draft, "message": fmt.Sprintf("Text %d", n), "files": []any{obj{"path": wr.path, "source": text, "base_version": version}}}, &out)
+			switch {
+			case err == nil && out.Status == "saved":
+				version, saved = out.Versions[wr.path], true
+			case err == nil && out.Status == "moved":
+				// The other one saved in between, twice; nothing was written.
+			case err == nil && out.Status != "stale":
+				wr.mu.Lock()
+				wr.err = fmt.Errorf("save %d: %+v", n, out)
+				wr.mu.Unlock()
+				return
+			default:
+				time.Sleep(100 * time.Millisecond)
+				var pg e2ePage
+				switch err := wr.p.call("wiki.page", obj{"draft": wr.draft, "path": wr.path}, &pg); codeOf(err) {
+				case "":
+					version, saved = pg.Version, pg.Source == text
+				case "502 NOT_FOUND":
+					version = ""
+				}
+			}
+		}
+		wr.mu.Lock()
+		wr.landed = append(wr.landed, text)
+		wr.mu.Unlock()
+	}
+}
+
+func (w *world) testSavingThroughRestart(t *testing.T) {
+	draft := w.newDraft(t, w.eli, "Together")
+	// Clients that give up on an answer before omni does. A call that waits on a
+	// plugin as it dies is answered only after its thirty seconds.
+	eli, emma := *w.eli, *w.emma
+	eli.patience, emma.patience = 5*time.Second, 5*time.Second
+	writers := []*writer{{p: &eli, path: "eli.md", draft: draft}, {p: &emma, path: "emma.md", draft: draft}}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	end := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	defer w.recoverWiki()
+	defer end()
+	for _, wr := range writers {
+		wg.Add(1)
+		go func() { defer wg.Done(); wr.run(stop) }()
+	}
+	progress := func(what string) {
+		t.Helper()
+		from := []int{writers[0].count(), writers[1].count()}
+		w.eventually("both save again "+what, 90*time.Second, func() error {
+			for i, wr := range writers {
+				if wr.count() < from[i]+2 {
+					return fmt.Errorf("%s has %d saves, had %d", wr.p.email, wr.count(), from[i])
+				}
+			}
+			return nil
+		})
+	}
+	progress("at first")
+	for _, p := range []string{"git", "wiki"} {
+		w.stop(p, syscall.SIGKILL)
+		w.start(p)
+		progress("after " + p + " was killed")
+	}
+	w.stop("omni", syscall.SIGTERM)
+	w.startServer()
+	progress("after omni restarted")
+	end()
+	w.signInWorks()
+
+	branch := "refs/heads/garnish-draft/" + draft
+	for _, wr := range writers {
+		if wr.err != nil {
+			t.Fatal(wr.err)
+		}
+		// The page's whole history is the texts it was saved with: none lost, none
+		// twice, none out of order. One more may have landed as the test stopped.
+		var got []string
+		for _, sha := range strings.Fields(w.git(w.origin, "log", "--reverse", "--format=%H", branch, "--", wr.path)) {
+			got = append(got, w.git(w.origin, "show", sha+":"+wr.path)+"\n")
+		}
+		if len(got) < len(wr.landed) || len(got) > len(wr.landed)+1 || !slices.Equal(got[:len(wr.landed)], wr.landed) {
+			t.Errorf("%s: origin has %d versions, %d were saved\n%q\n%q", wr.path, len(got), len(wr.landed), got, wr.landed)
+		}
+		if pg := w.page(t, w.rita, draft, wr.path); pg.Source != got[len(got)-1] {
+			t.Errorf("%s is %q", wr.path, pg.Source)
+		}
+	}
+	w.git(filepath.Join(w.dir, "clone", "main"), "fsck", "--no-dangling", "--connectivity-only")
+	if out := w.publish(t, w.pat, draft); out.Status != "published" {
+		t.Errorf("publish: %+v", out)
+	}
+}
+
+// --- signing -----------------------------------------------------------------------------
+
+type e2eSigns struct {
+	Available, Requested, Satisfied bool
+	CanSign                         bool `json:"can_sign"`
+	Head                            string
+	Pages                           []struct {
+		Path, Change, Requirement, Fingerprint string
+		Missing                                []string
+		Signed, Stale                          []struct{ Email, Name, Title, Meaning, Reason string }
+		Satisfied                              bool
+		CanSign                                bool `json:"can_sign"`
+	}
+}
+
+type e2eSigned struct {
+	Status string
+	Pages  []struct{ Path, Fingerprint, Reason string }
+}
+
+// freshProof signs p in again. The routes behind it take ten requests at once
+// from one address and then ten a minute, so it waits when told to.
+func (w *world) freshProof(t *testing.T, p *person) (proof, code string) {
+	t.Helper()
+	w.eventually("a signing proof", 2*time.Minute, func() (err error) {
+		if proof, code, err = p.proof(); err != nil && !strings.HasPrefix(codeOf(err), "429") && !strings.Contains(err.Error(), "answered 429") {
+			t.Fatalf("sign in again as %s: %v", p.email, err)
+		}
+		if err != nil {
+			time.Sleep(13 * time.Second) // a flow is two requests
+		}
+		return err
+	})
+	return proof, code
+}
+
+func (w *world) testSigning(t *testing.T) {
+	w.signInWorks()
+	const path = "policies/fuel.md"
+	draft := w.newDraft(t, w.eli, "Fuel by night")
+	text := mdPage(strings.Replace(fuelFront, `"1"`, `"2"`, 1), "Fuel by night.")
+	w.save(t, w.eli, obj{"draft": draft, "message": "Night", "files": []any{obj{"path": path, "source": text, "base_version": blobID(harbour()[path])}}})
+	state := func(p *person) e2eSigns {
+		t.Helper()
+		var out e2eSigns
+		if p.must(t, "wiki.signatures.state", obj{"draft": draft}, &out); len(out.Pages) != 1 || out.Pages[0].Path != path {
+			t.Fatalf("state: %+v", out)
+		}
+		return out
+	}
+	print := state(w.rita).Pages[0].Fingerprint
+	body := func() obj {
+		return obj{"draft": draft, "title": "Harbour master", "pages": []any{obj{"path": path, "fingerprint": print}}}
+	}
+	sign := func(p *person, proof string) (string, e2eSigned) {
+		t.Helper()
+		var out e2eSigned
+		err := p.post("/plugin/wiki.sign", body(), map[string]string{"X-Omni-Signing-Proof": proof}, &out)
+		return codeOf(err), out
+	}
+	expect := func(what string, p *person, proof, code, status string) {
+		t.Helper()
+		if got, out := sign(p, proof); got != code || out.Status != status {
+			t.Errorf("%s: %q %+v, want %q %q", what, got, out, code, status)
+		}
+	}
+
+	if s := state(w.rita); !s.Available || s.Requested || s.Satisfied || s.CanSign || !slices.Equal(s.Pages[0].Missing, []string{w.rita.email}) {
+		t.Errorf("before asking: %+v", s)
+	}
+	if out := w.publish(t, w.pat, draft); out.Status != "unsigned" || len(out.Unsigned) != 1 || out.Unsigned[0].Reason != "missing" || !slices.Equal(out.Unsigned[0].Missing, []string{w.rita.email}) {
+		t.Errorf("publish unsigned: %+v", out)
+	}
+	var asked struct {
+		Requested bool
+		Missing   []string
+		Emails    []struct{ Email, Status string }
+	}
+	w.eli.must(t, "wiki.signatures.request", obj{"draft": draft}, &asked)
+	// There is no comms plugin here, so the email fails, and the request stands.
+	if !asked.Requested || !slices.Equal(asked.Missing, []string{w.rita.email}) || len(asked.Emails) != 1 || asked.Emails[0].Status != "failed" {
+		t.Errorf("request: %+v", asked)
+	}
+	if s := state(w.rita); !s.Requested || !s.CanSign || s.Satisfied {
+		t.Errorf("asked: %+v", s)
+	}
+	if s := state(w.pat); s.CanSign {
+		t.Error("a publisher may sign for the person the page names")
+	}
+
+	// Without a fresh sign-in, or with something that is not one.
+	if got := codeOf(w.rita.call("wiki.sign", body(), nil)); got != "502 FRESH_SIGN_IN_REQUIRED" {
+		t.Errorf("no proof: %q", got)
+	}
+	expect("a made-up proof", w.rita, "a.b.c", "403 SIGNING_PROOF_INVALID", "")
+	expect("her own API key", w.rita, w.rita.key, "403 SIGNING_PROOF_INVALID", "")
+
+	// An account made by signing in has no name, and a signature needs one. The
+	// proof is spent on finding out.
+	proof, _ := w.freshProof(t, w.rita)
+	expect("an account without a name", w.rita, proof, "502 NOT_ALLOWED", "")
+	expect("the same proof, after that refusal", w.rita, proof, "403 SIGNING_PROOF_USED", "")
+	w.graph(`mutation($id: ID!) { updateUsers(id: $id, input: {name: "Rita Quay"}) { id } }`, obj{"id": w.rita.id}, nil)
+
+	// Somebody else's proof, which it does not spend.
+	proof, _ = w.freshProof(t, w.rita)
+	expect("Eli with Rita's proof", w.eli, proof, "403 SIGNING_PROOF_FOREIGN", "")
+	if s := state(w.rita); s.Satisfied || len(s.Pages[0].Signed) != 0 {
+		t.Errorf("refusals signed something: %+v", s)
+	}
+	expect("Rita with her proof", w.rita, proof, "", "signed")
+	expect("her proof again", w.rita, proof, "403 SIGNING_PROOF_USED", "")
+	if s := state(w.pat); !s.Satisfied || len(s.Pages[0].Signed) != 1 || s.Pages[0].Signed[0].Email != w.rita.email || s.Pages[0].Signed[0].Name != "Rita Quay" || s.Pages[0].Signed[0].Title != "Harbour master" {
+		t.Errorf("signed: %+v", s)
+	}
+
+	// The signature is for that text only.
+	text = strings.Replace(text, "by night", "by night, twice", 1)
+	w.save(t, w.eli, obj{"draft": draft, "message": "Twice", "files": []any{obj{"path": path, "source": text}}})
+	if s := state(w.rita); s.Satisfied || len(s.Pages[0].Stale) != 1 || s.Pages[0].Stale[0].Reason != "page_changed" || s.Pages[0].Fingerprint == print {
+		t.Errorf("after a change: %+v", s)
+	}
+	if out := w.publish(t, w.pat, draft); out.Status != "unsigned" {
+		t.Errorf("publish with a stale signature: %+v", out)
+	}
+
+	// The provider now answers from the session it has, whatever it is asked. Its
+	// auth_time stays true, and tells omni how long ago the password was given.
+	age := func(d time.Duration) {
+		w.idp.mu.Lock()
+		defer w.idp.mu.Unlock()
+		w.idp.keepSession = d != 0
+		for _, s := range w.idp.sessions {
+			if s.email == w.rita.email {
+				s.at = time.Now().Add(-d)
+			}
+		}
+	}
+	age(6 * time.Minute)
+	if proof, code := w.freshProof(t, w.rita); proof != "" || code != "SIGNING_NOT_FRESH" {
+		t.Errorf("a sign-in six minutes old: proof %v, %q", proof != "", code)
+	}
+	age(5*time.Minute - 3*time.Second)
+	proof, code := w.freshProof(t, w.rita)
+	if proof == "" {
+		t.Fatalf("a sign-in just under five minutes old: %q", code)
+	}
+	print = state(w.rita).Pages[0].Fingerprint
+	time.Sleep(4 * time.Second)
+	expect("a proof from a sign-in over five minutes old", w.rita, proof, "403 SIGNING_PROOF_EXPIRED", "")
+	age(0)
+
+	// Rita's flow, finished by somebody else at the provider.
+	wrong := &person{in: w.install, email: w.eli.email, key: w.rita.key, browser: w.eli.browser}
+	if proof, code := w.freshProof(t, wrong); proof != "" || code != "SIGNING_IDENTITY_MISMATCH" {
+		t.Errorf("signed in as somebody else: proof %v, %q", proof != "", code)
+	}
+	// An editor may prove who they are, and the page still does not name them.
+	w.graph(`mutation($id: ID!) { updateUsers(id: $id, input: {name: "Eli Mole"}) { id } }`, obj{"id": w.eli.id}, nil)
+	proof, _ = w.freshProof(t, w.eli)
+	expect("an editor the page does not name", w.eli, proof, "", "not_required")
+
+	proof, _ = w.freshProof(t, w.rita)
+	expect("Rita signs the new text", w.rita, proof, "", "signed")
+	if out := w.publish(t, w.pat, draft); out.Status != "published" {
+		t.Fatalf("publish signed: %+v", out)
+	}
+	trunk := w.git(w.origin, "show", "main:"+path)
+	for _, want := range []string{"signed:", w.rita.email, "Rita Quay", "Harbour master", print, "Fuel by night, twice."} {
+		if !strings.Contains(trunk, want) {
+			t.Errorf("the published page lacks %q:\n%s", want, trunk)
+		}
+	}
+	var record struct {
+		Rows []struct{ Kind, Email string }
+	}
+	w.rita.must(t, "wiki.signatures.history", obj{"path": path}, &record)
+	var kinds []string
+	for _, r := range record.Rows {
+		kinds = append(kinds, r.Kind+" "+r.Email)
+	}
+	if want := []string{"published " + w.pat.email, "signed " + w.rita.email, "signed " + w.rita.email}; !slices.Equal(kinds, want) {
+		t.Errorf("the record is %q, want %q", kinds, want)
+	}
+}
+
+// --- images -------------------------------------------------------------------------------
+
+// upload puts bytes in Files storage as p, the way a client does.
+func (w *world) upload(p *person, group, name string, raw []byte) (string, error) {
+	var out struct {
+		RequestUploadFiles struct {
+			ID, PresignedURL, Method string
+			Headers                  []struct{ Name, Value string }
+		}
+	}
+	if err := p.query(`mutation($g: UUID!, $o: UUID!, $n: String!, $s: Int!) { requestUploadFiles(input: {groupId: $g, ownerUserId: $o, filename: $n, mimeType: "image/png", sizeBytes: $s}) { id presignedURL method headers { name value } } }`,
+		obj{"g": group, "o": p.id, "n": name, "s": len(raw)}, &out); err != nil {
+		return "", err
+	}
+	up := out.RequestUploadFiles
+	req, err := http.NewRequest(up.Method, up.PresignedURL, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	for _, h := range up.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return "", fmt.Errorf("PUT answered %d", res.StatusCode)
+	}
+	return up.ID, p.query(`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`, obj{"id": up.ID}, nil)
+}
+
+// download reads a file as p, through the address omni gives them.
+func (w *world) download(p *person, id string) ([]byte, error) {
+	var out struct{ FilesDownloadURL string }
+	if err := p.query(`query($id: ID!) { filesDownloadURL(id: $id) }`, obj{"id": id}, &out); err != nil {
+		return nil, err
+	}
+	res, err := http.Get(out.FilesDownloadURL)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	return io.ReadAll(res.Body)
+}
+
+func (w *world) testImages(t *testing.T) {
+	const slug, ref = "guides/setup", "images/pier.png"
+	type answer struct {
+		Path, Ref, Draft string
+		FileID           string `json:"file_id"`
+		Missing, Written bool
+	}
+	read := func(p *person, draft, ref string) (out answer) {
+		t.Helper()
+		p.must(t, "wiki.image.read", obj{"slug": slug, "ref": ref, "draft": draft}, &out)
+		return out
+	}
+	pier := read(w.rita, "", ref)
+	if pier.Path != "guides/images/pier.png" || pier.FileID == "" || pier.Missing {
+		t.Fatalf("image.read: %+v", pier)
+	}
+	if out := read(w.rita, "", "images/none.png"); !out.Missing || out.FileID != "" {
+		t.Errorf("an image that is not there: %+v", out)
+	}
+	refused(t, w.rita, "wiki.image.read", obj{"slug": slug, "ref": "../../policies/fuel.md"}, "502 HANDLER_ERROR")
+
+	// A wiki role alone does not reach the bytes, in either direction: the client
+	// moves them through Files, and no wiki role has a grant there.
+	if _, err := w.download(w.rita, pier.FileID); err == nil {
+		t.Error("a wiki role now reaches Files: say so here and in the deployment note")
+	}
+	draft := w.newDraft(t, w.eli, "Pictures")
+	if _, err := w.upload(w.eli, w.group, "new.png", pngBytes(9)); err == nil || !strings.Contains(err.Error(), "not authorized to write Files") {
+		t.Errorf("an upload with only a wiki role: %v", err)
+	}
+
+	o := w.operated
+	o.step("for images: a role in the group with read files (readers) and write files (editors) besides the wiki roles")
+	o.groupRole("wiki_images_read", w.rita, "read files")
+	o.groupRole("wiki_images_write", w.eli, "read files", "write files")
+	if raw, err := w.download(w.rita, pier.FileID); err != nil || !bytes.Equal(raw, pngBytes(3)) {
+		t.Errorf("the reader's image: %d bytes, %v", len(raw), err)
+	}
+
+	before := w.refs()
+	save := func(id string) (out answer, code string) {
+		t.Helper()
+		err := w.eli.call("wiki.image.save", obj{"draft": draft, "slug": slug, "ref": ref, "file_id": id}, &out)
+		return out, codeOf(err)
+	}
+	must := func(p *person, group string, raw []byte) string {
+		t.Helper()
+		id, err := w.upload(p, group, "new.png", raw)
+		if err != nil {
+			t.Fatalf("upload as %s: %v", p.email, err)
+		}
+		return id
+	}
+	var other struct{ CreateGroups struct{ ID string } }
+	w.graph(`mutation { createGroups(input: {name: "Elsewhere", path: "elsewhere"}) { id } }`, nil, &other)
+	for what, id := range map[string]string{
+		"not an image":              must(w.eli, w.group, []byte("GIF, honestly")),
+		"in a group that isn't his": must(w.op, other.CreateGroups.ID, pngBytes(9)),
+		"no such upload":            w.eli.id,
+	} {
+		if out, code := save(id); code != "502 HANDLER_ERROR" {
+			t.Errorf("an upload that is %s: %q %+v", what, code, out)
+		}
+	}
+	if w.refs() != before {
+		t.Error("a refused image was written")
+	}
+	// The name is taken by another picture, so this one gets the next.
+	mine := must(w.eli, w.group, pngBytes(9))
+	out, code := save(mine)
+	if code != "" || out != (answer{Path: "guides/images/pier_1.png", Ref: "images/pier_1.png", Draft: draft, Written: true}) {
+		t.Fatalf("image.save: %q %+v", code, out)
+	}
+	if got := w.git(w.origin, "rev-parse", "refs/heads/garnish-draft/"+draft+":guides/images/pier_1.png"); got != blobID(string(pngBytes(9))) {
+		t.Errorf("origin has other bytes: %s", got)
+	}
+	if out, code := save(mine); code != "" || out.Path != "guides/images/pier_1.png" || out.Written {
+		t.Errorf("the same picture again: %q %+v", code, out)
+	}
+	if raw, err := w.download(w.rita, read(w.rita, draft, "images/pier_1.png").FileID); err != nil || !bytes.Equal(raw, pngBytes(9)) {
+		t.Errorf("the draft's image: %d bytes, %v", len(raw), err)
+	}
+	if !read(w.rita, "", "images/pier_1.png").Missing {
+		t.Error("the image is published before its draft")
+	}
+	third := must(w.eli, w.group, pngBytes(11))
+	w.run(t, "event", func(t *testing.T) {
+		l := w.rita.listen(t, nil)
+		if out, code := save(third); code != "" || out.Path != "guides/images/pier_2.png" {
+			t.Errorf("image.save: %q %+v", code, out)
+		}
+		if c := l.next(t, draft); !slices.Equal(c.Paths, []string{"guides/images/pier_2.png"}) {
+			t.Errorf("the event of an image: %v", c)
+		}
+	})
+	w.eli.must(t, "wiki.draft.discard", obj{"draft": draft}, nil)
+}
+
+// groupRole gives p a further role in the group, made for it, with grants.
+func (o *operated) groupRole(name string, p *person, grants ...string) {
+	o.t.Helper()
+	var role struct{ CreateGroupRoles struct{ ID string } }
+	o.graph(`mutation($g: UUID!, $n: String!) { createGroupRoles(input: {groupId: $g, name: $n}) { id } }`, obj{"g": o.group, "n": name}, &role)
+	for _, g := range grants {
+		action, resource, _ := strings.Cut(g, " ")
+		o.graph(`mutation($r: UUID!, $a: String!, $o: String!) { createRolePermissions(input: {groupRoleId: $r, action: $a, resource: $o, effect: "allow"}) { id } }`,
+			obj{"r": role.CreateGroupRoles.ID, "a": action, "o": resource}, nil)
+	}
+	o.graph(`mutation($u: UUID!, $g: UUID!, $r: UUID!) { createMemberships(input: {userId: $u, groupId: $g, groupRoleId: $r}) { id } }`,
+		obj{"u": p.id, "g": o.group, "r": role.CreateGroupRoles.ID}, nil)
+}
+
+// --- an upgrade ------------------------------------------------------------------------------
+
+// testUpgrade starts from the wiki plugin as it was before wiki.changed, wiki.access
+// and reviews (its manifests and fragment, in testdata/wikie2e/before), with
+// people already using it, and installs the current one over it.
+func testUpgrade(t *testing.T, e *e2eEnv) {
+	in := e.newInstall(t, harbour())
+	in.buildBefore()
+	o := operate(t, in)
+	o.newGroup("Harbour")
+	o.enable()
+	rita, eli := o.invite("rita@example.test", "wiki_reader"), o.invite("eli@example.test", "wiki_editor")
+	w := &world{operated: o, rita: rita, eli: eli}
+	web := &person{in: in, email: rita.email, browser: rita.browser}
+	if err := web.signIn(""); err != nil {
+		t.Fatal(err)
+	}
+	draft := w.newDraft(t, eli, "Begun before")
+	text := mdPage("title: Old rules", "No smoking at all.")
+	w.save(t, eli, obj{"draft": draft, "message": "Before", "files": []any{obj{"path": "old.md", "source": text, "base_version": blobID(harbour()["old.md"])}}})
+
+	cannot := func(when string) {
+		t.Helper()
+		if _, err := rita.subscribeTo(changedDoc, nil); err == nil {
+			t.Errorf("%s: a reader may subscribe", when)
+		}
+		if err := eli.types("doc.wiki.x/old.md", "x"); err == nil {
+			t.Errorf("%s: an editor may co-edit", when)
+		}
+		refused(t, rita, "wiki.access", nil, "403")
+		refused(t, rita, "wiki.review.read", obj{"draft": draft, "path": "old.md"}, "403")
+		if pg := w.page(t, rita, draft, "old.md"); pg.Source != text {
+			t.Errorf("%s: the draft's page is %q", when, pg.Source)
+		}
+	}
+	cannot("before the upgrade")
+
+	o.step("upgrade: install the new wiki plugin and restart it")
+	in.stop("wiki", syscall.SIGTERM)
+	in.installPlugin("wiki", filepath.Join(e.repo, "plugins", "wiki"))
+	in.start("wiki")
+	in.eventually("the new wiki plugin announces itself", 60*time.Second, func() error {
+		if row := o.plugin(o.op, "wiki"); !row.Connected || !strings.Contains(row.ProposedSchema, "wiki.changed") {
+			return fmt.Errorf("%q", row.Status)
+		}
+		return rita.call("wiki.tree", nil, nil)
+	})
+	cannot("with the new plugin and nothing approved")
+	if out := w.save(t, eli, obj{"draft": draft, "message": "Meanwhile", "files": []any{obj{"path": "extra.md", "source": mdPage("title: Extra", "x"), "base_version": ""}}}); out.Status != "saved" {
+		t.Errorf("a save meanwhile: %+v", out)
+	}
+
+	o.applyFragment(o.op, "wiki")
+	if id, _ := o.request(o.op, "wiki"); id != "" {
+		o.approveOpen("wiki")
+	}
+	if s := o.plugin(o.op, "wiki").Status; s != "ready" {
+		t.Errorf("the wiki is %q after applying its fragment", s)
+	}
+	cannot("with the fragment applied and the roles as they were")
+
+	o.enable()
+	if got := jsonOf(t, rita, "wiki.access", nil); got != `{"read":true,"edit":false,"publish":false}` {
+		t.Errorf("after enabling again: %s", got)
+	}
+	// Changing a role ends the web sessions of the people who hold it; API keys stay.
+	refused(t, web, "wiki.tree", nil, "401")
+	if out := w.publish(t, eli, draft); out.Status != "published" {
+		t.Errorf("publish the draft begun before: %+v", out)
+	}
+	o.run(t, "subscribe", func(t *testing.T) {
+		draft := w.newDraft(t, eli, "Begun after")
+		l := rita.listen(t, nil)
+		eli.must(t, "wiki.review.write", obj{"draft": draft, "path": "old.md", "review": reviewOf([]string{aComment("u1", "Now", "x")}, nil)}, nil)
+		if c := l.next(t, draft); !slices.Equal(c.Paths, []string{"old.md"}) {
+			t.Errorf("the event after the upgrade: %v", c)
+		}
+		if err := eli.types("doc.wiki.x/old.md", "x"); err != nil {
+			t.Errorf("an editor co-edits after the upgrade: %v", err)
+		}
+	})
+}
+
+// approveOpen approves plugin's open request without applying its fragment again.
+func (o *operated) approveOpen(plugin string) {
+	o.t.Helper()
+	id, role := o.request(o.op, plugin)
+	o.step(`POST /accessrequests/approve for the new request of %s`, plugin)
+	if err := o.op.post("/accessrequests/approve", map[string]any{"id": id, "mode": "extend_role", "role_id": role}, nil, nil); err != nil {
+		o.t.Fatal(err)
+	}
+}
