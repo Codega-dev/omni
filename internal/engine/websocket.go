@@ -884,6 +884,10 @@ func (c *wsConn) startSubscription(msg wsMessage) {
 			return
 		}
 	}
+	if subscriptionSelectsAccess(p.Query, p.OperationName) {
+		c.writeJSON(wsMessage{ID: msg.ID, Type: msgError, Payload: jsonErrors(errAccessInSubscription)})
+		return
+	}
 
 	ctx, cancel := context.WithCancel(c.ctx)
 	c.subsMu.Lock()

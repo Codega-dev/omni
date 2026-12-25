@@ -36,6 +36,8 @@ type schemaBuilder struct {
 	// inert on rows without a resolver.
 	groups         GroupResolver
 	perms          *permissions.Engine
+	rowAccessDeps  *RowAccessDeps
+	roleHolders    RoleHolderFunc
 	storages       FileStorages
 	extraQueries   graphql.Fields
 	extraMutations graphql.Fields
@@ -171,6 +173,7 @@ func (b *schemaBuilder) objectFields(t ir.TableDef) graphql.Fields {
 		}
 		fields[inv.name] = b.inverseField(t, inv)
 	}
+	fields["_access"] = b.rowAccessField(t)
 	return fields
 }
 

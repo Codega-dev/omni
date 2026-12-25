@@ -103,6 +103,7 @@ func TicketUpdateRequiredActions(patch map[string]any, stored map[string]any) (t
 // the anchor). Creates stay write-only and never reach here. A denial is
 // recorded by authorize itself; a denied state move additionally lands in
 // TicketLog with status denied (best-effort, never masking the denial).
+// The decision itself is decideTicketUpdate, which _access calls directly.
 func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *auditRecorder, scope WriteScope, s ir.Schema, ds DataSource, t ir.TableDef, id any, patch map[string]any) error {
 	var stored map[string]any
 	if ds != nil && id != nil {
@@ -111,29 +112,18 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 		}
 	}
 	ticketActions, needsWrite := TicketUpdateRequiredActions(patch, stored)
-	// Changing the owner is one of the two things that need a person by
-	// hand: an agent or a plugin may not do it, whatever the person it
-	// acts for may do. This is checked before the change_owner
-	// permission, which still applies after it.
-	for _, action := range ticketActions {
-		if action == permissions.ActionChangeOwner {
-			u, _ := auth.UserFromContext(ctx)
-			if u.Kind != "human" || u.Agent() != "" {
-				const msg = "changing a ticket's owner needs the person themself; an agent or a plugin cannot do it"
-				rec.recordDenial(ctx, "deny", strings.ToLower(t.Name), msg)
-				return fmt.Errorf("%s", msg)
-			}
-			break
-		}
+	if ownerChangeNeedsPerson(ctx, ticketActions) {
+		const msg = "changing a ticket's owner needs the person themself; an agent or a plugin cannot do it"
+		rec.recordDenial(ctx, "deny", strings.ToLower(t.Name), msg)
+		return fmt.Errorf("%s", msg)
 	}
-	resource := strings.ToLower(t.Name)
 	var required []string
 	if needsWrite {
 		required = append(required, permissions.ActionWrite)
 	}
 	required = append(required, ticketActions...)
 	for _, action := range required {
-		if err := authorizeWrite(ctx, eng, rec, scope, action, t.Name, id, patch); err != nil {
+		if err := authorizeWriteCond(ctx, eng, rec, scope, ds, t, action, "update", id, patch); err != nil {
 			if action == permissions.ActionTransition {
 				var from string
 				if stored != nil {
@@ -150,8 +140,59 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 			return err
 		}
 	}
-	_ = resource
 	return nil
+}
+
+// ownerChangeNeedsPerson reports whether the update changes the owner while
+// the caller is an agent or a plugin. Changing the owner is one of the two
+// things that need a person by hand, whatever the person an agent acts for
+// may do. It is checked before the change_owner permission, which still
+// applies after it, and _access asks it too, so both give one answer.
+func ownerChangeNeedsPerson(ctx context.Context, ticketActions []string) bool {
+	for _, action := range ticketActions {
+		if action == permissions.ActionChangeOwner {
+			u, _ := auth.UserFromContext(ctx)
+			return u.Kind != "human" || u.Agent() != ""
+		}
+	}
+	return false
+}
+
+// decideTicketUpdate is the recording-free decision behind
+// authorizeTicketUpdate: every required action of the patch against the
+// stored row must be granted. It records no denial and files no
+// TicketLog row, so _access can ask it without side effects.
+func decideTicketUpdate(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, id any, patch map[string]any) bool {
+	var stored map[string]any
+	if ds != nil && id != nil {
+		if row, err := ds.GetByID(ctx, t, AllColumns(t), id); err == nil {
+			stored = row
+		}
+	}
+	return decideTicketUpdateWithStored(ctx, eng, scope, ds, t, id, patch, stored)
+}
+
+func decideTicketUpdateWithStored(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, id any, patch map[string]any, stored map[string]any) bool {
+	ticketActions, needsWrite := TicketUpdateRequiredActions(patch, stored)
+	if ownerChangeNeedsPerson(ctx, ticketActions) {
+		return false
+	}
+	var required []string
+	if needsWrite {
+		required = append(required, permissions.ActionWrite)
+	}
+	required = append(required, ticketActions...)
+	var groupID any
+	if stored != nil {
+		groupID = stored["group_id"]
+	}
+	for _, action := range required {
+		ok, err := authorizeWriteDecisionCachedForRow(ctx, eng, scope, ds, t, action, "update", id, patch, groupID)
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ticketMoveOutcome is what one decided ticket move files in TicketLog:

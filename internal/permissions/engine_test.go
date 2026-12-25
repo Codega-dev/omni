@@ -46,53 +46,47 @@ func TestAuthorize_DenyWins(t *testing.T) {
 }
 
 func TestAuthorize_ConditionalNeedsResource(t *testing.T) {
-	cond := `{"operator":"and","rules":[{"attribute":"resource.amount","op":"lte","value":100}]}`
+	cond := `{"op":"lte","ref":"row.amount","val":"100"}`
 	e := New(fixedResolver(Rule{Effect: EffectAllow, Conditions: json.RawMessage(cond)}))
-	// No resource instance → the conditional rule cannot apply → default deny.
+	// No row → the conditional rule cannot apply → default deny.
 	if mustAuthorize(t, e, Request{UserID: "u", ResourceType: "invoice", Action: "read"}) {
-		t.Error("a conditional rule must not apply without a resource instance")
+		t.Error("a conditional rule must not apply without a row")
 	}
 }
 
 func TestAuthorize_ConditionalAllow(t *testing.T) {
-	// The condition tree from the design's worked example.
-	cond := `{"operator":"and","rules":[
-		{"attribute":"resource.amount","op":"lte","value":50000},
-		{"attribute":"resource.owner_id","op":"eq","value":"{{user.id}}"}]}`
+	cond := `{"op":"and","args":[{"op":"lte","ref":"row.amount","val":"50000"},{"op":"eq","ref":"row.owner_user_id","val":{"ref":"actor.id"}}]}`
 	e := New(fixedResolver(Rule{Effect: EffectAllow, Conditions: json.RawMessage(cond)}))
 	base := Request{
-		UserID: "u1", PermissionVersion: 1, ResourceType: "invoice", Action: "approve",
-		User: map[string]any{"id": "u1"},
+		UserID: "u1", PermissionVersion: 1, ResourceType: "invoices", Action: ActionWrite,
+		ActorKind: "human",
 	}
-
 	match := base
-	match.Resource = map[string]any{"amount": 1000.0, "owner_id": "u1"}
+	match.Rows = []map[string]any{{"amount": 1000, "owner_user_id": "u1"}}
 	if !mustAuthorize(t, e, match) {
-		t.Error("a matching resource should satisfy the condition and allow")
+		t.Error("a matching row should satisfy the condition and allow")
 	}
-
 	overLimit := base
-	overLimit.Resource = map[string]any{"amount": 999999.0, "owner_id": "u1"}
+	overLimit.Rows = []map[string]any{{"amount": 999999, "owner_user_id": "u1"}}
 	if mustAuthorize(t, e, overLimit) {
 		t.Error("an over-limit amount should fail the condition and deny")
 	}
-
 	otherOwner := base
-	otherOwner.Resource = map[string]any{"amount": 1000.0, "owner_id": "u2"}
+	otherOwner.Rows = []map[string]any{{"amount": 1000, "owner_user_id": "u2"}}
 	if mustAuthorize(t, e, otherOwner) {
-		t.Error("a different owner should fail the placeholder predicate and deny")
+		t.Error("a different owner should fail the ref-value predicate and deny")
 	}
 }
 
 func TestAuthorize_ConditionalDenyWins(t *testing.T) {
-	cond := `{"operator":"and","rules":[{"attribute":"resource.flagged","op":"eq","value":true}]}`
+	cond := `{"op":"eq","ref":"row.flagged","val":"true"}`
 	e := New(fixedResolver(
 		Rule{Effect: EffectAllow},
 		Rule{Effect: EffectDeny, Conditions: json.RawMessage(cond)},
 	))
 	req := Request{
 		UserID: "u", PermissionVersion: 1, ResourceType: "invoice", Action: "read",
-		Resource: map[string]any{"flagged": true},
+		Rows: []map[string]any{{"flagged": true}},
 	}
 	if mustAuthorize(t, e, req) {
 		t.Error("a conditional deny whose condition holds must outrank the allow")

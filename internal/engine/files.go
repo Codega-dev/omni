@@ -131,12 +131,18 @@ func BuildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, ho
 }
 
 func buildGraphQLSchemaWithGroups(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields, perms *permissions.Engine) (graphql.Schema, map[string]bool, error) {
+	return buildGraphQLSchemaWithGroupsAccess(s, ds, es, hooks, groups, storages, extraQueries, extraMutations, perms, nil, nil)
+}
+
+func buildGraphQLSchemaWithGroupsAccess(s ir.Schema, ds DataSource, es EventSource, hooks *Hooks, groups GroupResolver, storages FileStorages, extraQueries, extraMutations graphql.Fields, perms *permissions.Engine, deps *RowAccessDeps, roleHolders RoleHolderFunc) (graphql.Schema, map[string]bool, error) {
 	b := newSchemaBuilder(s, ds, es, hooks)
 	b.groups = groups
 	b.storages = storages
 	b.extraQueries = extraQueries
 	b.extraMutations = extraMutations
 	b.perms = perms
+	b.rowAccessDeps = deps
+	b.roleHolders = roleHolders
 	return b.build()
 }
 

@@ -51,8 +51,12 @@ Read the orientation pages first; the rest is reference you can dip into.
   built-in hooks.
 - **[Permissions & scoping](permissions-and-scoping.md)** — default-deny, groups,
   ACLs, the permission engine.
+- **[Row access](row-access.md)** — `_access`: what the caller may change on one row as it is stored.
+- **[Access explain](access-explain.md)** — `POST /access/explain`: why the engine allows or refuses a user an action in a group.
 - **[Auth & identity](auth-and-identity.md)** — API keys, OIDC SSO, JWTs, no
   password storage.
+- **[Adding people](access-add-people.md)** — `POST /access/add-people`: add
+  members and invites in one call, who may call, every step kind.
 - **[Identity sources](plugins/auth/identity-sources.md)** — connection
   versus driver, the connection settings, Vault end to end, secrets
   through Vault Agent.

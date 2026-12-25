@@ -276,7 +276,7 @@ func TestOwnerChangeNeedsThePersonByHand(t *testing.T) {
 		}},
 		"TicketLog": {},
 	}
-	h, s, _ := ticketPermHarness(t, eng, rows)
+	h, s, ds := ticketPermHarness(t, eng, rows)
 	bugs := s.Tables["Bugs"]
 	const wantMsg = "changing a ticket's owner needs the person themself; an agent or a plugin cannot do it"
 
@@ -295,6 +295,15 @@ func TestOwnerChangeNeedsThePersonByHand(t *testing.T) {
 	// A plugin on its own key that holds change_owner is refused.
 	if err := h.RunBeforeUpdate(ticketCtx("plugin-mci", "plugin"), bugs, "b1", map[string]any{"owner_user_id": "u2"}); err == nil || err.Error() != wantMsg {
 		t.Errorf("plugin changing owner: err = %v, want %q", err, wantMsg)
+	}
+	// _access asks the same rule, so it never offers an agent an owner
+	// change the write would refuse.
+	patch := map[string]any{"owner_user_id": "u2"}
+	if !decideTicketUpdateWithStored(ticketCtx("u1", "human"), eng, nil, ds, bugs, "b1", patch, rows["Bugs"][0]) {
+		t.Error("_access must let a person by hand change the owner")
+	}
+	if decideTicketUpdateWithStored(ownerChangeCtx("u1", "human", "plugin-mci", "", ""), eng, nil, ds, bugs, "b1", patch, rows["Bugs"][0]) {
+		t.Error("_access must not offer an agent an owner change")
 	}
 	// Setting ownerUserId to the value it already has is not a change,
 	// so an agent is not refused: with write the unchanged-value patch

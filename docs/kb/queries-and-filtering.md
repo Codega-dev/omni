@@ -51,6 +51,10 @@ For a table `T` the query root carries:
 The list field name is the table name with a lowercased first letter:
 `Users` → `users`, `Folders` → `folders`, `OAuthIdentities` → `oAuthIdentities`.
 
+Every row type also carries `_access: RowAccess!` next to its columns: what the
+caller may change on that row as it is stored now. See
+[Row access](row-access.md).
+
 The list field takes four arguments — `filter`, `orderBy`, `limit`, `offset`
 (`listField` in `schema.go`):
 

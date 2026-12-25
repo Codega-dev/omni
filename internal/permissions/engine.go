@@ -75,35 +75,64 @@ func (e *Engine) Invalidate() {
 	e.cache.invalidateAll()
 }
 
-// Authorize reports whether req is allowed. The rule set for
-// (user, version, resource type, action, target path) is cached; the decision itself is
-// recomputed every call, because it depends on the resource instance.
-func (e *Engine) Authorize(ctx context.Context, req Request) (bool, error) {
+// resolveRules returns the cached (or freshly resolved) rule set for req,
+// honouring the bound gate the same way Authorize does. ok is false when
+// the bound denies the request outright, in which case no rules apply.
+func (e *Engine) resolveRules(ctx context.Context, req Request) (rules []Rule, ok bool, err error) {
 	bound := ""
 	if e.bound != nil {
 		bound = e.bound(ctx)
 	}
 	if bound != "" {
 		if !e.boundSafeFn()(req.ResourceType, req.Action) {
-			return false, nil
+			return nil, false, nil
 		}
 		if req.TargetPath != "" && !insideBound(bound, req.TargetPath) {
-			return false, nil
+			return nil, false, nil
 		}
 	}
-	rules, ok := e.cache.get(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound)
-	if !ok {
-		var err error
-		rules, err = e.resolve(ctx, Query{
-			UserID:       req.UserID,
-			ResourceType: req.ResourceType,
-			Action:       req.Action,
-			TargetPath:   req.TargetPath,
-		})
-		if err != nil {
-			return false, err
+	rules, ok = e.cache.get(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound)
+	if ok {
+		return rules, true, nil
+	}
+	rules, err = e.resolve(ctx, Query{
+		UserID:       req.UserID,
+		ResourceType: req.ResourceType,
+		Action:       req.Action,
+		TargetPath:   req.TargetPath,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	e.cache.put(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound, rules)
+	return rules, true, nil
+}
+
+// HasConditionalRules reports whether any rule resolved for req carries a
+// condition, so callers know whether a row must be read to decide.
+func (e *Engine) HasConditionalRules(ctx context.Context, req Request) (bool, error) {
+	rules, ok, err := e.resolveRules(ctx, req)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, r := range rules {
+		if r.Conditional() {
+			return true, nil
 		}
-		e.cache.put(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound, rules)
+	}
+	return false, nil
+}
+
+// Authorize reports whether req is allowed. The rule set for
+// (user, version, resource type, action, target path) is cached; the decision itself is
+// recomputed every call, because it depends on the resource instance.
+func (e *Engine) Authorize(ctx context.Context, req Request) (bool, error) {
+	rules, ok, err := e.resolveRules(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
 	}
 	return decide(rules, req)
 }
@@ -207,21 +236,42 @@ func decide(rules []Rule, req Request) (bool, error) {
 	ordered := append([]Rule(nil), rules...)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Depth > ordered[j].Depth })
 
-	attrs := Attributes{User: req.User, Resource: req.Resource, Env: req.Env}
 	sawAllow := false
 	for _, r := range ordered {
 		applies := true
 		if r.Conditional() {
-			if req.Resource == nil {
-				// A conditional rule cannot be evaluated without a resource
-				// instance, so it does not apply.
+			if len(req.Rows) == 0 {
+				// A conditional rule cannot be evaluated without a row,
+				// so it does not apply.
 				applies = false
-			} else {
-				match, err := evalCondition(r.Conditions, attrs)
-				if err != nil {
-					return false, err
+			} else if r.Effect == EffectDeny {
+				// A conditional deny applies when it holds for either row.
+				applies = false
+				for _, row := range req.Rows {
+					match, err := EvalCondition(r.Conditions, row, req.UserID, req.ActorKind)
+					if err != nil {
+						return false, err
+					}
+					if match {
+						applies = true
+						break
+					}
 				}
-				applies = match
+				if !applies {
+					continue
+				}
+			} else {
+				// A conditional allow applies only when it holds for both rows.
+				for _, row := range req.Rows {
+					match, err := EvalCondition(r.Conditions, row, req.UserID, req.ActorKind)
+					if err != nil {
+						return false, err
+					}
+					if !match {
+						applies = false
+						break
+					}
+				}
 			}
 		}
 		if !applies {
