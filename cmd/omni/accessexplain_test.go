@@ -136,7 +136,7 @@ func (d *explainFakeDB) Query(_ context.Context, sql string, args ...any) (pgx.R
 			if !d.holdsRole(userID, r.roleID) {
 				continue
 			}
-			if target != "" && !explainReaches(r.groupPath, target) {
+			if !fakeSQLReaches(r.groupPath, target) {
 				continue
 			}
 			cond := []byte(nil)
@@ -149,6 +149,30 @@ func (d *explainFakeDB) Query(_ context.Context, sql string, args ...any) (pgx.R
 		return &explainRowsFake{data: data}, nil
 	}
 	return nil, fmt.Errorf("unhandled query: %s", sql)
+}
+
+// fakeSQLReaches independently encodes the reach predicate in
+// resolvePermissionsSQL ($4::text = ” OR mg.path @> $4::ltree OR
+// mg.path = 'system'), so the fake does not reuse the handler's
+// explainReaches: a drift in either is caught by the tests.
+func fakeSQLReaches(groupPath, target string) bool {
+	if target == "" {
+		return true
+	}
+	if groupPath == "system" {
+		return true
+	}
+	// mg.path @> target: groupPath is an ancestor-or-equal of target.
+	g, t := strings.Split(groupPath, "."), strings.Split(target, ".")
+	if len(g) > len(t) {
+		return false
+	}
+	for i := range g {
+		if g[i] != t[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *explainFakeDB) holdsRole(userID, roleID string) bool {
@@ -212,7 +236,7 @@ func explainEngine(t *testing.T, db *explainFakeDB) *permissions.Engine {
 			if !db.holdsRole(q.UserID, r.roleID) {
 				continue
 			}
-			if q.TargetPath != "" && !explainReaches(r.groupPath, q.TargetPath) {
+			if !fakeSQLReaches(r.groupPath, q.TargetPath) {
 				continue
 			}
 			cond := json.RawMessage(nil)
@@ -364,17 +388,12 @@ func TestAccessExplain_EachReason(t *testing.T) {
 	}{
 		{"allowed", exAlice, "invoices", "read", exSales, "yes", "allowed"},
 		{"deny_rule", exAlice, "notes", "read", exSales, "no", "deny_rule"},
-		{"no_rule", exAlice, "notes", "write", exSales, "depends", "depends_on_row"},
+		{"depends_on_row conditional-only allow", exAlice, "notes", "write", exSales, "depends", "depends_on_row"},
+		{"no_rule", exAlice, "notes", "subscribe", exSales, "no", "no_rule"},
 		{"rows_out_of_reach", exDan, "invoices", "read", exSales, "no", "rows_out_of_reach"},
 		{"depends_on_row conditional deny", exAlice, "notes", "delete", exSales, "depends", "depends_on_row"},
 		{"account_disabled", exEve, "invoices", "write", exSales, "no", "account_disabled"},
 	}
-	// The no_rule case above is conditional-only; add a pure no_rule:
-	cases[2] = struct {
-		name                          string
-		user, resource, action, group string
-		verdict, reason               string
-	}{"no_rule", exAlice, "notes", "subscribe", exSales, "no", "no_rule"}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w, resp := explainPost(t, explainHandler(t, db), tc.user,
@@ -386,6 +405,22 @@ func TestAccessExplain_EachReason(t *testing.T) {
 				t.Errorf("got %s/%s, want %s/%s", resp.Verdict, resp.Reason, tc.verdict, tc.reason)
 			}
 		})
+	}
+}
+
+// TestReachPredicatesAgree guards the two encodings of the resolver's
+// reach rule: explainReaches (handler, for roles[].reaches) and
+// fakeSQLReaches (the fake's copy of resolvePermissionsSQL's @> filter).
+// The fake deliberately does not call explainReaches, so this is the
+// one place the two are compared.
+func TestReachPredicatesAgree(t *testing.T) {
+	paths := []string{"system", "system.acme", "system.acme.sales", "system.acme.support", "system.globex", "system.acme.sales.team"}
+	for _, groupPath := range paths {
+		for _, target := range append([]string{""}, paths...) {
+			if got, want := explainReaches(groupPath, target), fakeSQLReaches(groupPath, target); got != want {
+				t.Errorf("group %q target %q: explainReaches=%v fakeSQLReaches=%v", groupPath, target, got, want)
+			}
+		}
 	}
 }
 
