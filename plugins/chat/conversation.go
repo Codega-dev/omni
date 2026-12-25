@@ -527,6 +527,18 @@ type convProvider struct {
 }
 
 func (p *convProvider) Chat(ctx context.Context, model string, messages []provider.Message, tools []provider.Tool, sessionID string, onUpdate func(text, reasoning string)) (provider.Result, error) {
+	// fail reports err to a waiting non-streamed handler without blocking,
+	// so it always returns even when Chat fails before the stream read.
+	fail := func(err error) (provider.Result, error) {
+		if p.done != nil {
+			p.doneErr = err
+			select {
+			case p.done <- provider.Result{}:
+			default:
+			}
+		}
+		return provider.Result{}, err
+	}
 	reqBody, err := json.Marshal(convWireRequest{
 		Model:           model,
 		Messages:        convWireMessages(messages),
@@ -536,11 +548,11 @@ func (p *convProvider) Chat(ctx context.Context, model string, messages []provid
 		ReasoningEffort: provider.SentReasoningEffort(p.reasoningEffort),
 	})
 	if err != nil {
-		return provider.Result{}, err
+		return fail(err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.endpoint, "/")+"/chat/completions", bytes.NewReader(reqBody))
 	if err != nil {
-		return provider.Result{}, err
+		return fail(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p.apiKey != "" {
@@ -554,12 +566,12 @@ func (p *convProvider) Chat(ctx context.Context, model string, messages []provid
 	}
 	resp, err := p.http.Do(req)
 	if err != nil {
-		return provider.Result{}, err
+		return fail(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
-		return provider.Result{}, fmt.Errorf("chat: model endpoint %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		return fail(fmt.Errorf("chat: model endpoint %s: %s", resp.Status, strings.TrimSpace(string(raw))))
 	}
 	res, err := readConvStream(resp.Body, p.stream, onUpdate)
 	if p.done != nil {
@@ -823,8 +835,27 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 		return reply, nil
 	}
 	prov.done = make(chan provider.Result, 1)
-	go s.runTicketTurn(turnCtx, replyID, replyTurnID, ticketID, userID, billingGroupOf(ctx), seat, messages, tools, ticket.Kind)
-	res := <-prov.done
+	turnDone := make(chan struct{})
+	go func() {
+		defer close(turnDone)
+		s.runTicketTurn(turnCtx, replyID, replyTurnID, ticketID, userID, billingGroupOf(ctx), seat, messages, tools, ticket.Kind)
+	}()
+	var res provider.Result
+	select {
+	case res = <-prov.done:
+	case <-turnDone:
+		// runTicketTurn ended without calling Chat (or without sending on
+		// done); answer an upstream error rather than wait forever.
+		if prov.doneErr != nil {
+			return openAIError(502, prov.doneErr.Error(), "server_error", "upstream_error"), nil
+		}
+		return openAIError(502, "chat: upstream did not answer", "server_error", "upstream_error"), nil
+	case <-turnCtx.Done():
+		if prov.doneErr != nil {
+			return openAIError(502, prov.doneErr.Error(), "server_error", "upstream_error"), nil
+		}
+		return openAIError(502, "chat: upstream did not answer", "server_error", "upstream_error"), nil
+	}
 	if prov.doneErr != nil {
 		return openAIError(502, prov.doneErr.Error(), "server_error", "upstream_error"), nil
 	}

@@ -25,6 +25,7 @@ type convUpstream struct {
 	release chan struct{}
 	started chan struct{}
 	gap     time.Duration // pause before the first payload
+	status  int           // non-zero: answer this HTTP status and no stream
 }
 
 func (u *convUpstream) handler(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +38,11 @@ func (u *convUpstream) handler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","object":"model"}]}`))
+		return
+	}
+	if u.status != 0 {
+		w.WriteHeader(u.status)
+		fmt.Fprint(w, "boom")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -622,6 +628,50 @@ func TestConvNewAssistantRefused(t *testing.T) {
 	if len(ft.commentsSnapshot()) != 2 {
 		t.Fatalf("wrote on refusal: %+v", ft.commentsSnapshot())
 	}
+}
+
+// runNonStreamedWithTimeout calls openAICompletions non-streamed and fails
+// if it does not return within the timeout, so a hang fails the test
+// instead of the suite.
+func runNonStreamedWithTimeout(t *testing.T, srv *server, body []byte) []byte {
+	t.Helper()
+	done := make(chan []byte, 1)
+	go func() {
+		raw, _ := srv.openAICompletions(convCtx(), body)
+		done <- raw
+	}()
+	select {
+	case raw := <-done:
+		return raw
+	case <-time.After(5 * time.Second):
+		t.Fatal("openAICompletions did not return within 5s")
+		return nil
+	}
+}
+
+func TestConvNonStreamedUpstream500(t *testing.T) {
+	up := &convUpstream{status: 500}
+	srv, ft, _ := newConvServer(t, up, Config{TurnTimeoutSecs: 10})
+	raw := runNonStreamedWithTimeout(t, srv, convRequest(t, []map[string]any{
+		{"role": "user", "content": "hi"},
+	}, false))
+	if status, code := statusOf(t, raw); status != 502 || code != "upstream_error" {
+		t.Fatalf("got %d %s, want 502 upstream_error: %s", status, code, raw)
+	}
+	waitTurnDone(t, ft, "tk-1", "error")
+}
+
+func TestConvNonStreamedUpstreamConnectionFails(t *testing.T) {
+	up := &convUpstream{script: []string{`{"choices":[{"delta":{"content":"x"}}]}`}}
+	srv, ft, srvUp := newConvServer(t, up, Config{TurnTimeoutSecs: 10})
+	srvUp.Close() // endpoint now refuses connections
+	raw := runNonStreamedWithTimeout(t, srv, convRequest(t, []map[string]any{
+		{"role": "user", "content": "hi"},
+	}, false))
+	if status, code := statusOf(t, raw); status != 502 || code != "upstream_error" {
+		t.Fatalf("got %d %s, want 502 upstream_error: %s", status, code, raw)
+	}
+	waitTurnDone(t, ft, "tk-1", "error")
 }
 
 func TestSavedRolesSkipsThinkingAndSystem(t *testing.T) {
