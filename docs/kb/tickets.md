@@ -461,7 +461,18 @@ kind, typed and templated alike:
 
 They authorize on the same resource a write of that ticket uses — the
 kind's lower-cased name, so roles say `transition bugs` or
-`assign tasks`. `transition` is necessary for a move and no longer
+`assign tasks`. Two extra rules sit on `change_owner`. Changing a
+ticket's owner needs the person themself: an update that changes
+`owner_user_id` is refused unless the caller is a human acting by hand
+(`Kind` is `human` and `Agent()` is empty) — an agent or a plugin
+cannot do it, whatever the person it acts for may do — and the
+`change_owner` permission still applies. And naming another owner at
+filing needs `change_owner` too: a create whose input names an
+`ownerUserId` other than the caller's own user id needs `change_owner`
+on the kind at the ticket's group, for every caller; a create with no
+owner, or with the caller as owner, is unchanged (under a delegated
+token the caller is the person, so a plugin filing for the person who
+asked needs nothing new). `transition` is necessary for a move and no longer
 sufficient: anything finer — which edges exist, who may cross a particular
 edge, and under what condition — stays on the workflow and is enforced by the
 server through the move rules above (the edge's `roles` and its guard). See

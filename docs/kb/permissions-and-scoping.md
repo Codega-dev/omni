@@ -134,7 +134,13 @@ anchor columns the patch actually changes (a value equal to the stored
 value is not a change): each of the three columns changed requires its
 action, any other column changed requires `write`, and a patch changing
 only `state_id` needs `transition` and not `write`. Creates stay
-`write` only. A denial is audited like every other denial; a denied
+`write` only, with one exception: a create that names another person
+as the owner — an `ownerUserId` other than the caller's own user id —
+needs `change_owner` on the kind at the ticket's group, for every
+caller. And `change_owner` on an update is not enough on its own:
+changing a ticket's owner is refused to agents and plugins outright
+(unless the caller is a human acting by hand), before the permission
+check. A denial is audited like every other denial; a denied
 state move also lands in `TicketLog` with status `denied`.
 
 `transition` is **necessary and no longer sufficient**. It is the coarse
