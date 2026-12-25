@@ -263,6 +263,57 @@ func TestTicketDenyBeatsAllowOnAssign(t *testing.T) {
 	}
 }
 
+func ownerChangeCtx(user string, kind string, actor string, client string, audience string) context.Context {
+	return auth.WithUser(context.Background(), auth.User{ID: user, Kind: kind, Actor: actor, Client: client, Audience: audience})
+}
+
+func TestOwnerChangeNeedsThePersonByHand(t *testing.T) {
+	eng := allowActions(t, []string{"change_owner bugs"}, nil)
+	rows := map[string][]map[string]any{
+		"Bugs": {{
+			"id": "b1", "kind": "bugs", "title": "old",
+			"state_id": "s1", "owner_user_id": "u1", "assignee_id": "u1",
+		}},
+		"TicketLog": {},
+	}
+	h, s, _ := ticketPermHarness(t, eng, rows)
+	bugs := s.Tables["Bugs"]
+	const wantMsg = "changing a ticket's owner needs the person themself; an agent or a plugin cannot do it"
+
+	// A person by hand changes the owner.
+	if err := h.RunBeforeUpdate(ticketCtx("u1", "human"), bugs, "b1", map[string]any{"owner_user_id": "u2"}); err != nil {
+		t.Errorf("person by hand changing owner: %v", err)
+	}
+	// The same person under a delegated token is refused.
+	if err := h.RunBeforeUpdate(ownerChangeCtx("u1", "human", "plugin-mci", "", ""), bugs, "b1", map[string]any{"owner_user_id": "u2"}); err == nil || err.Error() != wantMsg {
+		t.Errorf("delegated token changing owner: err = %v, want %q", err, wantMsg)
+	}
+	// The same person under an AI client's token is refused.
+	if err := h.RunBeforeUpdate(ownerChangeCtx("u1", "human", "", "codega", "https://example.com/mcp"), bugs, "b1", map[string]any{"owner_user_id": "u2"}); err == nil || err.Error() != wantMsg {
+		t.Errorf("AI client token changing owner: err = %v, want %q", err, wantMsg)
+	}
+	// A plugin on its own key that holds change_owner is refused.
+	if err := h.RunBeforeUpdate(ticketCtx("plugin-mci", "plugin"), bugs, "b1", map[string]any{"owner_user_id": "u2"}); err == nil || err.Error() != wantMsg {
+		t.Errorf("plugin changing owner: err = %v, want %q", err, wantMsg)
+	}
+	// Setting ownerUserId to the value it already has is not a change,
+	// so an agent is not refused: with write the unchanged-value patch
+	// passes (and even without write it would be denied by the
+	// permission check, never with the by-hand message).
+	eng3 := allowActions(t, []string{"write bugs", "change_owner bugs"}, nil)
+	h3, s3, _ := ticketPermHarness(t, eng3, rows)
+	if err := h3.RunBeforeUpdate(ownerChangeCtx("u1", "human", "plugin-mci", "", ""), s3.Tables["Bugs"], "b1", map[string]any{"owner_user_id": "u1"}); err != nil {
+		t.Errorf("agent resubmitting the stored owner value: %v", err)
+	}
+	// A person by hand without change_owner is still refused by the
+	// permission check.
+	eng2 := allowActions(t, nil, nil)
+	h2, s2, _ := ticketPermHarness(t, eng2, rows)
+	if err := h2.RunBeforeUpdate(ticketCtx("u1", "human"), s2.Tables["Bugs"], "b1", map[string]any{"owner_user_id": "u2"}); err == nil || err.Error() == wantMsg {
+		t.Errorf("person by hand without change_owner: err = %v, want a permission denial", err)
+	}
+}
+
 func TestRolePermissionActionValidation(t *testing.T) {
 	eng := allowActions(t, []string{"write rolepermissions"}, nil)
 	h := NewHooks()

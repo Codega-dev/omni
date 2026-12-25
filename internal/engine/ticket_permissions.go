@@ -111,6 +111,21 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 		}
 	}
 	ticketActions, needsWrite := TicketUpdateRequiredActions(patch, stored)
+	// Changing the owner is one of the two things that need a person by
+	// hand: an agent or a plugin may not do it, whatever the person it
+	// acts for may do. This is checked before the change_owner
+	// permission, which still applies after it.
+	for _, action := range ticketActions {
+		if action == permissions.ActionChangeOwner {
+			u, _ := auth.UserFromContext(ctx)
+			if u.Kind != "human" || u.Agent() != "" {
+				const msg = "changing a ticket's owner needs the person themself; an agent or a plugin cannot do it"
+				rec.recordDenial(ctx, "deny", strings.ToLower(t.Name), msg)
+				return fmt.Errorf("%s", msg)
+			}
+			break
+		}
+	}
 	resource := strings.ToLower(t.Name)
 	var required []string
 	if needsWrite {
