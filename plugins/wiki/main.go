@@ -67,7 +67,7 @@
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
 //	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
 //
-// Card and page views (drafts, history) are <kind>.glimmer.go files
+// Card and page views (drafts, history, signatures) are <kind>.glimmer.go files
 // beside the plugin (pages/) — real glimmer files garnish designs and
 // parses — loaded directly by garnish's folder loader and served over
 // wiki.views.describe elsewhere.

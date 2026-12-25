@@ -572,13 +572,16 @@ type signState struct {
 	// would accept the pages short of signatures. Why says what stands in the
 	// way when that is not a page's own reason.
 	MinorCorrection minorOut `json:"minor_correction"`
+	signTexts
 }
 
 // signaturesState is wiki.signatures.state.
 //
 // Request: { draft }. Answer: { available, message?, draft, head, requested,
 // requested_by?, requested_at?, satisfied, can_sign, last_title, pages,
-// minor_correction }. Each page the draft changes that needs signatures, cannot
+// minor_correction, status_text, signers_text, signed_text, waiting_text }.
+// The *_text fields are the same facts as lines, for the served view (see
+// stateTexts). Each page the draft changes that needs signatures, cannot
 // be read, or was signed: { path, change (A | M | D | image), requirement
 // (required | unknown | none), why?, signers, any_of?, fingerprint, problem?,
 // signed, missing, missing_any_of?, stale, satisfied, can_sign,
@@ -644,6 +647,7 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 		out.Pages = append(out.Pages, po)
 	}
 	out.MinorCorrection = d.minorCorrection(out.Pages)
+	out.signTexts = stateTexts(out)
 	return json.Marshal(out)
 }
 
@@ -696,7 +700,9 @@ type signHistoryRow struct {
 // signaturesHistory is wiki.signatures.history: everything recorded about a
 // page, in every draft, newest first.
 //
-// Request: { path }. Answer: { available, message?, rows, truncated }. A row is
+// Request: { path }. Answer: { available, message?, rows, truncated,
+// status_text, signed_text, signers_text, waiting_text }, the last four for the
+// served view (see historyTexts). A row is
 // { id, kind (signed | withdrawn | published | corrected), draft, repo?, email,
 // name, title, meaning?, at, fingerprint, page_version, draft_commit,
 // trunk_commit?, auth_method?, auth_time?, refers_to?, comment?, deletion?,
@@ -726,10 +732,12 @@ func (s *server) signaturesHistory(ctx context.Context, body []byte) ([]byte, er
 		Message   string           `json:"message,omitempty"`
 		Rows      []signHistoryRow `json:"rows"`
 		Truncated bool             `json:"truncated"`
+		signTexts
 	}{Available: true, Rows: []signHistoryRow{}}
 	rows, whole, err := s.pageRows(ctx, req.Path)
 	if errors.Is(err, errSignaturesUnavailable) {
 		out.Available, out.Message = false, strings.TrimPrefix(err.Error(), "wiki: ")
+		out.signTexts = historyTexts(req.Path, out.Message, nil, false)
 		return json.Marshal(out)
 	}
 	if err != nil {
@@ -749,6 +757,7 @@ func (s *server) signaturesHistory(ctx context.Context, body []byte) ([]byte, er
 		}
 		out.Rows = append(out.Rows, h)
 	}
+	out.signTexts = historyTexts(req.Path, "", out.Rows, out.Truncated)
 	return json.Marshal(out)
 }
 

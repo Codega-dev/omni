@@ -263,7 +263,9 @@ plugin for storage, with the server authenticating the hop.
   keeps its own grant.
 - `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
   requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
-  pages, minor_correction }`. Each page is `{ path, change (A | M | D | image), requirement (required |
+  pages, minor_correction, status_text, signers_text, signed_text,
+  waiting_text }` (the `*_text` fields are for
+  [the signatures view](#the-signatures-view)). Each page is `{ path, change (A | M | D | image), requirement (required |
   unknown | none), why?, signers, any_of?, fingerprint, problem?, signed, missing,
   missing_any_of?, stale, satisfied, can_sign, minor_correction? }`. `signers` must
   all sign, and `missing` are those who have not. `any_of` are the published page's
@@ -284,7 +286,8 @@ plugin for storage, with the server authenticating the hop.
   told that one signature is enough.
 - `wiki.signatures.unrequest { draft }` — editors: `{ draft, requested: false }`.
   Nobody can sign until signatures are asked for again; the ones given stay.
-- `wiki.signatures.history { path }` — `{ available, message?, rows, truncated }`:
+- `wiki.signatures.history { path }` — `{ available, message?, rows, truncated }`,
+  plus the view's `*_text` fields:
   everything recorded about a page in every draft, newest first, at most 500
   rows. A renamed page has its earlier rows under its old path, and a deleted one
   keeps them: `deletion: true` marks the rows about deleting it. `recorded: false`
@@ -548,6 +551,34 @@ looks at signatures, and neither leaves a row in `WikiSignatures`: the only reco
 commit, so say in its message who decided it. Put a list with people who are still
 there on the page, and the wiki's rules apply again from then on. Better not to get
 there: name two signers, and replace a person before their account goes.
+
+### The signatures view
+
+`pages/signatures.glimmer.go` is served by `wiki.views.describe` as kind
+`signatures`. It is one push-only row: the host pushes the whole
+`wiki.signatures.state` answer for a draft, or the `wiki.signatures.history`
+answer for a page, with `id` set to the draft or the path. Both answers carry
+the lists as lines too, since a view label holds a string:
+
+| Widget | Column |
+|---|---|
+| `wiki-signatures-status` | `status_text` |
+| `wiki-signatures-signers` | `signers_text`: per page, who must sign |
+| `wiki-signatures-signed` | `signed_text`: who has signed and when, and what no longer counts |
+| `wiki-signatures-waiting` | `waiting_text`: who is still waited for |
+| `wiki-signatures-title` | `last_title`, the title the person can change before signing |
+
+A page's record names nobody it waits for, so its `signers_text` and
+`waiting_text` are empty. The buttons carry the commands `signatures.sign`,
+`signatures.withdraw` and `signatures.request`, with no arguments; the host
+owns them, and hides or ignores them where they do not apply (a page's record).
+
+- **invariant:** the view signs nothing by itself. The host calls `wiki.sign`
+  only when the signed-in person presses Sign: after showing them the pages with
+  `can_sign`, with those pages' `fingerprint`s, the title in
+  `wiki-signatures-title` and a fresh [signing proof](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+  `signatures.withdraw` is `wiki.sign.withdraw` for each page `signed` by them;
+  `signatures.request` is `wiki.signatures.request`.
 
 ### The signed block
 
