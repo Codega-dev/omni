@@ -62,9 +62,9 @@ type (
 	// subscription. Open channels never run it.
 	BeforeChannelHook func(ctx context.Context, ch ir.ChannelDef, action string) error
 	AfterReadHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterCreateHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterUpdateHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterDeleteHook     func(ctx context.Context, t ir.TableDef, id any) error
+	AfterCreateHook   func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterUpdateHook   func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterDeleteHook   func(ctx context.Context, t ir.TableDef, id any) error
 )
 
 // Hooks is the engine's hook registry. Each phase carries a per-table

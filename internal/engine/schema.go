@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
 	"github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
 
@@ -1282,6 +1283,72 @@ func (b *schemaBuilder) existingNamedSibling(ctx context.Context, t ir.TableDef,
 	return rows[0], nil
 }
 
+// scopeHidden reports whether a stored @scoped row's group_id is outside
+// the caller's Visible set. Callers must run the permission hooks as for
+// a missing id before answering as one, so a hidden row and a missing id
+// get the same authorization answer. A missing row is not hidden: the
+// write then proceeds to the ordinary missing-id answer. With no group
+// resolver scoping is inert, and a row without a group_id is never
+// hidden.
+//
+// **invariant:** a lookup or group-resolution error fails closed — the
+// write is refused with that error, never treated as "not hidden".
+func (b *schemaBuilder) scopeHidden(ctx context.Context, t ir.TableDef, id any) (bool, error) {
+	if b.groups == nil || !t.Directives.Scoped {
+		return false, nil
+	}
+	if _, ok := t.FieldsByName["group_id"]; !ok {
+		return false, nil
+	}
+	row, err := b.ds.GetByID(ctx, t, []string{"group_id"}, id)
+	if err != nil {
+		return false, err
+	}
+	if row == nil {
+		return false, nil
+	}
+	set, err := b.groups(ctx)
+	if err != nil {
+		return false, err
+	}
+	return !contains(set.Visible, groupIDString(row["group_id"])), nil
+}
+
+// hiddenWrite runs the before-update/before-delete hooks as for a
+// missing id — with a sentinel id that matches no stored row, so the
+// write-scope anchor resolves to the table-level check and any hook
+// that fetches the row sees it as missing — and reports whether the
+// row is hidden. A hook error is returned before the hidden answer, so
+// a caller with only an A grant gets the same permission error for a
+// hidden B row as for a missing id.
+func (b *schemaBuilder) hiddenWriteUpdate(ctx context.Context, lookup, hook ir.TableDef, id any, values map[string]any) (bool, error) {
+	hidden, err := b.scopeHidden(ctx, lookup, id)
+	if err != nil {
+		return false, err
+	}
+	if !hidden {
+		return false, nil
+	}
+	if err := b.hooks.RunBeforeUpdate(ctx, hook, uuid.NewString(), values); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (b *schemaBuilder) hiddenWriteDelete(ctx context.Context, lookup, hook ir.TableDef, id any) (bool, error) {
+	hidden, err := b.scopeHidden(ctx, lookup, id)
+	if err != nil {
+		return false, err
+	}
+	if !hidden {
+		return false, nil
+	}
+	if err := b.hooks.RunBeforeDelete(ctx, hook, uuid.NewString()); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *graphql.InputObject) *graphql.Field {
 	args := graphql.FieldConfigArgument{
 		"id":    &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
@@ -1305,6 +1372,16 @@ func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *g
 				if err := requireTicketTakeAssignee(values); err != nil {
 					return nil, err
 				}
+			}
+			hidden, herr := b.hiddenWriteUpdate(p.Context, t, t, id, values)
+			if herr != nil {
+				return nil, herr
+			}
+			if hidden {
+				// A typed nil row, like the nil row a missing id
+				// produces below: the same answer, not a clean null.
+				var hiddenRow map[string]any
+				return hiddenRow, nil
 			}
 			if err := b.hooks.RunBeforeUpdate(p.Context, t, id, values); err != nil {
 				return nil, err
@@ -1381,6 +1458,15 @@ func (b *schemaBuilder) deleteField(t ir.TableDef) *graphql.Field {
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			id := p.Args["id"]
+			hidden, herr := b.hiddenWriteDelete(p.Context, t, t, id)
+			if herr != nil {
+				return false, herr
+			}
+			if hidden {
+				// Like a missing id: Delete is a no-op and the
+				// resolver answers true, writing nothing.
+				return true, nil
+			}
 			if err := b.hooks.RunBeforeDelete(p.Context, t, id); err != nil {
 				return false, err
 			}

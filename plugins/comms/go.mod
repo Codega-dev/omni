@@ -1,6 +1,6 @@
 module example.com/omni-plugin-comms
 
-go 1.25.0
+go 1.26.0
 
 replace example.com/omni => ../..
 
@@ -22,6 +22,6 @@ require (
 	github.com/jackc/pgx/v5 v5.9.2 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
-	golang.org/x/sync v0.20.0 // indirect
-	golang.org/x/text v0.37.0 // indirect
+	golang.org/x/sync v0.24.0 // indirect
+	golang.org/x/text v0.43.0 // indirect
 )

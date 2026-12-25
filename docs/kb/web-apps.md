@@ -132,6 +132,14 @@ The app surface carries the same security headers and CSP as the static
 webapp directory: `nosniff`, `no-referrer`, `DENY` framing, and a CSP that
 pins the app's API origin.
 
+Font files (`.ttf`) are served as `font/ttf`. A font whose file name carries
+a content hash — it ends in a dot, exactly 12 lowercase hex digits and
+`.ttf`, as in `fonts/<name>.<12 hex digits of the sha256>.ttf` — is served
+with `Cache-Control: public, max-age=31536000, immutable`, and a `.ttf.br`
+precompressed sibling is served when the client accepts `br`, the same as
+for `.wasm`. Any other `.ttf` (no hash) gets `Cache-Control: no-cache`, and
+a missing font is never answered with the immutable header.
+
 ---
 
 ## Group apps
