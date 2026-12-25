@@ -89,8 +89,14 @@ func (s *LocalStorage) PresignedUpload(_ context.Context, key string, opt Upload
 	if opt.MimeType != "" {
 		q.Set("mime", opt.MimeType)
 	}
-	if opt.MaxSizeBytes > 0 {
-		q.Set("max", strconv.FormatInt(opt.MaxSizeBytes, 10))
+	// The declared size is the tighter ceiling, as S3 signs it; an upload
+	// shorter than declared is confirmUpload's to refuse.
+	limit := opt.MaxSizeBytes
+	if opt.ExpectedSize > 0 && (limit <= 0 || opt.ExpectedSize < limit) {
+		limit = opt.ExpectedSize
+	}
+	if limit > 0 {
+		q.Set("max", strconv.FormatInt(limit, 10))
 	}
 	q.Set("sig", s.sign(key, q))
 	headers := map[string]string{}
@@ -241,6 +247,10 @@ func (s *LocalStorage) serveGet(w http.ResponseWriter, r *http.Request, key stri
 		http.Error(w, "method must be GET", http.StatusMethodNotAllowed)
 		return
 	}
+	// These bytes are somebody's upload served from omni's own origin, which a
+	// real backend never does: nothing in them may run as script there.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "script-src 'none'")
 	full := filepath.Join(s.root, filepath.FromSlash(key))
 	http.ServeFile(w, r, full)
 }

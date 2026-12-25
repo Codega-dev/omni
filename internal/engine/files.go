@@ -251,11 +251,16 @@ func (b *schemaBuilder) requestUploadField(t ir.TableDef, resp *graphql.Object, 
 	return &graphql.Field{
 		Type: graphql.NewNonNull(resp),
 		Args: graphql.FieldConfigArgument{
-			"input": &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+			"input":     &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+			"expiresIn": expiresInArg(),
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			raw, _ := p.Args["input"].(map[string]any)
-			return b.resolveRequestUpload(p.Context, t, raw)
+			ttl, err := linkTTL(p.Args)
+			if err != nil {
+				return nil, err
+			}
+			return b.resolveRequestUpload(p.Context, t, raw, ttl)
 		},
 	}
 }
@@ -263,7 +268,7 @@ func (b *schemaBuilder) requestUploadField(t ir.TableDef, resp *graphql.Object, 
 // resolveRequestUpload runs the requestUpload logic: validate MIME +
 // size against the directives, generate a storage_key, insert the row
 // with confirmed_at = NULL, mint a presigned URL.
-func (b *schemaBuilder) resolveRequestUpload(ctx context.Context, t ir.TableDef, raw map[string]any) (map[string]any, error) {
+func (b *schemaBuilder) resolveRequestUpload(ctx context.Context, t ir.TableDef, raw map[string]any, ttl time.Duration) (map[string]any, error) {
 	inner, ok := b.storages[t.Name]
 	if !ok || inner == nil {
 		return nil, fmt.Errorf("file %q has no storage backend configured", t.Name)
@@ -320,7 +325,7 @@ func (b *schemaBuilder) resolveRequestUpload(ctx context.Context, t ir.TableDef,
 	// the engine-minted fallback. Pure-signing adapters are unaffected by
 	// the earlier call.
 	var signed storage.PresignedURL
-	storageKey, signed, err = presignUpload(ctx, store, storageKey, filename, mime, size, t.File.MaxSizeBytes)
+	storageKey, signed, err = presignUpload(ctx, store, storageKey, filename, mime, size, t.File.MaxSizeBytes, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -370,13 +375,18 @@ func (b *schemaBuilder) requestUpdateField(t ir.TableDef, resp *graphql.Object, 
 	return &graphql.Field{
 		Type: graphql.NewNonNull(resp),
 		Args: graphql.FieldConfigArgument{
-			"id":    &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
-			"input": &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+			"id":        &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
+			"input":     &graphql.ArgumentConfig{Type: graphql.NewNonNull(input)},
+			"expiresIn": expiresInArg(),
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			id, _ := p.Args["id"].(string)
 			raw, _ := p.Args["input"].(map[string]any)
-			return b.resolveRequestUpdate(p.Context, t, id, raw)
+			ttl, err := linkTTL(p.Args)
+			if err != nil {
+				return nil, err
+			}
+			return b.resolveRequestUpdate(p.Context, t, id, raw, ttl)
 		},
 	}
 }
@@ -385,7 +395,7 @@ func (b *schemaBuilder) requestUpdateField(t ir.TableDef, resp *graphql.Object, 
 // parent row, inherit its identity/location columns, mint a fresh
 // storage_key, insert the child row with confirmed_at = NULL and
 // supersedes_id pointing at the parent, and presign the upload.
-func (b *schemaBuilder) resolveRequestUpdate(ctx context.Context, t ir.TableDef, id string, raw map[string]any) (map[string]any, error) {
+func (b *schemaBuilder) resolveRequestUpdate(ctx context.Context, t ir.TableDef, id string, raw map[string]any, ttl time.Duration) (map[string]any, error) {
 	inner, ok := b.storages[t.Name]
 	if !ok || inner == nil {
 		return nil, fmt.Errorf("file %q has no storage backend configured", t.Name)
@@ -442,7 +452,7 @@ func (b *schemaBuilder) resolveRequestUpdate(ctx context.Context, t ir.TableDef,
 	// Presign before insert (see resolveRequestUpload): KeyMinter
 	// backends return the canonical key here.
 	var signed storage.PresignedURL
-	storageKey, signed, err = presignUpload(ctx, store, storageKey, parentName, mime, size, t.File.MaxSizeBytes)
+	storageKey, signed, err = presignUpload(ctx, store, storageKey, parentName, mime, size, t.File.MaxSizeBytes, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +491,55 @@ func (b *schemaBuilder) resolveRequestUpdate(ctx context.Context, t ir.TableDef,
 	return uploadResponse(fileID, signed), nil
 }
 
+// maxLinkTTL is how long a presigned link works unless its caller asks for
+// less with expiresIn, and the longest it may ask for.
+const maxLinkTTL = time.Hour
+
+func expiresInArg() *graphql.ArgumentConfig {
+	return &graphql.ArgumentConfig{Type: graphql.Int,
+		Description: "Seconds the presigned link works for, 1 to 3600 (the default). A link works for whoever holds it, so ask for no more than you need."}
+}
+
+// linkTTL reads expiresIn. It only ever shortens a link: a value outside 1
+// second to maxLinkTTL is refused, not adjusted.
+func linkTTL(args map[string]any) (time.Duration, error) {
+	v, ok := args["expiresIn"].(int)
+	if !ok {
+		return maxLinkTTL, nil
+	}
+	if v < 1 || v > int(maxLinkTTL/time.Second) {
+		return 0, fmt.Errorf("expiresIn must be 1 to %d seconds", int(maxLinkTTL/time.Second))
+	}
+	return time.Duration(v) * time.Second, nil
+}
+
+// purgeObject deletes the stored bytes of row, one of file table t, for a
+// delete<Name> asked to purge.
+//
+// **Ensures:** nil means nothing is left at the row's storage key. A row of a
+// reference adapter has no bytes here, so nothing is deleted.
+// **On error:** the bytes may still be there; the caller keeps the row, which is
+// all that names them.
+func (b *schemaBuilder) purgeObject(ctx context.Context, t ir.TableDef, row map[string]any) error {
+	key, _ := row["storage_key"].(string)
+	inner := b.storages[t.Name]
+	if key == "" || inner == nil {
+		return nil
+	}
+	kind, _ := row["kind"].(string)
+	store, err := pickStorage(inner, t.File.Storages, kind)
+	if err != nil {
+		return err
+	}
+	if isReferenceStorage(store) {
+		return nil
+	}
+	if err := store.Delete(ctx, key); err != nil {
+		return fmt.Errorf("purge the stored file: %w", err)
+	}
+	return nil
+}
+
 // checkUploadConstraints validates one upload's MIME + size against the
 // file block's directives. Shared by requestUpload and requestUpdate so
 // the two entry points can never drift apart.
@@ -510,12 +569,12 @@ func checkUploadConstraints(t ir.TableDef, mime string, size int64, isRef bool) 
 // mode) must create the backend object at presign time because the
 // backend assigns IDs, so the canonical key they return replaces the
 // fallback everywhere downstream (row insert, response, confirm).
-func presignUpload(ctx context.Context, store storage.Storage, fallbackKey, fileName, mime string, size, maxSize int64) (string, storage.PresignedURL, error) {
+func presignUpload(ctx context.Context, store storage.Storage, fallbackKey, fileName, mime string, size, maxSize int64, ttl time.Duration) (string, storage.PresignedURL, error) {
 	opt := storage.UploadOptions{
 		MimeType:     mime,
 		MaxSizeBytes: maxSize,
 		ExpectedSize: size,
-		TTL:          time.Hour,
+		TTL:          ttl,
 		FileName:     fileName,
 	}
 	if mk, ok := store.(storage.KeyMinter); ok {
@@ -662,10 +721,15 @@ func (b *schemaBuilder) downloadURLField(t ir.TableDef) *graphql.Field {
 	return &graphql.Field{
 		Type: graphql.NewNonNull(graphql.String),
 		Args: graphql.FieldConfigArgument{
-			"id": &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
+			"id":        &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
+			"expiresIn": expiresInArg(),
 		},
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			id, _ := p.Args["id"].(string)
+			ttl, err := linkTTL(p.Args)
+			if err != nil {
+				return nil, err
+			}
 			inner, ok := b.storages[t.Name]
 			if !ok || inner == nil {
 				return nil, fmt.Errorf("file %q has no storage backend configured", t.Name)
@@ -692,7 +756,7 @@ func (b *schemaBuilder) downloadURLField(t ir.TableDef) *graphql.Field {
 			if err != nil {
 				return nil, err
 			}
-			signed, err := store.PresignedDownload(p.Context, storageKey, time.Hour)
+			signed, err := store.PresignedDownload(p.Context, storageKey, ttl)
 			if err != nil {
 				return nil, fmt.Errorf("presign download: %w", err)
 			}
