@@ -103,6 +103,7 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 			if err != nil {
 				return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 			}
+			s.announce(landed, "", []string{candidate})
 			return imageAnswer(landed, candidate, prefix+path.Base(candidate), true)
 		}
 		if at == want {

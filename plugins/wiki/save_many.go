@@ -353,6 +353,7 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	if err := s.reload(); err != nil {
 		log.Printf("wiki: reload after save: %v", err)
 	}
+	s.announce(draft, res.Commit, opPaths(req.Ops))
 	out := saveOutcome{
 		Status: statusSaved, Draft: draft, Commit: res.Commit, Created: res.Created,
 		Pushed: res.Pushed, Versions: res.Versions,

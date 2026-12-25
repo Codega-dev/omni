@@ -369,6 +369,43 @@ caller outside the group), and `wiki.save` / `wiki.save_many` for a `body` or
 read `wiki: page not found…`. A draft read that fails for another reason (an
 unknown draft, a git failure) has no `NOT_FOUND` code.
 
+## The change event
+
+The plugin publishes the ephemeral event `wiki.changed` on the channel of the
+same name ([Subscriptions & events](../../subscriptions-and-events.md#ephemeral-pubsub-publish-without-a-row)):
+
+```graphql
+subscription { events(types: ["wiki.changed"]) { eventType payload } }
+```
+
+The payload is `{ draft, head?, paths? }`. `draft` is `""` for the published
+pages, else the draft's id. `head` is the commit, when known. `paths` are the
+repository paths that changed, left out when there are more than 50 or they are
+not cheaply known: read again whatever you hold of that draft. It never carries
+page text. It is published only once `wiki.tree`, `wiki.page` and the draft
+handlers answer the new state, and not when the operation failed.
+
+| When | `draft` | `paths` |
+|---|---|---|
+| A reload of the published pages (`git.changed`, `wiki.refresh`, a publish, a save) found other pages or another commit, or loaded them for the first time | `""` | the pages added, changed or removed; none on the first load or when only other files changed |
+| `wiki.save` / `wiki.save_many` saved | the draft | the files of the save |
+| `wiki.image.save` wrote an image | the draft | the image |
+| `wiki.draft.create`, `wiki.draft.discard`, `wiki.draft.discard_any`, `wiki.draft.comment`, `wiki.draft.assign` | the draft | none |
+| `wiki.draft.publish` landed (after the event for the published pages) | the draft, which is usually gone | none |
+| A publish committed to the draft (trunk merged in, `signed:` keys, PDFs, legacy comments moved), even if it was then refused | the draft | when known |
+
+- A reload that found nothing new says nothing, so calling `wiki.refresh` on an
+  event does not echo.
+- Signing, withdrawing and asking for signatures are not announced, and neither
+  is a write to a draft through the git plugin's own handlers.
+- Like every ephemeral event it has no replay: read again after reconnecting.
+- Every subscriber may learn draft ids and page paths. `wiki_reader` already
+  lists both (`wiki.drafts.list`, `wiki.draft.details`).
+- The channel is declared in `wiki.dsl` and granted in `roles.txt`
+  (`subscribe channel:wiki.changed`, every role). Until an operator applies the
+  fragment, publishing and subscribing are refused; the plugin logs the failed
+  publish and the operation stands.
+
 ## Capabilities
 
 The plugin asks its store what it can do. A store is a `backend.Store`: it lists
@@ -714,6 +751,8 @@ The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
 group when an operator enables the module for that group, and re-enabling it
 syncs the group's roles to the current file (memberships are never touched).
 
+- Every role hears [`wiki.changed`](#the-change-event)
+  (`subscribe channel:wiki.changed`).
 - `wiki_reader` browses, validates, reads history, lists drafts, asks what it
   may do (`wiki.access`), reads and adds comments, and signs the pages that
   name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
@@ -755,10 +794,14 @@ version being upgraded from:
 | `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
 | `read users` | `wiki.sign` (the signer's name and address come from their account) |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
+| `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
 The `WikiSignatures` fragment is approved separately (`POST /schema/apply`, see
 [Plugin-owned schema](../../plugin-schema.md)), which also grants the plugin its own
-table. Until then the plugin reports `needs-schema`. The signature handlers reach
+table and channel. Until then the plugin reports `needs-schema`. A deployment that
+applied an earlier fragment applies this one again for
+[`wiki.changed`](#the-change-event), and re-enables the module per group for the
+roles' subscription. The signature handlers reach
 a group's readers and editors when the module is next enabled for it.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by

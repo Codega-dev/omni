@@ -36,3 +36,10 @@ table WikiSignatures {
   @unique(request_id, page_path, email, seq)
   @timestamps
 }
+
+# Fired when what the wiki answers has changed: the published pages, or a
+# draft's pages or details. The payload is {draft, head?, paths?} and never any
+# page's text. Every wiki role is granted its subscription (roles.txt).
+channel wiki.changed "Fired when the published pages or a draft change; subscribers re-read" {
+  access granted
+}

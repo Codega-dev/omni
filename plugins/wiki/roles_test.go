@@ -19,6 +19,9 @@ func grantedHandlers(t *testing.T, tmpl plugin.RoleTemplate, announced []string)
 	t.Helper()
 	out := map[string]bool{}
 	for _, g := range tmpl.Grants {
+		if g.Action == "subscribe" && g.Resource == "channel:"+changedChannel {
+			continue // the one channel grant; TestRoles_Changed checks it
+		}
 		if g.Action != "invoke" || !strings.HasPrefix(g.Resource, "handler:") {
 			t.Fatalf("%s: unexpected grant %+v", tmpl.Name, g)
 		}

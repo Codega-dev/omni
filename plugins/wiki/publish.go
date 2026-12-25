@@ -352,6 +352,7 @@ func (s *server) landed(ctx context.Context, draft string, rec *publishRecord, c
 	if err := s.reload(); err != nil {
 		log.Printf("wiki: reload after publish %s: %v", draft, err)
 	}
+	s.announce(draft, "", nil)
 	return out
 }
 
@@ -474,6 +475,7 @@ func (s *server) discard(ctx context.Context, draft string) ([]byte, error) {
 	if err := drafter.DiscardDraft(ctx, draft); err != nil {
 		return nil, fmt.Errorf("wiki: discard draft %s: %w", draft, err)
 	}
+	s.announce(draft, "", nil)
 	return []byte(`{"ok":true}`), nil
 }
 

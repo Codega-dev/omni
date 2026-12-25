@@ -428,6 +428,12 @@ func (s *server) gateCommit(ctx context.Context, run *publishRun, head string, r
 	switch res.Status {
 	case backend.StatusCommitted:
 		run.head = res.Commit
+		// A commit that merges trunk changes more than its ops name.
+		var paths []string
+		if req.MergeTrunk == "" {
+			paths = opPaths(req.Ops)
+		}
+		s.announce(run.draft, res.Commit, paths)
 		return nil, nil
 	case backend.StatusMoved:
 		return &publishOutcome{Status: statusMoved, Draft: run.draft, Head: res.Head}, nil

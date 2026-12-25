@@ -87,6 +87,16 @@ type server struct {
 	// signs is what the signature handlers need besides the repository.
 	signs signing
 
+	// publish emits an ephemeral event (see events.go). main sets p.Publish;
+	// nil publishes nothing.
+	publish func(ctx context.Context, eventType string, payload any) error
+
+	// reloadMu makes reloads take turns, so an older listing never replaces a
+	// newer one that has already been announced. It guards head.
+	reloadMu sync.Mutex
+	// head is the commit the served pages were listed at, "" without commits.
+	head string
+
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
 	root   []*wikitree.PageNode
@@ -108,8 +118,32 @@ type server struct {
 // the swap it kicks off async search indexing for changed or removed pages;
 // a failed index or delete un-records that page's hash so the next reload
 // retries it.
+//
+// When the served pages or the branch's commit differ from before, or this is
+// the first successful load, it then announces wiki.changed for trunk. A
+// failed reload changes and announces nothing.
 func (s *server) reload() error {
+	head, paths, changed, err := s.rebuild()
+	if changed {
+		s.announce("", head, paths)
+	}
+	return err
+}
+
+// rebuild is reload without the announcement. It reports the commit served,
+// the paths of the pages that changed (none on the first load) and whether
+// anything did.
+func (s *server) rebuild() (head string, paths []string, changed bool, err error) {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	ctx := context.Background()
+
+	// Read before the listing: what is served is then at least this commit.
+	if v, ok := backend.As[backend.Versions](s.src, backend.CapVersions); ok {
+		if h, herr := v.Head(ctx); herr == nil {
+			head = h
+		}
+	}
 
 	files, err := s.src.List(ctx)
 	if err != nil {
@@ -119,14 +153,14 @@ func (s *server) reload() error {
 			s.loadErr = err
 		}
 		s.mu.Unlock()
-		return err
+		return "", nil, false, err
 	}
 
 	// Index the currently-loaded pages by path so unchanged files can be
 	// reused. A blank version (backends that report none) never matches, so
 	// those files always re-read.
 	s.mu.RLock()
-	prev := s.pages
+	prev, first := s.pages, !s.loaded
 	s.mu.RUnlock()
 	prevByPath := make(map[string]*wikitree.Page, len(prev))
 	for _, p := range prev {
@@ -159,7 +193,12 @@ func (s *server) reload() error {
 	}
 
 	s.swap(newPages)
-	return nil
+	if !first {
+		paths = changedPaths(prev, newPages)
+	}
+	changed = first || len(paths) > 0 || head != s.head
+	s.head = head
+	return head, paths, changed, nil
 }
 
 // buildWorktreePages loads and parses every page visible in a draft

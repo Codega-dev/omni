@@ -532,6 +532,7 @@ func (s *server) draftAssign(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
 		}
 		if res.Status == backend.MetaWritten {
+			s.announce(draft, "", nil)
 			return []byte(`{"ok":true}`), nil
 		}
 	}
@@ -565,6 +566,7 @@ func (s *server) draftCreate(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("wiki: create draft: %w", err)
 	}
+	s.announce(d.ID, "", nil)
 	return json.Marshal(struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
@@ -681,6 +683,7 @@ func (s *server) draftComment(ctx context.Context, body []byte) ([]byte, error) 
 	if res.Status != backend.MetaWritten {
 		return nil, fmt.Errorf("wiki: write comment: the git plugin answered %q", res.Status)
 	}
+	s.announce(draft, "", nil)
 	return []byte(`{"ok":true}`), nil
 }
 
@@ -877,6 +880,7 @@ func (s *server) moveLegacyComments(ctx context.Context, draft string) error {
 		}
 		switch res.Status {
 		case backend.StatusCommitted:
+			s.announce(draft, res.Commit, []string{draftCommentsPath(draft)})
 			return nil
 		case backend.StatusStale, backend.StatusMoved:
 			continue // changed or already removed: read it again

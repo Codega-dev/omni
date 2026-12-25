@@ -3,6 +3,8 @@
 # wikisignatures, granted by schema approval.
 subscribe files
 subscribe channel:git.changed
+# Publishes wiki.changed; its schema fragment (wiki.dsl) declares the channel.
+write channel:wiki.changed
 invoke handler:git.ls
 invoke handler:git.read
 invoke handler:git.commit
