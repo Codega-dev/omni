@@ -171,8 +171,9 @@ func TestApply_ServerDecides(t *testing.T) {
 // so a merge of old and new copies always ends with the new one.
 func TestApply_LaterEvenWithinASecond(t *testing.T) {
 	cur := rv(t, `"comments":[{"id":"c","anchor":{"block":"doc"},"author":"ana","at":1000,"text":"0","open":true,"replies":[{"id":"r","author":"ana","at":1000,"text":"0"}],"updated":1000}],"suggestions":[{"id":"s","kind":"ins","anchor":{"block":"b"},"text":"0","by":"ana","at":1000,"updated":1000}]`)
-	for i := range 5 {
-		text := fmt.Sprint(i + 1)
+	// The texts go up and then down: on a tie the merge takes the copy that sorts
+	// last, which would hide a time that did not move in one direction.
+	for _, text := range []string{"1", "2", "3", "2", "1"} {
 		next := apply(t, change(t, "ana", true, `"comments":[{"id":"c","anchor":{"block":"doc"},"text":"`+text+`","open":true,"replies":[{"id":"r","text":"`+text+`"}]}],"suggestions":[{"id":"s","kind":"ins","anchor":{"block":"b"},"text":"`+text+`"}]`), cur)
 		for _, m := range []editors.Review{editors.MergeReview(cur, next), editors.MergeReview(next, cur)} {
 			if c := thread(t, m, "c"); c.Text != text || c.Replies[0].Text != text || suggestion(t, m, "s").Text != text {

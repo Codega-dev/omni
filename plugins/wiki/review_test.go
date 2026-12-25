@@ -826,6 +826,67 @@ func TestGate_Suggestions(t *testing.T) {
 	}
 }
 
+// settleSeen is a store that closes seen when a publish has taken its first look
+// at the suggestions, which the read of its record follows.
+type settleSeen struct {
+	*wtView
+	once *sync.Once
+	seen chan struct{}
+}
+
+func (st settleSeen) ReadMeta(ctx context.Context, draft string, pick backend.MetaPick) (backend.MetaState, error) {
+	if slices.Contains(pick.Names, publishFile) {
+		st.once.Do(func() { close(st.seen) })
+	}
+	return st.wtView.ReadMeta(ctx, draft, pick)
+}
+
+// reviewTurnTaken reports whether anyone holds a turn for review writes.
+func (s *server) reviewTurnTaken() bool {
+	for i := range s.reviewMu {
+		if !s.reviewMu[i].TryLock() {
+			return true
+		}
+		s.reviewMu[i].Unlock()
+	}
+	return false
+}
+
+// TestGate_WaitsForTheReviewsOfASave: a save has committed its pages and is
+// writing the suggestion it brought when the draft is published. The publish has
+// already looked once and seen none. Its last look waits for the write, so it is
+// refused and the draft, with the suggestion, stays.
+func TestGate_WaitsForTheReviewsOfASave(t *testing.T) {
+	g := newRevRig(t)
+	store := settleSeen{wtView: g.repo.at(""), once: &sync.Once{}, seen: make(chan struct{})}
+	g.s.src = store
+	var out publishOutcome
+	var pubErr error
+	done := make(chan struct{})
+	pub := func() {
+		defer close(done)
+		pubErr = call(as(ana), g.s.draftPublish, map[string]any{"draft": "d", "statuses": true}, &out)
+	}
+	g.repo.beforeMetaWrite = func() bool {
+		if !g.s.reviewTurnTaken() {
+			t.Error("a save writes its reviews without holding the draft's turn")
+			pub() // nothing is in its way: let it do its worst before the write
+			return false
+		}
+		go pub()
+		<-store.seen // it has looked once, and can only wait for this write now
+		return false
+	}
+	saved := g.save(t, cam, map[string]any{"files": []any{file("a.md", page("A", "two"), map[string]any{"review": suggests(jInsert("s1", "x", camID))})}})
+	<-done
+	if saved.ReviewError != "" || saved.Reviews["a.md"].ids() != "s1" {
+		t.Errorf("save: %+v", saved)
+	}
+	if pubErr != nil || out.Status != statusUnresolved || len(g.repo.published) != 0 || g.repo.drafts["d"] == nil {
+		t.Errorf("the publish passed a save's unwritten suggestion: %+v, %v", out, pubErr)
+	}
+}
+
 // headHook runs hook whenever the validation asks for a commit.
 type headHook struct {
 	wtVal
