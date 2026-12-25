@@ -314,6 +314,44 @@ func TestOwnerChangeNeedsThePersonByHand(t *testing.T) {
 	}
 }
 
+func TestCreateNamingAnotherOwnerNeedsChangeOwner(t *testing.T) {
+	eng := allowActions(t, []string{"write bugs"}, nil)
+	s, _ := ticketPermSchema(t)
+	ds := &stubSource{rows: map[string][]map[string]any{"Bugs": {}, "TicketLog": {}}}
+	h := NewHooks()
+	RegisterBuiltinHooks(s, ds, h)
+	RegisterPermissionHooks(h, eng, nil, nil, ds, s)
+	bugs := s.Tables["Bugs"]
+	ctx := ticketCtx("u9", "human")
+
+	// No owner: the create passes and the caller becomes the owner.
+	in := map[string]any{"title": "x"}
+	if err := h.RunBeforeCreate(ctx, bugs, in); err != nil {
+		t.Fatalf("create with no owner: %v", err)
+	}
+	if in["owner_user_id"] != "u9" {
+		t.Errorf("no-owner create owner_user_id = %v, want u9", in["owner_user_id"])
+	}
+	// Naming themself passes.
+	if err := h.RunBeforeCreate(ctx, bugs, map[string]any{"title": "x", "owner_user_id": "u9"}); err != nil {
+		t.Errorf("create naming themself: %v", err)
+	}
+	// Naming another user without change_owner is refused.
+	err := h.RunBeforeCreate(ctx, bugs, map[string]any{"title": "x", "owner_user_id": "u2"})
+	if err == nil || !strings.Contains(err.Error(), "naming another person as the owner needs the change_owner permission") {
+		t.Errorf("create naming another user: err = %v, want the change_owner refusal", err)
+	}
+
+	// A plugin holding change_owner on the kind may name another user.
+	eng2 := allowActions(t, []string{"write bugs", "change_owner bugs"}, nil)
+	h2 := NewHooks()
+	RegisterBuiltinHooks(s, ds, h2)
+	RegisterPermissionHooks(h2, eng2, nil, nil, ds, s)
+	if err := h2.RunBeforeCreate(ticketCtx("plugin-mci", "plugin"), bugs, map[string]any{"title": "x", "owner_user_id": "u2"}); err != nil {
+		t.Errorf("plugin with change_owner naming another user: %v", err)
+	}
+}
+
 func TestRolePermissionActionValidation(t *testing.T) {
 	eng := allowActions(t, []string{"write rolepermissions"}, nil)
 	h := NewHooks()

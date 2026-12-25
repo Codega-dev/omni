@@ -36,7 +36,31 @@ func RegisterPermissionHooks(h *Hooks, eng *permissions.Engine, rec *auditRecord
 		return authorize(ctx, eng, rec, "read", t.Name)
 	})
 	h.BeforeCreate(AllTables, func(ctx context.Context, t ir.TableDef, values map[string]any) error {
-		return authorizeWrite(ctx, eng, rec, scope, "write", t.Name, nil, values)
+		if err := authorizeWrite(ctx, eng, rec, scope, "write", t.Name, nil, values); err != nil {
+			return err
+		}
+		// Naming another person as a ticket's owner at creation needs
+		// change_owner on the kind, at the ticket's group, for every
+		// caller. A create with no owner, or with the caller as owner,
+		// needs nothing new: the owner auto-fill stamps the caller.
+		if !isTicketUpdateTable(t) {
+			return nil
+		}
+		owner, present := values["owner_user_id"]
+		if !present || owner == nil {
+			return nil
+		}
+		ownerID := canonicalTicketValue(owner)
+		if ownerID == "" {
+			return nil
+		}
+		if u, ok := auth.UserFromContext(ctx); ok && ownerID == u.ID {
+			return nil
+		}
+		if err := authorizeWrite(ctx, eng, rec, scope, permissions.ActionChangeOwner, t.Name, nil, values); err != nil {
+			return fmt.Errorf("%s: naming another person as the owner needs the change_owner permission", t.Name)
+		}
+		return nil
 	})
 	h.BeforeUpdate(AllTables, func(ctx context.Context, t ir.TableDef, id any, values map[string]any) error {
 		// Ticket updates authorize per changed column (transition /
