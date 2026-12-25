@@ -492,6 +492,54 @@ func (s writeScope) pathsOf(ctx context.Context, groups []*string) ([]string, er
 	return paths, nil
 }
 
+// explainAnchoredAt returns the target path POST /access/explain
+// authorizes a request for (resource, action) at for a row in groupID,
+// or "" when the question is authorized anywhere. It derives the
+// answer from TargetPaths — the same classification the write gate
+// uses — so the two cannot drift: reads, subscribes and invokes
+// never anchor; a write anchors only where TargetPaths names a path
+// for a row in the group. The schema and shared-filter
+// pseudo-resources anchor at the group like their write gates do.
+func explainAnchoredAt(ctx context.Context, s writeScope, groupID, groupPath, resource, action string) (string, error) {
+	switch action {
+	case "read", "subscribe", "invoke":
+		return "", nil
+	case "transition", "assign", "change_owner":
+		// Ticket actions authorize at the ticket's group.
+		return groupPath, nil
+	case "write":
+		switch resource {
+		case "schema", "sharedfilters":
+			return groupPath, nil
+		}
+	}
+	if groupID == "" {
+		return "", nil
+	}
+	// The write gate calls TargetPaths with the row's group_id;
+	// explain has only the group, so it names that group and reads
+	// the classification off the result: a root-anchored table
+	// answers rootGroupPath, a group-anchored table answers the
+	// group's own path, and an unanchored table answers empty.
+	// Some tables refuse on a create that names no row (grouproles
+	// checks, groups checks); those refusals mean "not anchored
+	// here", not an error for the explain answer.
+	paths, err := s.TargetPaths(ctx, resource, nil, map[string]any{"group_id": groupID})
+	if err != nil {
+		// A personal group named in group_id is refused by
+		// TargetPaths for memberships/grouproles: the explain
+		// question still has an anchor, the group itself.
+		if strings.Contains(err.Error(), "personal group") {
+			return groupPath, nil
+		}
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
+}
+
 // parentPath is the ltree parent of p; a top-level path's parent is the
 // root group, since only the root may create a new tree.
 func parentPath(p string) string {
