@@ -222,10 +222,10 @@ func (c *accessDecisionCache) cachedTargetPaths(ctx context.Context, scope Write
 
 // storedGroupID returns the group a write anchors at for the
 // anchor cache key: the patch's group_id when the patch sets one,
-// else the stored row's group_id. It does not read the row — the
-// decision reads it for conditional rules — so a nil return means
-// the anchor is not cached for this row.
-func storedGroupID(_ DataSource, _ ir.TableDef, _ any, values map[string]any) any {
+// else nil. It does not read the stored row — the decision reads
+// it for conditional rules — so a nil return means the anchor is
+// not cached for this row.
+func storedGroupID(values map[string]any) any {
 	if g, ok := values["group_id"]; ok && g != nil {
 		return g
 	}
@@ -253,7 +253,7 @@ func (c *accessDecisionCache) authorizeWriteForRow(ctx context.Context, eng *per
 }
 
 func (c *accessDecisionCache) authorizeWrite(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, action, kind string, id any, values map[string]any) (bool, error) {
-	return c.authorizeWriteWithGroup(ctx, eng, scope, ds, t, action, kind, id, values, storedGroupID(ds, t, id, values))
+	return c.authorizeWriteWithGroup(ctx, eng, scope, ds, t, action, kind, id, values, storedGroupID(values))
 }
 
 func (c *accessDecisionCache) authorizeWriteWithGroup(ctx context.Context, eng *permissions.Engine, scope WriteScope, ds DataSource, t ir.TableDef, action, kind string, id any, values map[string]any, groupID any) (bool, error) {

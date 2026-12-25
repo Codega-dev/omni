@@ -56,6 +56,13 @@ rows of one group selecting `writable` and `delete` costs a number of
 permission and membership queries that does not grow with the rows when
 no rule is conditional. `moves` may read what a guard needs per row.
 
+The per-request state behind that reuse — the decision cache and the
+group memo — is installed once per GraphQL document on the request's
+context and reached only through it, so sibling rows of one document
+share it and two separate requests never do. A `_access` field resolved
+with no state installed falls back to a fresh state for that row alone:
+correct, just not shared.
+
 Everywhere a row type is returned the field answers for the caller of
 that request: queries, relation and inverse fields, and the rows
 mutations return. Subscription payloads carry row types, but the payload

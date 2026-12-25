@@ -223,7 +223,7 @@ func accessInputFieldNames(t ir.TableDef) []string {
 // errors). The stub source mutates in place, so each case builds a
 // fresh fixture.
 func accessDo(sch graphql.Schema, ctx context.Context, q string) bool {
-	res := graphql.Do(graphql.Params{Schema: sch, RequestString: q, Context: ctx})
+	res := graphql.Do(graphql.Params{Schema: sch, RequestString: q, Context: withAccessState(ctx)})
 	return len(res.Errors) == 0
 }
 
@@ -304,12 +304,12 @@ func accessRows() map[string][]map[string]any {
 }
 
 func accessCtx(id string) context.Context {
-	return auth.WithUser(context.Background(), auth.User{ID: id, Kind: "human"})
+	return withAccessState(auth.WithUser(context.Background(), auth.User{ID: id, Kind: "human"}))
 }
 
 func accessQuery(t *testing.T, sch graphql.Schema, ctx context.Context, q string) *graphql.Result {
 	t.Helper()
-	res := graphql.Do(graphql.Params{Schema: sch, RequestString: q, Context: ctx})
+	res := graphql.Do(graphql.Params{Schema: sch, RequestString: q, Context: withAccessState(ctx)})
 	if len(res.Errors) > 0 {
 		t.Fatalf("query %q: %v", q, res.Errors)
 	}
@@ -358,7 +358,7 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 		}
 		sch, _, _, expanded := accessSchema(t, rowsFn(), eng, scope(rowsFn()))
 		ctx := accessCtx("u1")
-		res := graphql.Do(graphql.Params{Schema: sch, RequestString: query, Context: ctx})
+		res := graphql.Do(graphql.Params{Schema: sch, RequestString: query, Context: withAccessState(ctx)})
 		var acc map[string]any
 		if len(res.Errors) > 0 {
 			// A @personal row owned by another user is hidden by the
@@ -850,7 +850,7 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
-		res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ invoices { id _access { writable delete } } }`, Context: accessCtx("u1")})
+		res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ invoices { id _access { writable delete } } }`, Context: withAccessState(accessCtx("u1"))})
 		if len(res.Errors) > 0 {
 			t.Fatalf("n=%d: %v", n, res.Errors)
 		}
@@ -877,7 +877,7 @@ func TestRowAccess_NotSelectedNoExtraQueries(t *testing.T) {
 		return []permissions.Rule{{Effect: permissions.EffectAllow}}
 	})
 	sch, src, _, _ := accessSchema(t, rows, eng, nil)
-	res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ invoices { id amount } }`, Context: accessCtx("u1")})
+	res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ invoices { id amount } }`, Context: withAccessState(accessCtx("u1"))})
 	if len(res.Errors) > 0 {
 		t.Fatalf("plain query: %v", res.Errors)
 	}
@@ -897,11 +897,9 @@ func TestRowAccess_SubscriptionRefused(t *testing.T) {
 	if subscriptionSelectsAccess(q, "") {
 		t.Errorf("plain subscription flagged as selecting _access")
 	}
-	withAccess := `subscription { invoicesEvents { eventType payload } }`
 	if subscriptionSelectsAccess(`subscription { invoicesEvents { _access { writable } } }`, "") != true {
 		t.Errorf("_access in a subscription not detected")
 	}
-	_ = withAccess
 	if subscriptionSelectsAccess(`query { invoices { _access { writable } } }`, "") {
 		t.Errorf("a query selecting _access flagged as a subscription")
 	}
@@ -934,21 +932,43 @@ table Things {
 }
 
 func TestAccessState_SharedAcrossSiblingRows(t *testing.T) {
-	// Two _access fields resolved from the same parent context
-	// (as two rows of one list) share one accessState, so the
+	// State installed once on the request context is shared by
+	// every row of one document: sibling _access fields deriving
+	// from that context resolve to the same accessState, so the
 	// second row reuses the first row's decision cache.
-	ctx := accessCtx("u1")
-	a := accessCacheFor(ctx)
-	b := accessCacheFor(ctx)
+	req := withAccessState(accessCtx("u1"))
+	if accessStateFrom(req) == nil {
+		t.Fatal("withAccessState installed no state on the request context")
+	}
+	a := accessCacheFor(req)
+	b := accessCacheFor(req)
 	if accessStateFrom(a) == nil || accessStateFrom(b) == nil {
-		t.Fatal("accessCacheFor installed no state")
+		t.Fatal("accessCacheFor dropped the installed state")
 	}
-	if accessStateFrom(a) != accessStateFrom(b) {
-		t.Error("sibling _access fields got different accessState values")
+	if accessStateFrom(a) != accessStateFrom(req) || accessStateFrom(b) != accessStateFrom(req) {
+		t.Error("sibling _access fields got a different accessState from the request context")
 	}
-	// A distinct request context gets a distinct state.
-	c := accessCacheFor(accessCtx("u1"))
-	if accessStateFrom(c) == accessStateFrom(a) {
-		t.Error("distinct request contexts share an accessState")
+	// Installing again on the same context is a no-op: the state
+	// stays the one the document started with.
+	if got := withAccessState(req); accessStateFrom(got) != accessStateFrom(req) {
+		t.Error("reinstalling state on a request replaced it")
+	}
+	// Two separate requests never share state, even for the same
+	// caller: each root context gets its own fresh state.
+	other := withAccessState(accessCtx("u1"))
+	if accessStateFrom(other) == accessStateFrom(req) {
+		t.Error("two separate requests share an accessState")
+	}
+	if accessStateFrom(other) == nil || accessStateFrom(other).cache == nil || accessStateFrom(other).cache == accessStateFrom(req).cache {
+		t.Error("separate request state is not a fresh cache")
+	}
+	// With no state installed, a row falls back to a fresh state
+	// of its own, correct but not shared with any sibling.
+	fresh := accessCacheFor(accessCtx("u1"))
+	if accessStateFrom(fresh) == nil {
+		t.Fatal("accessCacheFor installed no fallback state")
+	}
+	if accessStateFrom(fresh) == accessStateFrom(req) || accessStateFrom(fresh) == accessStateFrom(other) {
+		t.Error("fallback state is shared with a request state")
 	}
 }
