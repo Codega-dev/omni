@@ -25,9 +25,10 @@ import (
 //     is not in the user's Visible set; if no group_id is supplied and
 //     the user holds exactly one Direct membership, that group is
 //     filled in.
-//   - BeforeDelete: looks up the row first and rejects if the user
-//     can't see it. This blocks "delete by ID" exfiltration where
-//     the caller doesn't know the row but learns by deletion.
+//   - BeforeDelete: a no-op at this seam. The resolver's
+//     scopeHidden gate runs the permission hooks as for a missing
+//     id before answering as one, so a hidden row is
+//     indistinguishable from a nonexistent id.
 //
 // Hooks registered here fire before the permission-engine hooks but
 // after the validation built-ins, matching the order in engine.New.
@@ -113,9 +114,10 @@ func registerScopeEnforcement(t ir.TableDef, h *Hooks, resolver GroupResolver) {
 	h.BeforeUpdate(tableName, func(ctx context.Context, _ ir.TableDef, _ any, input map[string]any) error {
 		gid, present := input["group_id"]
 		if !present {
-			// Update isn't moving the row; the AfterRead on the
-			// followup will gate visibility. Letting it through here
-			// keeps the path single-pass.
+			// Update isn't moving the row; the stored row's visibility
+			// is gated by the resolver's scopeHidden pre-check, which
+			// runs the permission hooks as for a missing id before
+			// answering as one.
 			return nil
 		}
 		set, err := resolver(ctx)
@@ -130,9 +132,11 @@ func registerScopeEnforcement(t ir.TableDef, h *Hooks, resolver GroupResolver) {
 	})
 
 	h.BeforeDelete(tableName, func(ctx context.Context, t ir.TableDef, id any) error {
-		// Resolving via BeforeDelete avoids leaking row-existence
-		// info — a row outside the caller's groups looks
-		// indistinguishable from a row that doesn't exist.
+		// The stored row's visibility is gated by the resolver's
+		// scopeHidden pre-check, which runs the permission hooks as
+		// for a missing id before answering as one — a row outside
+		// the caller's groups is indistinguishable from one that
+		// doesn't exist.
 		return nil
 	})
 }

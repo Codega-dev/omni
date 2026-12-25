@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
-	"example.com/omni/internal/auth"
 )
 
 // rootGroupPath is the ltree path of the "system" group bootstrap seeds
@@ -142,27 +140,25 @@ func (s writeScope) TargetPaths(ctx context.Context, table string, id any, value
 		}
 		return s.groupPaths(ctx, id, values)
 	}
-	// A caller bound to a group acts only inside it. The permission
-	// engine's bound check applies to a write only when the write is
-	// authorized at the row's group, so for a bound caller a write that
-	// names a group — the row's own group on update or delete, a
-	// requested group_id on create — is anchored there when the table
-	// carries a group_id column: a write to a row outside the bound is
-	// refused even when a grant held elsewhere reaches the table.
-	// Permission hooks run before the scoped hooks, so a create naming
-	// no group is left to the table-level check: the scoped fill that
-	// runs afterwards can only fill the caller's bound group or refuse.
-	// Unbound callers keep the table-level check alone, as before.
-	if u, ok := auth.UserFromContext(ctx); ok && u.GroupBound != "" {
-		gid, _ := values["group_id"].(string)
-		if id != nil || gid != "" {
-			has, err := s.hasGroupColumn(ctx, table)
-			if err != nil {
-				return nil, err
-			}
-			if has {
-				return s.groupColumnPaths(ctx, table, id, values)
-			}
+	// A write that names a group — the row's own group on update or
+	// delete, a requested group_id on create — is anchored at that
+	// group for every caller when the table carries a group_id column:
+	// only a grant held in the row's group, in a group above it, or in
+	// the root group allows the write. The permission engine's bound
+	// check also applies to a bound caller only when the write is
+	// authorized at the row's group, so anchoring here is what keeps a
+	// bound caller inside its bound. Permission hooks run before the
+	// scoped hooks, so a create naming no group is left to the
+	// table-level check: the scoped fill that runs afterwards can only
+	// fill the caller's own group or refuse.
+	gid, _ := values["group_id"].(string)
+	if id != nil || gid != "" {
+		has, err := s.hasGroupColumn(ctx, table)
+		if err != nil {
+			return nil, err
+		}
+		if has {
+			return s.groupColumnPaths(ctx, table, id, values)
 		}
 	}
 	return nil, nil
@@ -188,7 +184,8 @@ func (s writeScope) hasGroupColumn(ctx context.Context, table string) (bool, err
 
 // groupColumnPaths anchors a row by its group_id: the existing row's group
 // on update or delete, and the requested group when the write sets one. A
-// NULL group (a global signup rule) anchors at the root.
+// missing stored row adds no anchor (the table-level check decides), while
+// a NULL group on a stored row (a global signup rule) anchors at the root.
 func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error) {
 	if table == "memberships" || table == "grouproles" {
 		if id != nil {
@@ -212,12 +209,19 @@ func (s writeScope) groupColumnPaths(ctx context.Context, table string, id any, 
 		// table comes from the switch above or the bound-caller branch,
 		// never from a request.
 		var g *string
-		if err := s.db.QueryRow(ctx,
+		err := s.db.QueryRow(ctx,
 			fmt.Sprintf(`SELECT group_id::text FROM %s WHERE id = $1::uuid`, table),
-			fmt.Sprint(id)).Scan(&g); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			fmt.Sprint(id)).Scan(&g)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("anchor %s write: %w", table, err)
 		}
-		groups = append(groups, g)
+		// A missing stored row adds no anchor: the write goes to the
+		// table-level check, exactly as an id that does not exist should.
+		// Anchoring at root (via a nil group) would leak existence to a
+		// caller whose grant is only in a sibling group.
+		if err == nil {
+			groups = append(groups, g)
+		}
 	}
 	if v, ok := values["group_id"]; ok {
 		groups = append(groups, stringOrNil(v))

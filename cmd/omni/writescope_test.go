@@ -253,7 +253,7 @@ func TestWriteScopeTargetPaths(t *testing.T) {
 		{"re-parenting a group needs both places", "groups", "g-team", map[string]any{"path": "system.other.team"}, []string{"system.acme.team", "system.other"}},
 		{"a new top-level tree is a root decision", "groups", nil, map[string]any{"path": "neworg"}, []string{"system"}},
 		{"an unplaced new group is not anchored yet", "groups", nil, map[string]any{"name": "x"}, nil},
-		{"ordinary tables are not anchored", "tickets", nil, map[string]any{}, nil},
+		{"a create naming no group is not anchored", "tickets", nil, map[string]any{}, nil},
 	}
 	for _, c := range cases {
 		got, err := s.TargetPaths(ctx, c.table, c.id, c.values)
@@ -273,8 +273,10 @@ func TestWriteScopeTargetPaths(t *testing.T) {
 // it when the table carries a group_id column, even when the table is
 // outside the fixed switch. A create naming no group is left to the table-
 // level check: the scoped fill that runs afterwards can only fill the
-// caller's bound group or refuse. Unbound callers keep the table-level
-// check alone.
+// caller's bound group or refuse. Every caller is now anchored at the
+// row's group when the table carries a group_id column, so an unbound
+// caller's write is anchored too; only a create naming no group keeps the
+// table-level check alone (the scoped fill picks the caller's own group).
 func TestWriteScopeAnchorsBoundCallerWrites(t *testing.T) {
 	s := testScope()
 	sc := s.db.(*scopeDB)
@@ -294,8 +296,15 @@ func TestWriteScopeAnchorsBoundCallerWrites(t *testing.T) {
 		{"a bound delete anchors at the row's group", boundCtx, "tickets", "t-acme", nil, []string{"system.acme"}},
 		{"a bound create anchors at the requested group", boundCtx, "tickets", nil, map[string]any{"group_id": "g-team"}, []string{"system.acme.team"}},
 		{"a bound create naming no group is left to the scoped fill", boundCtx, "tickets", nil, map[string]any{"name": "x"}, nil},
-		{"an unbound caller's write is not anchored", context.Background(), "tickets", "t-other", map[string]any{"status": "x"}, nil},
+		{"an unbound caller's write anchors at the row's group", context.Background(), "tickets", "t-other", map[string]any{"status": "x"}, []string{"system.other"}},
 		{"a table without a group_id column is not anchored", boundCtx, "profiles", "p-1", nil, nil},
+		// A missing stored row adds no anchor (Epic 1187.2): update and
+		// delete of a nonexistent id go to the table-level check, not
+		// root. An existing row in B still anchors at B's path.
+		{"update of a missing id on a group-column table adds no anchor", boundCtx, "tickets", "no-such-id", map[string]any{"status": "x"}, nil},
+		{"delete of a missing id on a group-column table adds no anchor", boundCtx, "tickets", "no-such-id", nil, nil},
+		{"an existing row in B still anchors at B's path", boundCtx, "tickets", "t-other", map[string]any{"status": "x"}, []string{"system.other"}},
+		{"update of a missing id naming a group anchors only at the named group", boundCtx, "tickets", "no-such-id", map[string]any{"group_id": "g-team"}, []string{"system.acme.team"}},
 	}
 	for _, c := range cases {
 		got, err := s.TargetPaths(c.ctx, c.table, c.id, c.values)
