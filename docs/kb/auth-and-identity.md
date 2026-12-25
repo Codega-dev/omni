@@ -518,6 +518,9 @@ So a fresh install goes: install the RPM, start the server, run the
 command, sign in. Whoever can run the command can already read and write
 the database, so it adds no new trust — and a sign-in method (an identity
 provider connection) must be configured for the operator to sign in.
+With the auth plugin, the very first sign-in also needs that plugin's
+access request approved: see
+[Deployment](deployment.md#when-the-first-sign-in-answers-internal-error).
 
 An operator's account is as strong as the weakest sign-in method enabled
 for that address: an email one-time-code connection, or an identity

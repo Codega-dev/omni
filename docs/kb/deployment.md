@@ -295,6 +295,35 @@ every admin has lost access. See
 in each case, and why an operator's account is as strong as the weakest
 sign-in method enabled for that address.
 
+### When the first sign-in answers "internal error"
+
+On a new box whose sign-in comes from the auth plugin, it does. The plugin may not
+read or create accounts until its access request is approved, approving takes a
+signed-in person, and nobody can sign in. The server's log says `auth.resolve: …
+not authorized to read OAuthIdentities`. Until that is changed, the host makes the
+first approver. Every command runs as above, with `sudo -u omni-app /usr/bin/omni`:
+
+1. `omni admin grant --email you@yourdomain`, for your own later sign-in.
+2. `omni service-account --email setup@localhost --group system --role system_admin`
+   prints a key. A service account may not approve requests; it is needed only to
+   make a person: with its key, `POST /query` with
+   `mutation { createUsers(input: {email: "first@yourdomain"}) { id } }`.
+3. `omni admin grant --email first@yourdomain`, then
+   `omni apikey --email first@yourdomain`, which prints that person's key.
+4. With that key, approve the auth plugin. Read its row and its request:
+   `{ plugins { name proposedSchema } accessRequests { id title state { name } } groupRoles { id name } }`.
+   Then `POST /schema/apply {"fragment": "auth", "dsl": <its proposedSchema>}` and
+   `POST /accessrequests/approve {"id": <"Plugin auth needs permissions">, "mode": "extend_role", "role_id": <the role plugin:auth>}`.
+5. Sign in as yourself, and disable both helpers:
+   `mutation { updateUsers(id: "…", input: {disabled: true}) { id } }`.
+
+Do not use your own address for `first@yourdomain`. An account made this way is
+linked to no identity, and the auth plugin never links a member of the root group by
+email, so you could not sign in to it.
+
+Every other plugin is approved the same way, from your own account. `TestWikiE2E`
+(`cmd/omni/wikie2e_setup_test.go`) runs these steps on an empty database.
+
 ## systemd: the target and the units
 
 `omni.target` is the single enable point. Enabling it pulls in only the
