@@ -70,8 +70,10 @@
 // parses — loaded directly by garnish's folder loader and served over
 // wiki.views.describe elsewhere.
 //
-// Saves and drafts require WIKI_BACKEND=git; on the server backend they
-// report an error. A save with no draft forks one off the default branch
+// What a handler can do is what the store declares (backend.Capability,
+// logged at startup). Saves and drafts need the git backend's; on the server
+// backend, a Reader only, they answer an error naming the capability. A save
+// with no draft forks one off the default branch
 // and answers its id — the caller rides it for subsequent saves.
 //
 // Configuration comes from /etc/omni/wiki-plugin.ini (production) or
@@ -196,11 +198,12 @@ func main() {
 		return
 	}
 
-	// Build ContentSource
-	src, err := buildSource(creds, cfg)
+	// Build the store, and what opens it at a draft.
+	src, at, err := buildSource(creds, cfg)
 	if err != nil {
 		log.Fatalf("wiki plugin: %v", err)
 	}
+	log.Printf("wiki plugin: store capabilities: %v", src.Capabilities())
 
 	// Optional search indexing; "-" disables it.
 	var sc *searchClient
@@ -214,22 +217,9 @@ func main() {
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.
 	srv.callerBearer = p.Client.Bearer
-	if cfg.Backend == "git" {
-		endpoint, apiKey := creds.Endpoint, creds.APIKey
-		srv.gitAt = func(worktree string) (draftStore, error) {
-			return backend.NewGitContentSource(endpoint, apiKey, worktree)
-		}
-		gitSrc, err := backend.NewGitContentSource(endpoint, apiKey, "")
-		if err != nil {
-			log.Fatalf("wiki plugin: %v", err)
-		}
-		srv.imgGit = gitSrc
-		srv.val = validate.NewEngine(gitValidateSource{endpoint: endpoint, apiKey: apiKey}, validate.WithSchema(validateSchema()))
-		gate, ok := src.(*backend.GitContentSource)
-		if !ok {
-			log.Fatalf("wiki plugin: the git backend built a %T", src)
-		}
-		srv.gate = gate
+	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
+		srv.gitAt = at
+		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()))
 		mail, err := newCommsMailer(p.Client)
 		if err != nil {
 			log.Fatalf("wiki plugin: %v", err)
@@ -368,15 +358,31 @@ func (s *server) handlers() []namedHandler {
 // the git plugin's publisher.
 const gitChangedEvent = "git.changed"
 
-func buildSource(creds plugin.Credentials, cfg Config) (backend.ContentSource, error) {
+// buildSource builds the configured store, the one place a concrete store is
+// made. at opens the same backend bound to a draft's worktree, and is nil for a
+// backend without drafts.
+func buildSource(creds plugin.Credentials, cfg Config) (src backend.Store, at func(worktree string) (backend.Store, error), err error) {
 	switch cfg.Backend {
 	case "server":
-		return backend.NewServerContentSource(creds.Endpoint, creds.APIKey), nil
+		return backend.NewServerContentSource(creds.Endpoint, creds.APIKey), nil, nil
 	case "git":
-		return backend.NewGitContentSource(creds.Endpoint, creds.APIKey, cfg.GitWorktree)
+		at = gitOpener(creds.Endpoint, creds.APIKey)
+		src, err = at(cfg.GitWorktree)
+		return src, at, err
 	default:
 		// main rejects an unknown backend before it gets here, and
 		// reports it as a configuration fault rather than exiting.
-		return nil, fmt.Errorf("unknown WIKI_BACKEND %q (server or git)", cfg.Backend)
+		return nil, nil, fmt.Errorf("unknown WIKI_BACKEND %q (server or git)", cfg.Backend)
+	}
+}
+
+// gitOpener opens the git backend bound to a worktree ("" = trunk).
+func gitOpener(endpoint, apiKey string) func(worktree string) (backend.Store, error) {
+	return func(worktree string) (backend.Store, error) {
+		src, err := backend.NewGitContentSource(endpoint, apiKey, worktree)
+		if err != nil {
+			return nil, err // never a typed nil
+		}
+		return src, nil
 	}
 }

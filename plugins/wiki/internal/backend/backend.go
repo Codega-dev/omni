@@ -1,5 +1,5 @@
-// Package backend defines the ContentSource interface that the wiki plugin uses
-// to read and write markdown files, and to manage draft/publish lifecycles.
+// Package backend defines the stores the wiki plugin reads and writes markdown
+// files through: Store, and one interface per optional capability.
 //
 // **invariant:** none — see individual exported symbols.
 package backend
@@ -8,14 +8,10 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // a git blob id is a SHA-1 by definition, not a security hash
 	"encoding/hex"
-	"errors"
+	"slices"
 	"strconv"
 	"time"
 )
-
-// ErrNotSupported is returned by methods that the backend does not implement
-// (e.g. write and draft operations on the read-only git backend).
-var ErrNotSupported = errors.New("backend: operation not supported")
 
 // FileMeta describes a single file returned by List.
 type FileMeta struct {
@@ -37,45 +33,58 @@ type Draft struct {
 	Pages []string // slugs of pages touched on this draft
 }
 
-// ContentSource abstracts over a versioned file store.
+// Capability names one optional part of a store. A store declares the ones it
+// has, and a caller reaches the matching interface only through As.
+type Capability string
+
+// The capabilities, each with the interface it stands for.
+const (
+	CapReader     Capability = "reader"      // Reader
+	CapVersions   Capability = "versions"    // Versions
+	CapCommit     Capability = "commit"      // Committer
+	CapDrafts     Capability = "drafts"      // Drafter
+	CapPublish    Capability = "publish"     // Publisher
+	CapDraftFiles Capability = "draft_files" // DraftFiles
+	CapBlobs      Capability = "blobs"       // Blobs
+)
+
+// Store is a file store the wiki reads pages from, plus the list of what else
+// it can do.
 //
-// Read operations (List + Read) are used in the initial implementation.
-// Write and draft operations are defined now for interface stability; a
-// backend that does not support them should return ErrNotSupported.
+// **invariant:** Capabilities includes CapReader, never changes over a store's
+// life, and names a capability only if the store implements its interface
+// (TestStoresImplementWhatTheyDeclare).
+type Store interface {
+	Reader
+	// Capabilities lists what the store can do.
+	Capabilities() []Capability
+}
+
+// As returns s as T only when s declares c and implements T. A nil s has no
+// capability.
+func As[T any](s Store, c Capability) (T, bool) {
+	var none T
+	if s == nil || !slices.Contains(s.Capabilities(), c) {
+		return none, false
+	}
+	t, ok := s.(T)
+	return t, ok
+}
+
+// Reader lists and reads the current files. Every store is one.
 //
 // **invariant:** List returns only .md files; callers may assume all
 // paths end with ".md".
-type ContentSource interface {
+type Reader interface {
 	// List enumerates all .md files reachable from the root of this source.
 	List(ctx context.Context) ([]FileMeta, error)
 
 	// Read returns the raw bytes of the file at path (as returned by List).
 	Read(ctx context.Context, path string) ([]byte, error)
+}
 
-	// Write creates or overwrites path with content, committing with message.
-	// worktree selects the draft to write into ("" = the default branch,
-	// which forks a new draft on first write). It returns the worktree id
-	// the content landed in — possibly newly forked — so the caller rides
-	// it for subsequent writes to the same draft.
-	Write(ctx context.Context, worktree, path string, content []byte, message string) (string, error)
-
-	// Delete removes path from the source.
-	Delete(ctx context.Context, path string) error
-
-	// Draft lifecycle — on the git backend these map to branch operations.
-
-	// ListDrafts returns all open drafts visible to the caller.
-	ListDrafts(ctx context.Context) ([]Draft, error)
-
-	// CreateDraft opens a new draft (branch) with the given human name.
-	CreateDraft(ctx context.Context, name string) (Draft, error)
-
-	// Publishing is not here: it is GitContentSource.Publish, which the
-	// wiki's publish gate calls with the commits it validated.
-
-	// DiscardDraft deletes the draft branch without merging.
-	DiscardDraft(ctx context.Context, draftID string) error
-
+// Versions reads a store that keeps commits.
+type Versions interface {
 	// Head returns the commit this source's worktree is at now.
 	Head(ctx context.Context) (string, error)
 
@@ -84,15 +93,72 @@ type ContentSource interface {
 	// client gets the base of a three-way merge.
 	ReadVersion(ctx context.Context, version string) ([]byte, error)
 
-	// Commit applies several writes and removes as one atomic commit and one
-	// push. Stale bases, a moved head and refused drafts are answers in the
-	// result's Status, not errors. Backends without drafts return
-	// ErrNotSupported.
-	Commit(ctx context.Context, req CommitRequest) (CommitResult, error)
-
 	// History returns a path's commits with per-commit diffs, newest
 	// first. worktree scopes the read to a draft; limit caps the entries.
 	History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error)
+}
+
+// Committer writes to a store.
+type Committer interface {
+	// Commit applies several writes and removes as one atomic commit and one
+	// push. Stale bases, a moved head and refused drafts are answers in the
+	// result's Status, not errors.
+	Commit(ctx context.Context, req CommitRequest) (CommitResult, error)
+}
+
+// Drafter is the lifecycle of drafts, on the git backend branches.
+type Drafter interface {
+	// Drafts lists every draft with its details.
+	Drafts(ctx context.Context) ([]DraftRow, error)
+
+	// CreateDraft opens a new draft (branch) with the given human name.
+	CreateDraft(ctx context.Context, name string) (Draft, error)
+
+	// DiscardDraft deletes the draft branch without merging.
+	DiscardDraft(ctx context.Context, draftID string) error
+
+	// Changes lists a draft's own changes since its merge base with trunk.
+	Changes(ctx context.Context, draft string) (Changes, error)
+}
+
+// Publisher lands drafts on trunk.
+type Publisher interface {
+	// Publish lands the draft, only at the commits the caller validated.
+	Publish(ctx context.Context, req PublishRequest) (PublishResult, error)
+}
+
+// DraftFiles is what a draft carries beside its pages and never publishes: its
+// details, comments and records.
+type DraftFiles interface {
+	// ReadMeta reads every file of a draft's details.
+	ReadMeta(ctx context.Context, draft string) (MetaState, error)
+
+	// WriteMeta applies ops to a draft's details; with base set, only if they
+	// are still at that version.
+	WriteMeta(ctx context.Context, draft string, base *string, ops []MetaOp) (MetaWriteResult, error)
+
+	// DraftDetails is the draft's draft.json.
+	DraftDetails(ctx context.Context, draft string) (DraftDetails, error)
+}
+
+// Blobs reaches every file of a store, images and other assets included.
+type Blobs interface {
+	// Assets lists the files that are not pages.
+	Assets(ctx context.Context) ([]FileMeta, error)
+
+	// Listing lists pages and assets at one commit.
+	Listing(ctx context.Context) (Listing, error)
+
+	// Stat reports whether path exists in worktree, and its sha256.
+	Stat(ctx context.Context, worktree, path string) (exists bool, sha256 string, err error)
+
+	// WriteFile commits the bytes of the Files upload fileID as path, and
+	// answers the worktree they landed in.
+	WriteFile(ctx context.Context, worktree, path, fileID, message string) (string, error)
+
+	// Export copies a file into Files storage for groupID, or reports it
+	// missing.
+	Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error)
 }
 
 // HistoryEntry is one commit with its diff.
@@ -131,7 +197,7 @@ type CommitOp struct {
 	Base *string
 }
 
-// CommitRequest is the input to ContentSource.Commit.
+// CommitRequest is the input to Committer.Commit.
 type CommitRequest struct {
 	// Worktree is the draft to commit to; "" starts a new draft.
 	Worktree string
@@ -193,7 +259,7 @@ const (
 	PublishConflict   = "conflict"
 )
 
-// PublishRequest is the input to GitContentSource.Publish.
+// PublishRequest is the input to Publisher.Publish.
 type PublishRequest struct {
 	// Draft is the draft to publish.
 	Draft string

@@ -12,7 +12,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 )
 
-// flakySource is a ContentSource whose List fails failsLeft times before
+// flakySource is a Store whose List fails failsLeft times before
 // delegating to inner, simulating a backend (e.g. git) that is not yet
 // registered when the wiki plugin starts.
 type flakySource struct {
@@ -20,6 +20,10 @@ type flakySource struct {
 	failsLeft int
 	calls     int
 	inner     *fakeSource
+}
+
+func (f *flakySource) Capabilities() []backend.Capability {
+	return []backend.Capability{backend.CapReader}
 }
 
 func (f *flakySource) List(ctx context.Context) ([]backend.FileMeta, error) {
@@ -48,24 +52,8 @@ func (f *flakySource) Read(ctx context.Context, path string) ([]byte, error) {
 	return f.inner.Read(ctx, path)
 }
 
-func (f *flakySource) Write(ctx context.Context, worktree, path string, content []byte, message string) (string, error) {
-	return f.inner.Write(ctx, worktree, path, content, message)
-}
-
-func (f *flakySource) Delete(ctx context.Context, path string) error {
-	return f.inner.Delete(ctx, path)
-}
-
-func (f *flakySource) ListDrafts(ctx context.Context) ([]backend.Draft, error) {
-	return f.inner.ListDrafts(ctx)
-}
-
 func (f *flakySource) CreateDraft(ctx context.Context, name string) (backend.Draft, error) {
 	return f.inner.CreateDraft(ctx, name)
-}
-
-func (f *flakySource) PublishDraft(ctx context.Context, draftID string) error {
-	return f.inner.PublishDraft(ctx, draftID)
 }
 
 func (f *flakySource) DiscardDraft(ctx context.Context, draftID string) error {

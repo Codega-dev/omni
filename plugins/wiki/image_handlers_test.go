@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
 	"strings"
 	"testing"
 
+	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni/plugin"
 )
 
@@ -66,7 +68,7 @@ type fakeImageExport struct {
 	worktree, path, groupID string
 }
 
-// fakeImageGit is an in-memory imageGit: a draft-scoped path→content map that
+// fakeImageGit is an in-memory Blobs: a draft-scoped path→content map that
 // forks "wt-fork" off the default worktree on the first write, like git.
 type fakeImageGit struct {
 	files     map[string][]byte
@@ -75,6 +77,40 @@ type fakeImageGit struct {
 	exportID  string
 	missing   bool
 	exportErr error
+}
+
+// noBlobs stands in for the Blobs methods a fake has no use for.
+type noBlobs struct{}
+
+func (noBlobs) Assets(context.Context) ([]backend.FileMeta, error) {
+	return nil, errors.New("fake: no assets")
+}
+func (noBlobs) Stat(context.Context, string, string) (bool, string, error) {
+	return false, "", errors.New("fake: no stat")
+}
+func (noBlobs) WriteFile(context.Context, string, string, string, string) (string, error) {
+	return "", errors.New("fake: no write_file")
+}
+func (noBlobs) Export(context.Context, string, string, string) (string, bool, error) {
+	return "", false, errors.New("fake: no export")
+}
+
+func (f *fakeImageGit) Assets(context.Context) ([]backend.FileMeta, error) {
+	return nil, errors.New("fake: no assets")
+}
+
+func (f *fakeImageGit) Listing(context.Context) (backend.Listing, error) {
+	return backend.Listing{}, errors.New("fake: no listing")
+}
+
+// imageSrc is a page source that also has blobs.
+type imageSrc struct {
+	*fakeSource
+	*fakeImageGit
+}
+
+func (s imageSrc) Capabilities() []backend.Capability {
+	return append(s.fakeSource.Capabilities(), backend.CapBlobs)
 }
 
 func (f *fakeImageGit) Export(_ context.Context, worktree, path, groupID string) (string, bool, error) {
@@ -112,10 +148,13 @@ func (f *fakeImageGit) WriteFile(_ context.Context, worktree, path, fileID, mess
 }
 
 // imageServer builds a wiki server over dept/page.md with the given stores.
-func imageServer(t *testing.T, files fileStore, git imageGit) *server {
+func imageServer(t *testing.T, files fileStore, git *fakeImageGit) *server {
 	t.Helper()
 	fs := newFakeSource(map[string]string{"dept/page.md": "1"})
-	s := &server{src: fs, files: files, imgGit: git}
+	s := &server{src: fs, files: files}
+	if git != nil {
+		s.src = imageSrc{fs, git}
+	}
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}

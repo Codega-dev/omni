@@ -200,7 +200,7 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 // with "invalid", "stale" or "moved" nothing was written.
 // **On error:** a malformed file (empty, both body and source, a front-matter
 // guard, a missing page without base_version "", the same path twice), an
-// unreadable base, an unknown draft, a backend without drafts, or any git
+// unreadable base, an unknown draft, a store that cannot commit, or any git
 // failure.
 //
 // **invariant:** when s.val is set (the git backend) no commit leaves here
@@ -227,6 +227,9 @@ func (s *server) saveFiles(ctx context.Context, job saveJob) (saveOutcome, error
 			return saveOutcome{}, errArchiveSave(d.path)
 		}
 		seen[d.path] = true
+	}
+	if _, err := s.committer(); err != nil {
+		return saveOutcome{}, err
 	}
 	for attempt := 1; ; attempt++ {
 		out, err := s.saveOnce(ctx, job)
@@ -279,7 +282,7 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	// checked against the version just read. The details are written first,
 	// so a comment is never in neither place.
 	legacy := draftCommentsPath(job.draft)
-	if job.draft != "" && s.gate != nil {
+	if _, noFiles := s.draftFiles(); job.draft != "" && noFiles == nil {
 		version, err := s.mergeLegacyComments(ctx, job.draft)
 		if err != nil {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
@@ -320,10 +323,7 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 			req.ExpectHead = snap.Head
 		}
 	}
-	res, err := s.src.Commit(ctx, req)
-	if errors.Is(err, backend.ErrNotSupported) {
-		return saveOutcome{}, errors.New("wiki: saves require the git backend")
-	}
+	res, err := s.commit(ctx, req)
 	if err != nil {
 		return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
 	}
@@ -429,10 +429,11 @@ func (s *server) baseFile(ctx context.Context, draft string, f fileSave) ([]byte
 		if *f.base == "" {
 			return nil, nil
 		}
-		raw, err := s.src.ReadVersion(ctx, *f.base)
-		if errors.Is(err, backend.ErrNotSupported) {
-			return nil, errors.New("wiki: saves require the git backend")
+		versions, err := s.versions()
+		if err != nil {
+			return nil, err
 		}
+		raw, err := versions.ReadVersion(ctx, *f.base)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save %s: read base_version %s: %w", label, *f.base, err)
 		}

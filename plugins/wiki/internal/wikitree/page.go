@@ -1,5 +1,5 @@
 // Package wikitree builds and represents the sidebar page tree for the wiki
-// plugin. Pages are discovered by walking a ContentSource; their hierarchy
+// plugin. Pages are discovered by walking a store; their hierarchy
 // comes from directory structure, and display metadata comes from GLFM front
 // matter.
 //

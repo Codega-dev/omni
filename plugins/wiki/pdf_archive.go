@@ -252,22 +252,10 @@ func (s *server) archiveReply(ctx context.Context, group string, snap *pdfSnapsh
 	return json.Marshal(pdfReply{FileID: id, Name: path.Base(file), Pages: countPDFPages(data), Bytes: len(data), LeftOut: []string{}})
 }
 
-// blobReader reads a pdfSnapshot's files by blob id through the validation
-// engine, which lists nothing.
-type blobReader func(ctx context.Context, version string) ([]byte, error)
-
-func (r blobReader) ReadVersion(ctx context.Context, version string) ([]byte, error) {
-	return r(ctx, version)
-}
-
-func (blobReader) Listing(context.Context) (backend.Listing, error) {
-	return backend.Listing{}, backend.ErrNotSupported
-}
-
 // drawArchive draws the page at file as a publish on date leaves it, with its
 // signature table. files is the published branch as it will then be.
 func (s *server) drawArchive(ctx context.Context, files map[string]string, file, date string) ([]byte, error) {
-	snap := &pdfSnapshot{store: s.src, versions: files, pinned: blobReader(s.val.Read), raw: map[string][]byte{}}
+	snap := &pdfSnapshot{store: s.src, versions: files, pinned: s.val.Read, raw: map[string][]byte{}}
 	p, err := snap.page(ctx, file)
 	if err != nil {
 		return nil, err

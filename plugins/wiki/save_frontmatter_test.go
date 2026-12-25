@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/omni-plugin-wiki/internal/backend"
+
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 )
 
@@ -60,7 +62,7 @@ func TestPage_ReturnsSourceAndFrontMatter(t *testing.T) {
 		t.Errorf("legacy fields changed: %+v", p)
 	}
 	wt := exactSource(fmBlock + "draft body\n")
-	s.gitAt = func(string) (draftStore, error) { return wt, nil }
+	s.gitAt = func(string) (backend.Store, error) { return wt, nil }
 	d := getPage(t, s, map[string]any{"slug": "a", "draft": "wt-1"})
 	if d.Source != fmBlock+"draft body\n" || d.FrontMatter != fmBlock || d.Body != "draft body\n" {
 		t.Errorf("draft page = %+v", d)
@@ -192,14 +194,14 @@ func TestSave_MissingPage(t *testing.T) {
 func TestSave_DraftUsesWorktreeFrontMatter(t *testing.T) {
 	s, fs := fmServer(t, "---\ntitle: Trunk\n---\ntrunk\n")
 	wt := exactSource("---\ntitle: Draft\nowner: me\n---\ndraft\n")
-	s.gitAt = func(string) (draftStore, error) { return wt, nil }
+	s.gitAt = func(string) (backend.Store, error) { return wt, nil }
 	callHandler(t, s.save, map[string]any{"slug": "a", "body": "edited\n", "draft": "wt-1"})
 	if got := fs.files["a.md"].content; got != "---\ntitle: Draft\nowner: me\n---\nedited\n" {
 		t.Errorf("file = %q", got)
 	}
 	// Guard also reads the draft: trunk has no front matter, the draft does.
 	s2, _ := fmServer(t, "plain\n")
-	s2.gitAt = func(string) (draftStore, error) { return wt, nil }
+	s2.gitAt = func(string) (backend.Store, error) { return wt, nil }
 	if err := callHandlerErr(t, s2.save, map[string]any{"slug": "a", "source": "plain\n", "draft": "wt-1"}); err == nil {
 		t.Error("guard ignored the draft's front matter")
 	}

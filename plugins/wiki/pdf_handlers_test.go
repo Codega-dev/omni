@@ -50,7 +50,14 @@ func (f *fakePDFs) fetch(_ context.Context, id string, _ int64) ([]byte, error) 
 }
 
 // pdfGit gives a fakeSource the commit listing the git backend has.
-type pdfGit struct{ *fakeSource }
+type pdfGit struct {
+	*fakeSource
+	noBlobs
+}
+
+func (g pdfGit) Capabilities() []backend.Capability {
+	return append(g.fakeSource.Capabilities(), backend.CapBlobs)
+}
 
 func (g pdfGit) Listing(context.Context) (backend.Listing, error) {
 	g.mu.Lock()
@@ -122,15 +129,15 @@ func newPDFRig(t *testing.T) *pdfRig {
 	r.draft.files["content/en/ferry.md"] = fakeFile{content: strings.Replace(ferryPage, "north quay", "south quay", 1)}
 	r.draft.files["content/en/guide.md"] = fakeFile{content: "---\ntitle: Winter guide\n---\nferry.md\n"}
 	r.s = &server{
-		src:   pdfGit{r.main},
+		src:   pdfGit{fakeSource: r.main},
 		pdfs:  r.pdfs,
 		files: r.pdfs,
 		scope: sign.Scope{ContentDir: "content", DefaultLanguage: "en", Languages: []string{"en", "de"}},
-		gitAt: func(name string) (draftStore, error) {
+		gitAt: func(name string) (backend.Store, error) {
 			if name != "winter" {
 				return nil, errors.New("no worktree at /srv/harbour")
 			}
-			return pdfGit{r.draft}, nil
+			return pdfGit{fakeSource: r.draft}, nil
 		},
 	}
 	r.s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {

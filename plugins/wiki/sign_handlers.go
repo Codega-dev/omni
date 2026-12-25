@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni/plugin"
 )
@@ -202,8 +203,11 @@ func (s *server) signPages(ctx context.Context, body []byte) ([]byte, error) {
 	if err := checkSignPages(req.Pages); err != nil {
 		return nil, err
 	}
-	if s.gate == nil || s.val == nil || s.signs.people == nil {
-		return nil, errDraftsNeedGit
+	if err := s.needDrafts(); err != nil {
+		return nil, err
+	}
+	if s.signs.people == nil {
+		return nil, errNeeds(backend.CapPublish)
 	}
 	who, err := s.signer(ctx, id)
 	if err != nil {
@@ -255,7 +259,7 @@ func (s *server) signPages(ctx context.Context, body []byte) ([]byte, error) {
 // read, and then says again which of the signatures count. A failure is only
 // logged: the signatures are recorded, and an error would say they are not.
 func (s *server) recheckMoved(ctx context.Context, out *signAnswer, trunk string, id plugin.Identity) {
-	ch, err := s.gate.Changes(ctx, out.Draft)
+	ch, err := s.changes(ctx, out.Draft)
 	if err != nil || ch.Head == out.Head && ch.Trunk == trunk {
 		if err != nil {
 			log.Printf("wiki: draft %s after signing: %v", out.Draft, err)
@@ -433,8 +437,8 @@ func (s *server) signWithdraw(ctx context.Context, body []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	if s.gate == nil || s.val == nil {
-		return nil, errDraftsNeedGit
+	if err := s.needDrafts(); err != nil {
+		return nil, err
 	}
 	defer s.signs.lock(draft, id.UserID)()
 

@@ -89,7 +89,7 @@ func TestComments_ConcurrentBothSurvive(t *testing.T) {
 		}
 	}
 	// Each person's own comments stay in the order they were made.
-	st, _ := s.gate.ReadMeta(context.Background(), "ana-intro")
+	st, _ := s.readMeta(context.Background(), "ana-intro")
 	last := map[string]int{}
 	for _, c := range parseComments(st.Files[commentsFile]) {
 		var p, i int
@@ -133,7 +133,7 @@ func TestComments_LegacyFileMergedThenMovedOut(t *testing.T) {
 	if got := strings.Join(thread(t, s, "ana-intro"), ","); got != want {
 		t.Errorf("thread after = %q, want %q", got, want)
 	}
-	st, _ := s.gate.ReadMeta(context.Background(), "ana-intro")
+	st, _ := s.readMeta(context.Background(), "ana-intro")
 	if n := len(parseComments(st.Files[commentsFile])); n != 3 {
 		t.Errorf("the details branch holds %d comments, want 3", n)
 	}
@@ -358,7 +358,7 @@ func putComments(t *testing.T, r *wtRepo, draft, raw string) {
 
 func commentsBytes(t *testing.T, s *server, draft string) string {
 	t.Helper()
-	st, err := s.gate.ReadMeta(context.Background(), draft)
+	st, err := s.readMeta(context.Background(), draft)
 	if err != nil {
 		t.Fatal(err)
 	}

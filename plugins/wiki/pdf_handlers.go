@@ -294,26 +294,20 @@ func pdfCallerIn(ctx context.Context, group string) bool {
 	return id.Kind == "plugin" || id.Kind == plugin.KindServer || slices.Contains(id.GroupIDs, group)
 }
 
-// pdfSnapshot is the repository as one document reads it. With a git source
-// every read is the blob listed at one commit, pages and pictures alike.
+// pdfSnapshot is the repository as one document reads it. With a store that has
+// blobs and versions every read is the blob listed at one commit, pages and pictures alike.
 type pdfSnapshot struct {
-	store draftStore
+	store backend.Store
 	draft string
 	// commit is the listed head, "" for a source without commits.
 	commit string
 	// versions is every listed file's version by path.
 	versions map[string]string
 	// pinned reads by listed version; nil reads by path.
-	pinned pdfLister
+	pinned func(ctx context.Context, version string) ([]byte, error)
 	// loaded is the served pages by path, reused when their version matches.
 	loaded map[string]*wikitree.Page
 	raw    map[string][]byte
-}
-
-// pdfLister is a source that lists a commit and reads its blobs.
-type pdfLister interface {
-	Listing(ctx context.Context) (backend.Listing, error)
-	ReadVersion(ctx context.Context, version string) ([]byte, error)
 }
 
 // pdfSnapshotOf lists the default branch, or draft's copy of it.
@@ -329,7 +323,7 @@ func (s *server) pdfSnapshotOf(ctx context.Context, draft string) (*pdfSnapshot,
 	}
 	if draft != "" {
 		if s.gitAt == nil {
-			return nil, errors.New("wiki: drafts require the git backend")
+			return nil, errNeeds(backend.CapDrafts)
 		}
 		store, err := s.draftSource(draft)
 		if err != nil {
@@ -346,12 +340,14 @@ func (s *server) pdfSnapshotOf(ctx context.Context, draft string) (*pdfSnapshot,
 	}
 
 	var files []backend.FileMeta
-	if lister, ok := snap.store.(pdfLister); ok {
-		listing, err := lister.Listing(ctx)
+	blobs, hasBlobs := backend.As[backend.Blobs](snap.store, backend.CapBlobs)
+	versions, hasVersions := backend.As[backend.Versions](snap.store, backend.CapVersions)
+	if hasBlobs && hasVersions {
+		listing, err := blobs.Listing(ctx)
 		if err != nil {
 			return nil, missing(err)
 		}
-		snap.pinned, snap.commit = lister, listing.Head
+		snap.pinned, snap.commit = versions.ReadVersion, listing.Head
 		files = slices.Concat(listing.Pages, listing.Assets)
 	} else {
 		var err error
@@ -376,7 +372,7 @@ func (sn *pdfSnapshot) read(ctx context.Context, file string) ([]byte, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s is not in the listing", file)
 		}
-		raw, err = sn.pinned.ReadVersion(ctx, version)
+		raw, err = sn.pinned(ctx, version)
 	} else {
 		raw, err = sn.store.Read(ctx, file)
 	}
@@ -685,14 +681,12 @@ func (s *server) pdfFill(ctx context.Context, snap *pdfSnapshot, sel *pdfSelecti
 			files = append(files, path.Join(sel.root, pg.Place))
 		}
 	}
+	commits, hasHistory := backend.As[backend.Versions](snap.store, backend.CapVersions)
 	for _, file := range files {
-		if doc.Year >= now.Year() {
+		if doc.Year >= now.Year() || !hasHistory {
 			break
 		}
-		history, err := snap.store.History(ctx, snap.draft, file, 1)
-		if errors.Is(err, backend.ErrNotSupported) {
-			break
-		}
+		history, err := commits.History(ctx, snap.draft, file, 1)
 		if err != nil {
 			log.Printf("wiki: pdf: history of %s: %v", file, err)
 			continue

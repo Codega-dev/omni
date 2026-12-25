@@ -216,14 +216,14 @@ func TestGate_WritesSignedOnce(t *testing.T) {
 	g.sign(t, ana, "guides/a.md", "guides/b.md")
 	g.sign(t, ben, "guides/a.md", "guides/b.md")
 
-	g.s.gate = failingGate{g.repo}
+	g.repo.publishErr = errNoPublish
 	if err := call(as(cam), g.s.draftPublish, map[string]any{"draft": "sop"}, nil); err == nil {
 		t.Fatal("published")
 	}
 	if g.repo.commitCalls != 1 || len(g.repo.lastReq.Ops) != 2 {
 		t.Fatalf("%d commits, ops %+v", g.repo.commitCalls, g.repo.lastReq.Ops)
 	}
-	g.s.gate = g.repo
+	g.repo.publishErr = nil
 	if out := g.publish(t, nil); out.Status != statusPublished || g.repo.commitCalls != 1 {
 		t.Fatalf("%+v after %d commits", out, g.repo.commitCalls)
 	}
@@ -234,12 +234,8 @@ func TestGate_WritesSignedOnce(t *testing.T) {
 	}
 }
 
-// failingGate cannot reach git.publish.
-type failingGate struct{ *wtRepo }
-
-func (failingGate) Publish(_ context.Context, _ backend.PublishRequest) (backend.PublishResult, error) {
-	return backend.PublishResult{}, errors.New("no plugin registered for git.publish")
-}
+// errNoPublish is a wiki that cannot reach git.publish.
+var errNoPublish = errors.New("no plugin registered for git.publish")
 
 // TestGate_ForgedSigned proves a signed: block written into a draft outside
 // the wiki never reaches trunk: a page that needs nobody, a translation and a

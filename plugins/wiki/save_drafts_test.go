@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"example.com/omni-plugin-wiki/internal/backend"
 )
 
 func callHandler(t *testing.T, fn func(context.Context, []byte) ([]byte, error), req any) []byte {
@@ -36,7 +38,7 @@ func callHandlerErr(t *testing.T, fn func(context.Context, []byte) ([]byte, erro
 func TestSave_SecondSaveRidesDraft(t *testing.T) {
 	fs := newFakeSource(map[string]string{"a.md": "1"})
 	s := &server{src: fs}
-	s.gitAt = func(string) (draftStore, error) { return fs, nil }
+	s.gitAt = func(string) (backend.Store, error) { return fs, nil }
 	if err := s.reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,7 @@ func TestSave_SecondSaveRidesDraft(t *testing.T) {
 // of reporting an empty touched set (which would read as "nothing to review").
 func TestDraftPages_UnknownDraftErrors(t *testing.T) {
 	s := &server{src: newFakeSource(nil)}
-	s.gitAt = func(worktree string) (draftStore, error) {
+	s.gitAt = func(worktree string) (backend.Store, error) {
 		return nil, context.DeadlineExceeded
 	}
 	if err := callHandlerErr(t, s.draftPages, map[string]any{"draft": "wt-gone"}); err == nil {
@@ -118,7 +120,7 @@ func TestHistory_ServesLogWithDiffs(t *testing.T) {
 func TestHistory_DraftScoped(t *testing.T) {
 	s := &server{src: newFakeSource(nil)}
 	wt := newFakeSource(map[string]string{"a.md": "1"})
-	s.gitAt = func(worktree string) (draftStore, error) { return wt, nil }
+	s.gitAt = func(worktree string) (backend.Store, error) { return wt, nil }
 	out := callHandler(t, s.history, map[string]any{"slug": "a", "draft": "wt-x"})
 	var resp struct {
 		History []struct {
@@ -191,7 +193,7 @@ func TestDraftPages_IdenticalContentIsUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := newFakeSource(map[string]string{"a.md": "1"})
-	s.gitAt = func(worktree string) (draftStore, error) { return wt, nil }
+	s.gitAt = func(worktree string) (backend.Store, error) { return wt, nil }
 	out := callHandler(t, s.draftPages, map[string]any{"draft": "wt-x"})
 	var resp struct {
 		Pages []string `json:"pages"`
@@ -342,7 +344,7 @@ func TestDraftPages_TouchedSlugs(t *testing.T) {
 	wt := newFakeSource(nil)
 	wt.files["a.md"] = fakeFile{content: "---\ntitle: a.md\n---\n# changed\n", version: "2"}
 	wt.files["b.md"] = fakeFile{content: "---\ntitle: b.md\n---\n# body\n", version: "1"}
-	s.gitAt = func(worktree string) (draftStore, error) { return wt, nil }
+	s.gitAt = func(worktree string) (backend.Store, error) { return wt, nil }
 
 	out := callHandler(t, s.draftPages, map[string]any{"draft": "wt-x"})
 	var resp struct {

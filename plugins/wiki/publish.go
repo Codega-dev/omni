@@ -32,18 +32,6 @@ import (
 // grants them to wiki_publisher; roles_test.go pins that.
 var publisherHandlers = []string{"wiki.draft.publish", "wiki.draft.discard_any", "wiki.can_publish"}
 
-// draftGate is the part of the git plugin the publish gate and the discard
-// rule need beyond ContentSource. *backend.GitContentSource implements it;
-// tests substitute fakes. Nil on the server backend.
-type draftGate interface {
-	Changes(ctx context.Context, draft string) (backend.Changes, error)
-	Publish(ctx context.Context, req backend.PublishRequest) (backend.PublishResult, error)
-	DraftDetails(ctx context.Context, draft string) (backend.DraftDetails, error)
-	Drafts(ctx context.Context) ([]backend.DraftRow, error)
-	ReadMeta(ctx context.Context, draft string) (backend.MetaState, error)
-	WriteMeta(ctx context.Context, draft string, base *string, ops []backend.MetaOp) (backend.MetaWriteResult, error)
-}
-
 const (
 	// maxPublishAttempts bounds re-validation when trunk moves between the
 	// gate's validation and git.publish.
@@ -65,8 +53,6 @@ const (
 	statusUnsigned = "unsigned"
 )
 
-var errDraftsNeedGit = errors.New("wiki: drafts require the git backend")
-
 // draftCheck is a scope-draft validation pinned to the commits it read.
 type draftCheck struct {
 	head, trunk string
@@ -80,7 +66,7 @@ type draftCheck struct {
 // checkDraft validates what publishing draft would produce (trunk plus the
 // draft's own changes, then overlay and removed) against trunk.
 //
-// **Requires:** s.val and s.gate are set.
+// **Requires:** s.val is set and the store has drafts.
 // **Ensures:** head and trunk are the commits the result describes: the
 // draft's changes and both snapshots were read at the same pair, so the
 // caller can pin a publish to them.
@@ -213,8 +199,11 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 	if draft == "" {
 		return nil, errors.New("wiki: draft is required")
 	}
-	if s.gate == nil || s.val == nil {
-		return nil, errDraftsNeedGit
+	if _, err := s.publisher(); err != nil {
+		return nil, err
+	}
+	if err := s.needDrafts(); err != nil {
+		return nil, err
 	}
 	run := publishRun{draft: draft, message: strings.TrimSpace(req.Message), minor: req.MinorCorrection}
 	out, err := s.publishGate(ctx, run)
@@ -314,6 +303,10 @@ func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcom
 // reply was lost is looked up before it is called a failure.
 func (s *server) publishOnce(ctx context.Context, run publishRun, chk draftCheck, rows []signRow) (*publishOutcome, error) {
 	draft := run.draft
+	publisher, err := s.publisher()
+	if err != nil {
+		return nil, err
+	}
 	var rec *publishRecord
 	if len(rows) > 0 {
 		plan, err := s.planRecord(ctx, draft, chk.head, rows)
@@ -322,12 +315,12 @@ func (s *server) publishOnce(ctx context.Context, run publishRun, chk draftCheck
 		}
 		rec = &plan
 	}
-	res, err := s.gate.Publish(ctx, backend.PublishRequest{
+	res, err := publisher.Publish(ctx, backend.PublishRequest{
 		Draft: draft, ExpectHead: chk.head, ExpectTrunk: chk.trunk, Message: publishMessage(run.message, rows), KeepDraft: rec != nil,
 	})
 	if err != nil {
 		if rec != nil {
-			if ch, cerr := s.gate.Changes(ctx, draft); cerr == nil && ch.Base == chk.head {
+			if ch, cerr := s.changes(ctx, draft); cerr == nil && ch.Base == chk.head {
 				out := s.landed(ctx, draft, rec, ch.Trunk)
 				return &out, nil
 			}
@@ -431,10 +424,10 @@ func (s *server) draftDiscard(ctx context.Context, body []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	if s.gate == nil {
-		return nil, errDraftsNeedGit
+	if _, err := s.draftFiles(); err != nil {
+		return nil, err
 	}
-	d, err := s.gate.DraftDetails(ctx, draft)
+	d, err := s.detailsOf(ctx, draft)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: discard draft %s: %w", draft, err)
 	}
@@ -459,7 +452,11 @@ func (s *server) draftDiscardAny(ctx context.Context, body []byte) ([]byte, erro
 // discard deletes a draft. One whose publish landed and is not recorded yet is
 // recorded first, because the draft holds the only note of what to record.
 func (s *server) discard(ctx context.Context, draft string) ([]byte, error) {
-	if s.gate != nil {
+	drafter, err := s.drafter()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.draftFiles(); err == nil {
 		defer s.signs.lock(draft, "\x00publish")()
 		rec, commit, err := s.settlePublish(ctx, draft)
 		if err == nil && rec != nil {
@@ -474,10 +471,7 @@ func (s *server) discard(ctx context.Context, draft string) ([]byte, error) {
 			log.Printf("wiki: discard draft %s: %v", draft, err) // the discard itself says what is wrong
 		}
 	}
-	if err := s.src.DiscardDraft(ctx, draft); err != nil {
-		if errors.Is(err, backend.ErrNotSupported) {
-			return nil, errDraftsNeedGit
-		}
+	if err := drafter.DiscardDraft(ctx, draft); err != nil {
 		return nil, fmt.Errorf("wiki: discard draft %s: %w", draft, err)
 	}
 	return []byte(`{"ok":true}`), nil

@@ -18,9 +18,9 @@ import (
 
 // wtRepo is an in-memory git repo with real worktree semantics: a trunk and
 // draft trees, atomic commits with base checks, and a head per tree. Views
-// bound to a worktree implement both ContentSource and draftStore, so a
+// bound to a worktree are Stores, so a
 // server wired as src=at("") and gitAt=at(id) behaves like the git backend.
-// The repo itself is the server's draftGate (changes, a three-way publish,
+// The repo itself is the server's drafts and publisher (changes, a three-way publish,
 // creators) and, through wtVal, the validation engine's source.
 type wtRepo struct {
 	mu          sync.Mutex
@@ -45,6 +45,8 @@ type wtRepo struct {
 	// loseCommitReply the next Commit. discardErr makes a discard fail.
 	losePublishReply, loseCommitReply bool
 	discardErr                        error
+	// publishErr fails Publish before it looks at anything.
+	publishErr error
 	// beforeCommit, beforePublish and beforeMetaWrite run outside the lock
 	// before a Commit, Publish or WriteMeta is applied, to land a competing
 	// change; each runs while it returns true, then disarms.
@@ -229,6 +231,9 @@ func (r *wtRepo) Changes(_ context.Context, draft string) (backend.Changes, erro
 // Publish is a three-way merge of the draft into trunk with git.publish's
 // guards: expect_head first, then expect_trunk, then conflicts.
 func (r *wtRepo) Publish(_ context.Context, req backend.PublishRequest) (backend.PublishResult, error) {
+	if r.publishErr != nil {
+		return backend.PublishResult{}, r.publishErr
+	}
 	r.runHook(&r.beforePublish)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -406,11 +411,20 @@ func (r *wtRepo) tree(wt string) map[string]string {
 	return r.drafts[wt]
 }
 
-func (r *wtRepo) at(wt string) *wtView { return &wtView{r: r, wt: wt} }
+func (r *wtRepo) at(wt string) *wtView { return &wtView{wtRepo: r, r: r, wt: wt} }
 
+// wtView is the repository bound to one worktree. The embedded wtRepo answers
+// what names its draft in the call.
 type wtView struct {
+	*wtRepo
 	r  *wtRepo
 	wt string
+}
+
+// Capabilities is all but blobs, which the fake has none of.
+func (v *wtView) Capabilities() []backend.Capability {
+	return []backend.Capability{backend.CapReader, backend.CapVersions, backend.CapCommit,
+		backend.CapDrafts, backend.CapPublish, backend.CapDraftFiles}
 }
 
 func (v *wtView) List(context.Context) ([]backend.FileMeta, error) {
@@ -546,13 +560,6 @@ func (v *wtView) Commit(ctx context.Context, req backend.CommitRequest) (backend
 	}, nil
 }
 
-func (v *wtView) Write(context.Context, string, string, []byte, string) (string, error) {
-	return "", errors.New("fake: use Commit")
-}
-func (v *wtView) Delete(context.Context, string) error { return errors.New("fake: use Commit") }
-func (v *wtView) ListDrafts(context.Context) ([]backend.Draft, error) {
-	return nil, nil
-}
 func (v *wtView) CreateDraft(ctx context.Context, name string) (backend.Draft, error) {
 	res, err := v.Commit(ctx, backend.CommitRequest{Message: name, DraftName: name, AllowEmpty: true})
 	if err != nil {
@@ -579,8 +586,8 @@ func (v *wtView) History(context.Context, string, string, int) ([]backend.Histor
 func wtServer(t *testing.T, files map[string]string) (*server, *wtRepo) {
 	t.Helper()
 	r := newWtRepo(files)
-	s := &server{src: r.at(""), gate: r}
-	s.gitAt = func(wt string) (draftStore, error) { return r.at(wt), nil }
+	s := &server{src: r.at("")}
+	s.gitAt = func(wt string) (backend.Store, error) { return r.at(wt), nil }
 	s.val = validate.NewEngine(wtVal{r}, validate.WithSchema(validateSchema()))
 	if err := s.reload(); err != nil {
 		t.Fatal(err)

@@ -178,8 +178,8 @@ func (s *server) requestArgs(ctx context.Context, body []byte) (draft, by string
 	if by == "" {
 		return "", "", plugin.Refusef(plugin.CodeNotAllowed, "wiki: sign in to ask for signatures")
 	}
-	if s.gate == nil || s.val == nil {
-		return "", "", errDraftsNeedGit
+	if err := s.needDrafts(); err != nil {
+		return "", "", err
 	}
 	return draft, by, nil
 }
@@ -237,7 +237,7 @@ func (s *server) checkRequestable(ctx context.Context, draft string) (*draftSign
 // or details that kept moving for maxMetaAttempts tries.
 func (s *server) updateSignRequest(ctx context.Context, draft string, change func(*signRequest) bool) (signRequest, error) {
 	for range maxMetaAttempts {
-		st, err := s.gate.ReadMeta(ctx, draft)
+		st, err := s.readMeta(ctx, draft)
 		if err != nil {
 			return signRequest{}, err
 		}
@@ -257,7 +257,7 @@ func (s *server) updateSignRequest(ctx context.Context, draft string, change fun
 			return signRequest{}, err
 		}
 		base := st.Version
-		res, err := s.gate.WriteMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaPut, Name: signRequestFile, Content: raw}})
+		res, err := s.writeMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaPut, Name: signRequestFile, Content: raw}})
 		if err != nil {
 			return signRequest{}, err
 		}
@@ -278,7 +278,7 @@ func (s *server) emailSigners(ctx context.Context, d *draftSigns, to []string, b
 	ctx, cancel := context.WithTimeout(ctx, signMailTime)
 	defer cancel()
 	name := d.draft
-	if det, err := s.gate.DraftDetails(ctx, d.draft); err == nil && strings.TrimSpace(det.Name) != "" {
+	if det, err := s.detailsOf(ctx, d.draft); err == nil && strings.TrimSpace(det.Name) != "" {
 		name = strings.Join(strings.Fields(det.Name), " ")
 	}
 	var wg sync.WaitGroup
