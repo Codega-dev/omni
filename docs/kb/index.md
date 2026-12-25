@@ -107,6 +107,9 @@ Read the orientation pages first; the rest is reference you can dip into.
   the DSL reference resources, and attribution in the audit trail.
 - **[OpenAI API](openai-api.md)** — `POST /v1/chat/completions` and `GET /v1/models`,
   relayed to the chat plugin, streaming included.
+- **[Chat client](chat-client.md)** — package `omnichat`: what a glimmer application
+  needs to chat through omni, the `Transport` an application supplies, the approval
+  rule, and the `filed` meta.
 - **[Saved views](saved-views.md)** — screens an AI client writes as text, stores in the
   `SavedViews` table, and garnish opens: the file form, the Bindings JSON, and what renders live.
 - **[Saved tree filters](saved-tree-filters.md)** — named filters for one bound table,
