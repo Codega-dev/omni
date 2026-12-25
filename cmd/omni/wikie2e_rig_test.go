@@ -497,6 +497,26 @@ func (in *install) tryGit(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// sql changes the install's database behind omni's back, for what only time does.
+func (in *install) sql(t *testing.T, stmt string, args ...any) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database = in.db
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, stmt, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // pushPast commits text at path to the published branch without omni, as somebody
 // working in the repository does.
 func (in *install) pushPast(path, text string) {

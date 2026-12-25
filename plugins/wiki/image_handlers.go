@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/images"
 	"example.com/omni/plugin"
@@ -18,37 +19,57 @@ import (
 // same bytes is reused, one holding other bytes moves on to _1, _2, ...
 const maxImageNameTries = 100
 
-// imageSave commits an uploaded image into a draft. The upload's bytes stay in
-// Files storage: the git plugin pulls them itself by file_id, so no image byte
-// crosses the plugin channel.
+// imageSave commits an uploaded image into a draft. The bytes stay in Files
+// storage: the git plugin pulls them itself by file_id, so no image byte crosses
+// the plugin channel.
 //
 // The request names the page (slug), the markdown reference the page will use
-// (ref, images/<name> or /images/<name>) and the Files upload (file_id),
-// optionally riding a draft. The answer is the draft the image landed in, the
-// content-source path it took, the ref the page should use and whether a write
-// happened (a name already holding the same bytes is reused, not written).
+// (ref, images/<name> or /images/<name>) and the image: either upload, the text
+// wiki.image.upload answered this caller, or file_id, a confirmed Files upload
+// the caller may read without the wiki. It may ride a draft. The answer is the
+// draft the image landed in, the content-source path it took, the ref the page
+// should use and whether a write happened (a name already holding the same bytes
+// is reused, not written).
 //
-// **Requires:** slug names a loaded page; the upload is confirmed, belongs to
-// one of the caller's groups and is within images.MaxBytes; ref resolves under
-// an images/ folder or static/images/.
+// The page is looked up where the image is going: in the draft when there is
+// one, so a page that exists only there can have images.
+//
+// **invariant:** what is committed is what was checked. The upload link still
+// works while the bytes are looked at, so the git plugin is told their sha256
+// and refuses others.
+//
+// **Requires:** slug names a page of the draft, or of trunk without one; the
+// image is within images.MaxBytes and is one images.CheckUploaded (upload) or
+// images.Check (file_id) accepts; ref resolves under an images/ folder or
+// static/images/.
+// **On an upload of somebody else's, or a file the caller cannot read:** refused
+// before a byte is read.
 func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug   string `json:"slug"`
 		Ref    string `json:"ref"`
+		Upload string `json:"upload"`
 		FileID string `json:"file_id"`
 		Draft  string `json:"draft"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.Slug) == "" {
-		return nil, fmt.Errorf("wiki: slug is required")
+	pagePath, err := resolvePagePath(req.Slug, "")
+	if err != nil {
+		return nil, err
 	}
-	s.mu.RLock()
-	p := s.pages[req.Slug]
-	s.mu.RUnlock()
-	if p == nil {
-		return nil, pageNotFound("wiki: page not found: %s", req.Slug)
+	if (req.Upload == "") == (req.FileID == "") {
+		return nil, errors.New("wiki: send exactly one of upload and file_id")
+	}
+	draft := strings.TrimSpace(req.Draft)
+	if draft == "" {
+		s.mu.RLock()
+		p := s.pages[strings.TrimSuffix(pagePath, ".md")]
+		s.mu.RUnlock()
+		if p == nil {
+			return nil, pageNotFound("wiki: page not found: %s", req.Slug)
+		}
 	}
 	blobs, err := s.blobs()
 	if err != nil {
@@ -57,35 +78,32 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	if s.files == nil {
 		return nil, errors.New("wiki: images require file storage")
 	}
-	repoPath, err := images.ResolveUploadRef(p.Path, req.Ref)
+	if draft != "" {
+		there, _, err := blobs.Stat(ctx, draft, pagePath)
+		if err != nil {
+			return nil, fmt.Errorf("wiki: draft %s: %w", draft, err)
+		}
+		if !there {
+			return nil, pageNotFound("wiki: page not found in draft %s: %s", draft, req.Slug)
+		}
+	}
+	repoPath, err := images.ResolveUploadRef(pagePath, req.Ref)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 	}
 
-	meta, err := s.files.meta(ctx, req.FileID)
+	var img uploadedImage
+	if req.Upload != "" {
+		img, err = s.ticketImage(ctx, req.Upload, path.Base(repoPath))
+	} else {
+		img, err = s.ownImage(ctx, req.FileID, path.Base(repoPath))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 	}
-	if !meta.confirmed {
-		return nil, fmt.Errorf("wiki: image %s: upload is not confirmed", req.Ref)
-	}
-	if !callerOwnsGroup(ctx, meta.groupID) {
-		return nil, fmt.Errorf("wiki: image %s: that upload is not yours to use", req.Ref)
-	}
-	if meta.size > images.MaxBytes {
-		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, images.ErrTooLarge)
-	}
-	data, err := s.files.fetch(ctx, req.FileID, meta.size)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
-	}
-	if err := images.Check(path.Base(repoPath), data); err != nil {
-		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
-	}
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256(img.data)
 	want := hex.EncodeToString(sum[:])
 
-	draft := strings.TrimSpace(req.Draft)
 	dir := path.Dir(repoPath)
 	base := path.Base(repoPath)
 	prefix := "images/"
@@ -99,7 +117,7 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 		}
 		if !exists {
-			landed, err := blobs.WriteFile(ctx, draft, candidate, req.FileID, "Add image "+candidate)
+			landed, err := blobs.WriteFile(ctx, draft, candidate, img.fileID, want, "Add image "+candidate)
 			if err != nil {
 				return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 			}
@@ -114,18 +132,25 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	return nil, fmt.Errorf("wiki: image %s: no free name", req.Ref)
 }
 
-// imageRead answers a Files id for a page image, from the default branch or
-// a draft. The page's file path is its slug plus ".md", so no page lookup is
+// imageRead answers a short link to a page image, from the default branch or a
+// draft. The page's file path is its slug plus ".md", so no page lookup is
 // needed and a page that exists only in a draft can still resolve its images.
 //
 // The request names the page (slug), the markdown reference the page uses
 // (ref, images/<name> or /images/<name>) and, optionally, a draft worktree.
-// Only references images.ResolveRef accepts are exported. The export lands in
-// the caller's billing group when it has one, else the first of its groups in
-// sorted order, so the caller can download it and repeated reads hit the same
-// export. The answer is the resolved path and file_id, or { path, missing:
-// true } when the image is absent. The caller then reads it through Files
-// (filesDownloadURL) as the user.
+// Only references images.ResolveRef accepts are exported. The answer is {path,
+// file_id, url, expires_at}, or { path, missing: true } when the image is
+// absent. A GET of url answers the bytes until expires_at, to whoever sends it
+// and with no grant on Files: the plugin asks omni for it with its own key.
+//
+// file_id is for clients from before url, which read it through Files as the
+// user. For them the export lands in the caller's billing group when it has
+// one, else the first of its groups in sorted order; repeated reads hit the same
+// export.
+//
+// **invariant:** the link is only ever to the export this call was answered, so
+// who may invoke this handler reaches the images references name and nothing
+// else of Files.
 //
 // **Requires:** the git backend; an identity naming at least one group.
 func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
@@ -143,6 +168,9 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 	blobs, err := s.blobs()
 	if err != nil {
 		return nil, err
+	}
+	if s.files == nil {
+		return nil, errors.New("wiki: images require file storage")
 	}
 	repoPath, err := images.ResolveRef(req.Slug+".md", req.Ref)
 	if err != nil {
@@ -162,15 +190,22 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 			Missing bool   `json:"missing"`
 		}{repoPath, true})
 	}
+	expires := time.Now().Add(imageLinkTTL)
+	link, err := s.files.link(ctx, fileID, imageLinkTTL)
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(struct {
-		Path   string `json:"path"`
-		FileID string `json:"file_id"`
-	}{repoPath, fileID})
+		Path      string `json:"path"`
+		FileID    string `json:"file_id"`
+		URL       string `json:"url"`
+		ExpiresAt string `json:"expires_at"`
+	}{repoPath, fileID, link, expires.UTC().Format(time.RFC3339)})
 }
 
-// callerReadGroup chooses the group an image export lands in: the caller's
-// billing group when it has one, else the smallest of its groups, so the
-// caller can download the export and repeated reads reuse the same row. The
+// callerReadGroup chooses the group an image export or upload lands in: the
+// caller's billing group when it has one, else the smallest of its groups, so
+// that a group's bytes stay in the group and repeated reads reuse the same row. The
 // server's group resolver hands a plugin caller every group, so the handler
 // derives the group from the user's identity itself.
 func callerReadGroup(ctx context.Context) (string, error) {

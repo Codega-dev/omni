@@ -28,11 +28,13 @@ invoke handler:search.delete
 # people asked to sign are emailed.
 read users
 invoke handler:comms.send
-# Staging sweep: deletes the image uploads wiki.image.save has already
-# copied into git, once at startup and then hourly.
+# Staging sweep: deletes image uploads after a day, saved or not, once at
+# startup and then hourly.
 delete files
 
-# PDFs are stored in a group's .wiki-pdf folder through the Files/Folders tables.
+# PDFs are stored in a group's .wiki-pdf folder through the Files/Folders tables,
+# and image uploads in its .wiki-images/uploads: wiki.image.upload makes the row
+# with these, so that no wiki role needs a grant on files.
 write files
 write folders
 # missing grants added by mci perms check -fix

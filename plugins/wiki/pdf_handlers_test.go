@@ -19,11 +19,12 @@ import (
 // fakePDFs is an in-memory pdfStore, and the fileStore that reads back what
 // it stored.
 type fakePDFs struct {
-	ids    map[string]string // group + "/" + filename → id
-	data   map[string][]byte // id → bytes
-	finds  int
-	stores map[string]int // group → stores
-	names  []string       // stored filenames, in order
+	fileStore                   // nil: a PDF is never staged or linked to
+	ids       map[string]string // group + "/" + filename → id
+	data      map[string][]byte // id → bytes
+	finds     int
+	stores    map[string]int // group → stores
+	names     []string       // stored filenames, in order
 }
 
 func (f *fakePDFs) findPDF(_ context.Context, group, filename string) (string, bool, error) {

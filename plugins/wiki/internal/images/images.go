@@ -13,11 +13,15 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/webp"
 )
 
 // Size and dimension limits imposed by the riki wiki.
@@ -37,7 +41,65 @@ var (
 	ErrTooLarge   = errors.New("images: image exceeds the size limit")
 	ErrBadImage   = errors.New("images: content does not match an image")
 	ErrDimensions = errors.New("images: image dimensions exceed the limit")
+	ErrUploadType = errors.New("images: only PNG, JPEG, GIF, WebP and BMP images can be uploaded, each under its own type")
 )
+
+// uploadTypes are the images an upload link is made for: by extension, the
+// media type the uploader must declare. They are the ones garnish draws.
+//
+// SVG is left out on purpose. It is a document, not a picture: it can hold
+// script, and a link to one that is opened rather than shown runs it on the
+// storage's origin, as whoever saved it wrote it. Telling a harmless one apart
+// takes a sanitiser, and garnish does not draw SVG in a page at all.
+var uploadTypes = map[string]string{
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".bmp":  "image/bmp",
+}
+
+// CheckDeclared checks what somebody says of an image before an upload link is
+// made: a plain file name with an extension of uploadTypes, that extension's
+// media type, and a size of 1 to MaxBytes.
+func CheckDeclared(name, mime string, size int64) error {
+	if _, err := ResolveUploadRef("page.md", "images/"+name); err != nil {
+		return err
+	}
+	if want := uploadTypes[strings.ToLower(path.Ext(name))]; want == "" || mime != want {
+		return ErrUploadType
+	}
+	if size <= 0 {
+		return ErrEmpty
+	}
+	if size > MaxBytes {
+		return fmt.Errorf("%w: it is %d bytes, over %d", ErrTooLarge, size, MaxBytes)
+	}
+	return nil
+}
+
+// CheckUploaded is Check for bytes that came through an upload link, to be saved
+// as name: only the types of uploadTypes, and every one of them has to have a
+// header its decoder reads, not just the right first bytes.
+func CheckUploaded(name string, data []byte) error {
+	ext := strings.ToLower(path.Ext(name))
+	if uploadTypes[ext] == "" {
+		return ErrUploadType
+	}
+	if err := Check(name, data); err != nil {
+		return err
+	}
+	decode := map[string]func(io.Reader) (image.Config, error){".webp": webp.DecodeConfig, ".bmp": bmp.DecodeConfig}[ext]
+	if decode == nil {
+		return nil // Check has read it
+	}
+	cfg, err := decode(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("%w: %q: %v", ErrBadImage, name, err)
+	}
+	return checkDimensions(name, cfg)
+}
 
 var validExts = map[string]bool{
 	".png":  true,
@@ -149,13 +211,18 @@ func Check(name string, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: %q: %v", ErrBadImage, name, err)
 		}
-		if cfg.Width <= 0 || cfg.Height <= 0 {
-			return fmt.Errorf("%w: %q has invalid dimensions %dx%d", ErrBadImage, name, cfg.Width, cfg.Height)
-		}
-		if cfg.Width > MaxSide || cfg.Height > MaxSide ||
-			int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
-			return fmt.Errorf("%w: %q is %dx%d", ErrDimensions, name, cfg.Width, cfg.Height)
-		}
+		return checkDimensions(name, cfg)
+	}
+	return nil
+}
+
+func checkDimensions(name string, cfg image.Config) error {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return fmt.Errorf("%w: %q has invalid dimensions %dx%d", ErrBadImage, name, cfg.Width, cfg.Height)
+	}
+	if cfg.Width > MaxSide || cfg.Height > MaxSide ||
+		int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
+		return fmt.Errorf("%w: %q is %dx%d", ErrDimensions, name, cfg.Width, cfg.Height)
 	}
 	return nil
 }

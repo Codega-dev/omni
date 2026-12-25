@@ -26,8 +26,9 @@
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
-//	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
-//	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
+//	wiki.image.read     { slug, ref, draft? }          -> { path, file_id, url, expires_at } | { path, missing: true }
+//	wiki.image.upload   { name, type, size }           -> { upload, url, method, headers: [{name, value}], expires_at } (editors)
+//	wiki.image.save     { slug, ref, upload | file_id, draft? } -> { draft, path, ref, written }
 //	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang?, archived? }
 //	                                                     -> { file_id, name, pages, bytes, partial, left_out }
 //	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
@@ -343,6 +344,7 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.validate", s.validate},
 		{"wiki.inbound", s.inbound},
 		{"wiki.image.read", s.imageRead},
+		{"wiki.image.upload", s.imageUpload},
 		{"wiki.image.save", s.imageSave},
 		{"wiki.pdf", s.pdf},
 		{"wiki.pdf.outline", s.pdfOutline},

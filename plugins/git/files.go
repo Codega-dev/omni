@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -140,6 +141,17 @@ func (f pluginFileStore) meta(ctx context.Context, id string) (fileMeta, error) 
 	}, nil
 }
 
+// withoutURL is err without the address http.Client puts in its errors. A
+// presigned address is all it takes to use the file, and errors are logged and
+// answered to clients.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
 func (f pluginFileStore) fetch(ctx context.Context, id string, size int64) ([]byte, error) {
 	var res struct {
 		FilesDownloadURL string `json:"filesDownloadURL"`
@@ -156,11 +168,11 @@ func (f pluginFileStore) fetch(ctx context.Context, id string, size int64) ([]by
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, res.FilesDownloadURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("git: fetch %s: %w", id, err)
+		return nil, fmt.Errorf("git: fetch %s: %w", id, withoutURL(err))
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("git: fetch %s: %w", id, err)
+		return nil, fmt.Errorf("git: fetch %s: %w", id, withoutURL(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -224,7 +236,7 @@ func (f pluginFileStore) export(ctx context.Context, groupID, filename, mime str
 	}
 	req, err := http.NewRequestWithContext(ctx, method, up.RequestUploadFiles.PresignedURL, bytes.NewReader(data))
 	if err != nil {
-		return "", fmt.Errorf("git: export put %s: %w", filename, err)
+		return "", fmt.Errorf("git: export put %s: %w", filename, withoutURL(err))
 	}
 	req.Header.Set("Content-Type", mime)
 	for _, h := range up.RequestUploadFiles.Headers {
@@ -232,7 +244,7 @@ func (f pluginFileStore) export(ctx context.Context, groupID, filename, mime str
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("git: export put %s: %w", filename, err)
+		return "", fmt.Errorf("git: export put %s: %w", filename, withoutURL(err))
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -316,8 +328,9 @@ func sweepExports(ctx context.Context, fs fileStore, now time.Time) (int, error)
 	return deleted, errors.Join(errs...)
 }
 
-// listExports returns every row in every group's .git-export folder
-// with its id and upload time.
+// listExports returns every row in every group's .git-export folder with its id
+// and upload time, the unconfirmed ones of an export that broke off included:
+// nothing else ever removes those.
 func (f pluginFileStore) listExports(ctx context.Context) ([]exportRow, error) {
 	var res struct {
 		Folders []struct {
@@ -339,7 +352,7 @@ func (f pluginFileStore) listExports(ctx context.Context) ([]exportRow, error) {
 			} `json:"files"`
 		}
 		if err := f.p.Query(ctx,
-			`query($f: UUID!) { files(filter: {folderId: {_eq: $f}, confirmedAt: {_is_null: false}}) { id uploadedAt } }`,
+			`query($f: UUID!) { files(filter: {folderId: {_eq: $f}}) { id uploadedAt } }`,
 			map[string]any{"f": folder.ID}, &ex); err != nil {
 			return nil, fmt.Errorf("git: list export rows %s: %w", folder.ID, err)
 		}
@@ -354,13 +367,14 @@ func (f pluginFileStore) listExports(ctx context.Context) ([]exportRow, error) {
 	return rows, nil
 }
 
-// deleteExport deletes one row by id.
+// deleteExport deletes one row by id. purge takes its bytes out of the storage
+// backend with it, which a plain delete does not.
 func (f pluginFileStore) deleteExport(ctx context.Context, id string) error {
 	var res struct {
 		DeleteFiles *bool `json:"deleteFiles"`
 	}
 	if err := f.p.Mutate(ctx,
-		`mutation($id: ID!) { deleteFiles(id: $id) }`,
+		`mutation($id: ID!) { deleteFiles(id: $id, purge: true) }`,
 		map[string]any{"id": id}, &res); err != nil {
 		return fmt.Errorf("git: delete export %s: %w", id, err)
 	}

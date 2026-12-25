@@ -331,50 +331,92 @@ plugin for storage, with the server authenticating the hop.
   else the first page's reason.
 - `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
   page, already? }`: the caller takes back their own signature.
-- `wiki.image.read { slug, ref, draft? }` -> `{ path, file_id }` or
-  `{ path, missing: true }` — answer a Files id for a page image, from the
-  default branch or the draft named by `draft`. The page's file path is its
+- `wiki.image.read { slug, ref, draft? }` — `{ path, file_id, url, expires_at }` or
+  `{ path, missing: true }`: a short link to a page image, from the default branch
+  or the draft named by `draft`. A GET of `url`, with no credential, answers the
+  bytes until `expires_at`. The page's file path is its
   slug plus `.md`, so no page lookup is needed and a page that exists only in
   a draft still resolves its images. `ref` is the markdown image reference
   (`images/x.png` resolves beside the page, e.g. `dept/images/x.png` for
   `dept/page`; `/images/x.png` resolves under `static/images/`) and only
   references `images.ResolveRef` accepts are exported, so no other repository
-  file is served. The file is copied into Files storage through the git
-  plugin's `git.export`, which picks the caller's billing group when it has
-  one and otherwise the first of its groups in sorted order, so the caller can
-  download it and repeated reads reuse the same export. No image byte crosses
-  the plugin channel: the caller reads the bytes with `filesDownloadURL(file_id)`
-  as the user. A path that does not exist answers `{ path, missing: true }`.
-  Requires the git backend. Readers may call it: `wiki_reader` holds
-  `invoke wiki.image.read`.
-- `wiki.image.save { slug, ref, file_id, draft? }` ->
-  `{ draft, path, ref, written }` — commit an uploaded image into the draft,
-  numbering the name on a clash. The caller uploads the bytes to Files
-  storage first (`requestUploadFiles`, PUT, `confirmUploadFiles`) and sends
-  the upload's `file_id` here; no image byte crosses the plugin channel,
-  because the git plugin pulls them from the blob store itself. `ref` is the
-  markdown reference the page will use and must name a file directly under
-  `images/` or `/images/`: `images/x.png` lands beside the page (e.g.
+  file is served. No image byte crosses the plugin channel: the git plugin's
+  `git.export` copies the file into Files storage. `file_id` is that copy, for
+  clients from before `url`, whose people read it with a `read files` grant of
+  their own. For them it goes to the caller's billing group when it has one, else
+  the first of its groups in sorted order; repeated reads reuse it. See
+  [Images without a grant on Files](#images-without-a-grant-on-files). Requires the
+  git backend. Every wiki role may call it.
+- `wiki.image.upload { name, type, size }` — editors: `{ upload, url, method,
+  headers: [{ name, value }], expires_at }`, a link to upload one image to. `name` is
+  a plain file name, `type` its media type and `size` its exact size in bytes. Send
+  the bytes to `url` with `method` (`PUT`) and `headers` before `expires_at`, then
+  call `wiki.image.save` with `upload` within the hour. PNG, JPEG, GIF, WebP and
+  BMP, up to 25 MiB, each under its own type and extension; anything else is
+  `NOT_ALLOWED` and nothing is made. [SVG is left out](#images-without-a-grant-on-files).
+- `wiki.image.save { slug, ref, upload | file_id, draft? }` —
+  `{ draft, path, ref, written }`: commit an uploaded image into the draft,
+  numbering the name on a clash. Send exactly one of `upload`, the text
+  `wiki.image.upload` answered this caller, and `file_id`, a confirmed Files upload
+  the caller may read with their own grants (older clients). No image byte
+  crosses the plugin channel, because the git plugin pulls them from the blob store
+  itself. `ref` is the markdown reference the page will use and must name a file
+  directly under `images/` or `/images/`: `images/x.png` lands beside the page (e.g.
   `dept/images/x.png` for `dept/page`), `/images/x.png` lands in the shared
-  `static/images/`. PNG, JPEG, GIF and the other image formats `images.Check`
-  accepts are allowed, up to 25 MiB. The upload must be confirmed, belong to
-  one of the caller's groups (the plugin's own key reaches every group, so
-  the handler checks the user's memberships itself), and be within the size
-  limit before anything is fetched. A name already holding the same bytes is
-  reused, not written again (`written` false); a name holding other bytes is
-  saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
-   request's prefix plus the name that landed, so the page links to the file
-   actually saved. Each image is its own commit (`Add image <path>`). The
-   answer's `draft` is the worktree the image landed in, forked off the
-   default branch when the request had none; the page save rides it. Images
-   are not pages, so nothing reloads. Requires the git backend, and only
-   `wiki_editor` (`invoke wiki.*`) may call it.
-   The upload itself goes into the caller's `.wiki-images/uploads` group
-   folder, and the save copies the bytes into git and leaves the upload in
-   place. An hourly sweep, which also runs once at startup, then deletes
-   staging rows older than 1 day, so the staging folder holds an upload for
-   1 day. The sweep needs the `delete files` grant.
+  `static/images/`. The bytes are checked here, whatever was declared: at most
+  25 MiB, and an image of the type `ref`'s extension names. The page must exist in
+  `draft`, or in the default branch without one (`NOT_FOUND`), so a page that is
+  only in the draft can have images. An upload that is somebody else's, too old or
+  not there yet is `NOT_ALLOWED`: upload the image again. A name already holding the
+  same bytes is reused, not written again (`written` false); a name holding other
+  bytes is saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
+  request's prefix plus the name that landed, so the page links to the file
+  actually saved. Each image is its own commit (`Add image <path>`). The
+  answer's `draft` is the worktree the image landed in, forked off the
+  default branch when the request had none; the page save rides it. Images
+  are not pages, so nothing reloads. Requires the git backend.
 - `wiki.refresh {}` — rebuild from the backend now.
+
+## Images without a grant on Files
+
+No wiki role has a grant on `files`, and none is needed. The plugin makes the Files
+rows with its own key and hands out links.
+
+| Who | Reaches | By |
+|---|---|---|
+| Everyone who may read pages | the images that references name, published and in drafts | a link that reads one file for 5 minutes |
+| Editors and publishers | one new object per request | a link that writes it for 5 minutes and reads nothing |
+| Editors and publishers | committing what they uploaded, for an hour | `upload`, which is sealed for them |
+| Somebody with `read files` of their own | committing a file they can read | `file_id`, looked up as them |
+
+- **A link is a bearer link.** It works for whoever holds it, signed in or not,
+  until it expires. That is why it is short. It names no person and holds no
+  credential. Do not store, log or share one: ask again. The plugins keep links
+  out of their logs and errors.
+- **invariant:** the plugin's key reads every file of every group, so
+  `wiki.image.save` uses it only for an `upload` it sealed for this caller
+  (`uploadSeal`). A file id proves nothing; omni is asked, as the caller, whether
+  they may read it. Being in the file's group is not enough.
+- **invariant:** what is committed is what was checked. An upload link still works
+  while the save looks at the bytes, so `git.write` is told their sha256.
+- **An upload belongs to nobody's account.** Its row is owned by the plugin's, in
+  `.wiki-images/uploads` of the caller's billing group, else the first of their
+  groups in sorted order: a group's bytes stay in the group. People with `read files`
+  there can see it, as they could see the uploads of older clients.
+- **The key that seals uploads ends with the process.** After a restart of the
+  plugin an upload not saved yet is `NOT_ALLOWED`, and the client uploads again.
+- **SVG cannot be uploaded.** It can hold script, which runs when its link is
+  opened rather than shown, and garnish draws no SVG in a page. SVG files already
+  in the repository are still answered, and somebody with their own grant can still
+  save one by `file_id`.
+- **Cleaning up.** An hourly sweep, which also runs at startup, deletes what is
+  older than a day in `.wiki-images/uploads`, saved, abandoned or never sent, with
+  its bytes. The copies made for reading are the git plugin's, which deletes them
+  the same way after 7 days.
+- **Storage.** The links are omni's own presigned links
+  ([Files & storage](../../files-and-storage.md)), on the local adapter too. An
+  adapter that takes no `PUT` (Cloudinary, the reference adapters) cannot take
+  uploads, and Google Drive's download links need an omni credential as well.
 
 ## Missing pages
 
@@ -472,7 +514,7 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.history` | `versions` |
 | `wiki.validate`, `wiki.inbound` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
-| `wiki.image.read`, `wiki.image.save` | `blobs` |
+| `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
@@ -908,13 +950,14 @@ with `-v`.
    group's roles `wiki_reader`, `wiki_editor` and `wiki_publisher`. Never enable the git
    module for people who are to go through the wiki.
 5. `POST /access/add-people {"group_id": …, "role_id": …, "entries": ["…"]}` for each role.
-6. **Pictures** need more than a wiki role: the client moves their bytes through Files.
-   Give readers a role with `read files` in the group, and editors one with `write files`
-   too. Without it pages show no pictures and none can be added.
+6. **Pictures** need nothing more: the wiki roles read and add them. A role with
+   `read files` or `write files` that was made for this can go, once every client in
+   use reads `url` and calls `wiki.image.upload`.
 7. **Signers** need a name on their account (`updateUsers`, `name`). Signing in does not
    set one, and `wiki.sign` refuses an account without, after using up the signing proof.
 
-To upgrade, install the new plugin, repeat step 2 for it if it reports
+To upgrade, upgrade omni first, then the git plugin, then the wiki: image links and
+the sweeps use arguments an older omni refuses. Install the new plugin, repeat step 2 for it if it reports
 `needs-schema` or `needs-permissions`, and repeat step 4 for every group. Until then
 readers and editors keep what they had, and saving goes on working. Step 4 ends the web
 sessions of the group's members; API keys stay.
@@ -932,7 +975,7 @@ syncs the group's roles to the current file (memberships are never touched).
   may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
   text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that
   name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
-- `wiki_editor` saves drafts, creates and assigns them, suggests edits and settles
+- `wiki_editor` saves drafts, uploads images, creates and assigns drafts, suggests edits and settles
   suggestions (`wiki.review.write`), asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft

@@ -737,6 +737,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.review.write":         {"draft": draft, "path": path, "review": reviewOf([]string{aComment("x", "x", "x")}, nil)},
 		"wiki.signatures.request":   {"draft": draft},
 		"wiki.signatures.unrequest": {"draft": draft},
+		"wiki.image.upload":         {"name": "x.png", "type": "image/png", "size": 9},
 		"wiki.image.save":           {"draft": draft, "slug": "guides/watch", "ref": "images/x.png", "file_id": w.rita.id},
 	}
 	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",

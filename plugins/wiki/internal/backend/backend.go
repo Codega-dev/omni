@@ -153,8 +153,9 @@ type Blobs interface {
 	Stat(ctx context.Context, worktree, path string) (exists bool, sha256 string, err error)
 
 	// WriteFile commits the bytes of the Files upload fileID as path, and
-	// answers the worktree they landed in.
-	WriteFile(ctx context.Context, worktree, path, fileID, message string) (string, error)
+	// answers the worktree they landed in. sha256 is the lower-case hex digest
+	// the bytes must have; others are refused.
+	WriteFile(ctx context.Context, worktree, path, fileID, sha256, message string) (string, error)
 
 	// Export copies a file into Files storage for groupID, or reports it
 	// missing.

@@ -271,7 +271,7 @@ func (g *GitContentSource) Stat(ctx context.Context, worktree, path string) (exi
 // as path (git.write with file_id), so no image byte crosses the plugin
 // channel. It forwards the author as Write does and answers the worktree the
 // content landed in, forking one off the default branch when worktree is "".
-func (g *GitContentSource) WriteFile(ctx context.Context, worktree, path, fileID, message string) (string, error) {
+func (g *GitContentSource) WriteFile(ctx context.Context, worktree, path, fileID, sha256, message string) (string, error) {
 	var resp struct {
 		Worktree string `json:"worktree"`
 		Commit   string `json:"commit"`
@@ -280,6 +280,7 @@ func (g *GitContentSource) WriteFile(ctx context.Context, worktree, path, fileID
 		"worktree": worktree,
 		"path":     path,
 		"file_id":  fileID,
+		"sha256":   sha256,
 		"message":  message,
 	}
 	// Forward the end-user identity so commits carry their authorship, not

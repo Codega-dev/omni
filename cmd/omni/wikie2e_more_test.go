@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -428,7 +431,364 @@ func (w *world) testSigning(t *testing.T) {
 
 // --- images -------------------------------------------------------------------------------
 
-// upload puts bytes in Files storage as p, the way a client does.
+// uploadLink is wiki.image.upload's answer.
+type uploadLink struct {
+	Upload, URL, Method string
+	Headers             []struct{ Name, Value string }
+	ExpiresAt           time.Time `json:"expires_at"`
+}
+
+// send puts raw where the link says, with no credential, and answers the status.
+func (l uploadLink) send(t *testing.T, raw []byte) int {
+	t.Helper()
+	req, err := http.NewRequest(l.Method, l.URL, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range l.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
+// fetchLink reads a link with no credential, as whoever has it can.
+func fetchLink(t *testing.T, link string) (int, []byte) {
+	t.Helper()
+	res, err := http.Get(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, raw
+}
+
+func (w *world) askUpload(t *testing.T, p *person, size int) (l uploadLink) {
+	t.Helper()
+	p.must(t, "wiki.image.upload", obj{"name": "new.png", "type": "image/png", "size": size}, &l)
+	return l
+}
+
+// uploaded is the ticket of raw, sent by p as a PNG.
+func (w *world) uploaded(t *testing.T, p *person, raw []byte) string {
+	t.Helper()
+	l := w.askUpload(t, p, len(raw))
+	if code := l.send(t, raw); code != http.StatusOK {
+		t.Fatalf("PUT answered %d", code)
+	}
+	return l.Upload
+}
+
+// testImages reads and adds pictures as people with a wiki role and nothing else.
+func (w *world) testImages(t *testing.T) {
+	const slug, ref = "guides/setup", "images/pier.png"
+	type answer struct {
+		Path, Ref, Draft string
+		FileID           string `json:"file_id"`
+		Missing, Written bool
+		URL              string
+		ExpiresAt        *time.Time `json:"expires_at"`
+	}
+	read := func(p *person, draft, slug, ref string) (out answer) {
+		t.Helper()
+		p.must(t, "wiki.image.read", obj{"slug": slug, "ref": ref, "draft": draft}, &out)
+		return out
+	}
+	shows := func(what string, a answer, want []byte) {
+		t.Helper()
+		if code, raw := fetchLink(t, a.URL); code != http.StatusOK || !bytes.Equal(raw, want) {
+			t.Errorf("%s: %d, %d bytes", what, code, len(raw))
+		}
+	}
+	short := func(what string, at time.Time) {
+		t.Helper()
+		if left := time.Until(at); left < 4*time.Minute || left > 5*time.Minute {
+			t.Errorf("%s works for another %v", what, left)
+		}
+	}
+
+	// No grant on Files, for anybody.
+	var rules struct {
+		RolePermissions []struct{ Resource string }
+	}
+	w.graph(`query($r: [UUID!]) { rolePermissions(filter: {groupRoleId: {_in: $r}}) { resource } }`, obj{"r": slices.Collect(maps.Values(w.roles))}, &rules)
+	if len(rules.RolePermissions) == 0 {
+		t.Error("the wiki roles have no rules")
+	}
+	for _, r := range rules.RolePermissions {
+		if r.Resource == "files" || r.Resource == "folders" {
+			t.Errorf("a wiki role has a grant on %s", r.Resource)
+		}
+	}
+
+	pier := read(w.rita, "", slug, ref)
+	if pier.Path != "guides/images/pier.png" || pier.FileID == "" || pier.Missing || pier.ExpiresAt == nil {
+		t.Fatalf("image.read: %+v", pier)
+	}
+	shows("the reader's image", pier, pngBytes(3))
+	short("the link", *pier.ExpiresAt)
+	if strings.Contains(pier.URL, w.rita.key) || strings.Contains(pier.URL, w.rita.email) || strings.Contains(pier.URL, w.rita.id) {
+		t.Errorf("the link says who asked: %s", pier.URL)
+	}
+	if out := read(w.rita, "", slug, "images/none.png"); !out.Missing || out.FileID != "" || out.URL != "" {
+		t.Errorf("an image that is not there: %+v", out)
+	}
+	// The link is changed in no way that makes it another.
+	for what, link := range map[string]string{
+		"a later expiry":   regexp.MustCompile(`exp=\d+`).ReplaceAllString(pier.URL, "exp=99999999999"),
+		"another file":     strings.Replace(pier.URL, pier.FileID, w.rita.id, 1),
+		"a PUT":            strings.Replace(pier.URL, "op=get", "op=put", 1),
+		"no signature":     regexp.MustCompile(`&?sig=[0-9a-f]+`).ReplaceAllString(pier.URL, ""),
+		"a path out of it": strings.Replace(pier.URL, pier.FileID, "%2e%2e/%2e%2e/"+pier.FileID, 1),
+	} {
+		if link == pier.URL {
+			t.Fatalf("%s: the link was not changed: %s", what, link)
+		}
+		if code, _ := fetchLink(t, link); code == http.StatusOK {
+			t.Errorf("a link with %s works", what)
+		}
+	}
+
+	// References that name no image of a page, and drafts that are folders of the
+	// host: the clone is beside other files.
+	writeFiles(t, filepath.Join(w.dir, "clone"), map[string]string{"outside/guides/images/pier.png": "secret", "outside/guides/setup.md": "secret"})
+	for _, r := range []string{"../../policies/fuel.md", "../../../outside/guides/images/pier.png", "/../../outside/guides/images/pier.png", "file:///etc/passwd", "guides/setup.md"} {
+		var out answer
+		if err := w.rita.call("wiki.image.read", obj{"slug": slug, "ref": r}, &out); err == nil && !out.Missing {
+			t.Errorf("the reference %s answers %+v", r, out)
+		}
+	}
+	for _, d := range []string{"../outside", "../../clone/outside", "..", "../main", "no-such-draft"} {
+		refused(t, w.rita, "wiki.image.read", obj{"slug": slug, "ref": ref, "draft": d}, "502 HANDLER_ERROR")
+		refused(t, w.rita, "wiki.page", obj{"slug": slug, "draft": d}, "502 HANDLER_ERROR")
+	}
+	// Somebody who may not read the page may not read its picture.
+	refused(t, w.olga, "wiki.image.read", obj{"slug": slug, "ref": ref}, "403")
+	refused(t, w.nobody, "wiki.image.read", obj{"slug": slug, "ref": ref}, "401")
+	refused(t, w.rita, "wiki.image.upload", obj{"name": "x.png", "type": "image/png", "size": 9}, "403")
+	// Nor does the file's id help: that is for clients whose people have a grant.
+	for _, p := range append(w.staff(), w.olga) {
+		if err := p.query(`query($id: ID!) { filesDownloadURL(id: $id) }`, obj{"id": pier.FileID}, nil); err == nil {
+			t.Errorf("%s reads Files", p.email)
+		}
+		if err := p.query(`mutation($g: UUID!) { requestUploadFiles(input: {groupId: $g, filename: "x.png", mimeType: "image/png", sizeBytes: 1}) { id } }`, obj{"g": w.group}, nil); err == nil {
+			t.Errorf("%s writes Files", p.email)
+		}
+	}
+
+	draft := w.newDraft(t, w.eli, "Pictures")
+	before := w.refs()
+	save := func(p *person, slug, ref string, image obj) (out answer, code string) {
+		t.Helper()
+		body := obj{"draft": draft, "slug": slug, "ref": ref}
+		maps.Copy(body, image)
+		return out, codeOf(p.call("wiki.image.save", body, &out))
+	}
+	for what, body := range map[string]obj{
+		"SVG":       {"name": "x.svg", "type": "image/svg+xml", "size": 9},
+		"a page":    {"name": "x.html", "type": "text/html", "size": 9},
+		"too large": {"name": "x.png", "type": "image/png", "size": 25<<20 + 1},
+	} {
+		if got := codeOf(w.eli.call("wiki.image.upload", body, nil)); got != "502 NOT_ALLOWED" {
+			t.Errorf("a link for %s: %q", what, got)
+		}
+	}
+	link := w.askUpload(t, w.eli, len(pngBytes(9)))
+	short("the upload link", link.ExpiresAt)
+	if code := link.send(t, append(pngBytes(9), 0)); code == http.StatusOK {
+		t.Error("more bytes than declared were taken")
+	}
+	if _, code := save(w.eli, slug, ref, obj{"upload": link.Upload}); code != "502 NOT_ALLOWED" {
+		t.Errorf("saved before the bytes came: %q", code)
+	}
+	if code := link.send(t, pngBytes(9)); code != http.StatusOK {
+		t.Fatalf("PUT answered %d", code)
+	}
+	if code, _ := fetchLink(t, link.URL); code == http.StatusOK {
+		t.Error("an upload link reads")
+	}
+	// Emma may upload and save, and still not save what Eli uploaded, whose file
+	// id she can read off a link he shows her.
+	id := regexp.MustCompile(`[0-9a-f-]{36}\?`).FindString(link.URL)
+	id = strings.TrimSuffix(id, "?")
+	opFile, err := w.upload(w.op, w.group, "op.png", pngBytes(9))
+	if err != nil {
+		t.Fatalf("the operator uploads: %v", err)
+	}
+	for what, tc := range map[string]struct {
+		who   *person
+		image obj
+		want  string
+	}{
+		"Eli's upload, by Emma":          {w.emma, obj{"upload": link.Upload}, "502 NOT_ALLOWED"},
+		"Eli's upload by id, by Emma":    {w.emma, obj{"file_id": id}, "502 HANDLER_ERROR"},
+		"Eli's upload by id, by Eli":     {w.eli, obj{"file_id": id}, "502 HANDLER_ERROR"},
+		"somebody's file of the group":   {w.eli, obj{"file_id": opFile}, "502 HANDLER_ERROR"},
+		"the published image, by id":     {w.eli, obj{"file_id": pier.FileID}, "502 HANDLER_ERROR"},
+		"a file id for an upload":        {w.eli, obj{"upload": opFile}, "502 NOT_ALLOWED"},
+		"no such file":                   {w.eli, obj{"file_id": w.eli.id}, "502 HANDLER_ERROR"},
+		"text called PNG":                {w.eli, obj{"upload": w.uploaded(t, w.eli, []byte("GIF, honestly"))}, "502 HANDLER_ERROR"},
+		"SVG called PNG":                 {w.eli, obj{"upload": w.uploaded(t, w.eli, []byte("<svg><script>1</script></svg>"))}, "502 HANDLER_ERROR"},
+		"both kinds":                     {w.eli, obj{"upload": link.Upload, "file_id": id}, "502 HANDLER_ERROR"},
+		"a reader with Eli's own ticket": {w.rita, obj{"upload": link.Upload}, "403"},
+	} {
+		if out, code := save(tc.who, slug, ref, tc.image); code != tc.want {
+			t.Errorf("%s: %q %+v, want %q", what, code, out, tc.want)
+		}
+	}
+	if w.refs() != before {
+		t.Error("a refused image was written")
+	}
+
+	// The name is taken by another picture, so this one gets the next.
+	out, code := save(w.eli, slug, ref, obj{"upload": link.Upload})
+	if code != "" || out != (answer{Path: "guides/images/pier_1.png", Ref: "images/pier_1.png", Draft: draft, Written: true}) {
+		t.Fatalf("image.save: %q %+v", code, out)
+	}
+	branch := "refs/heads/garnish-draft/" + draft
+	if got := w.git(w.origin, "rev-parse", branch+":guides/images/pier_1.png"); got != blobID(string(pngBytes(9))) {
+		t.Errorf("origin has other bytes: %s", got)
+	}
+	if by := w.git(w.origin, "log", "-1", "--format=%ae", branch); by != w.eli.email {
+		t.Errorf("the image is by %s", by)
+	}
+	if out, code := save(w.eli, slug, ref, obj{"upload": link.Upload}); code != "" || out.Path != "guides/images/pier_1.png" || out.Written {
+		t.Errorf("the same picture again: %q %+v", code, out)
+	}
+	shows("the draft's image, for a reader", read(w.rita, draft, slug, "images/pier_1.png"), pngBytes(9))
+	if !read(w.rita, "", slug, "images/pier_1.png").Missing {
+		t.Error("the image is published before its draft")
+	}
+
+	// A page that is only in the draft has images there, and nowhere else.
+	const newSlug = "piers/two"
+	if _, code := save(w.eli, newSlug, "images/two.png", obj{"upload": w.uploaded(t, w.eli, pngBytes(5))}); code != "502 NOT_FOUND" {
+		t.Errorf("an image for a page that is not there: %q", code)
+	}
+	w.save(t, w.eli, obj{"draft": draft, "message": "Pier two", "files": []any{obj{"path": newSlug + ".md", "source": mdPage("title: Pier two", "New."), "base_version": ""}}})
+	if out, code := save(w.eli, newSlug, "images/two.png", obj{"upload": w.uploaded(t, w.eli, pngBytes(5))}); code != "" || out.Path != "piers/images/two.png" {
+		t.Errorf("an image for a page only in the draft: %q %+v", code, out)
+	}
+	shows("it, for a reader", read(w.rita, draft, newSlug, "images/two.png"), pngBytes(5))
+	if !read(w.rita, "", newSlug, "images/two.png").Missing {
+		t.Error("the new page's image is published before its draft")
+	}
+
+	// Older clients: somebody with a grant of their own on Files saves a file by
+	// its id, and reads one by it. Only a file they can read.
+	w.groupRole("files_too", w.emma, "read files", "write files")
+	own, err := w.upload(w.emma, w.group, "own.png", pngBytes(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, code := save(w.emma, slug, ref, obj{"file_id": own}); code != "" || out.Path != "guides/images/pier_2.png" {
+		t.Errorf("an older client's save: %q %+v", code, out)
+	}
+	if raw, err := w.download(w.emma, pier.FileID); err != nil || !bytes.Equal(raw, pngBytes(3)) {
+		t.Errorf("an older client's read: %d bytes, %v", len(raw), err)
+	}
+	var other struct{ CreateGroups struct{ ID string } }
+	w.graph(`mutation { createGroups(input: {name: "Elsewhere", path: "elsewhere"}) { id } }`, nil, &other)
+	elsewhere, err := w.upload(w.op, other.CreateGroups.ID, "theirs.png", pngBytes(9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, code := save(w.emma, slug, ref, obj{"file_id": elsewhere}); code != "502 HANDLER_ERROR" {
+		t.Errorf("a file of another group: %q %+v", code, out)
+	}
+
+	third := w.uploaded(t, w.eli, pngBytes(11))
+	w.run(t, "event", func(t *testing.T) {
+		l := w.rita.listen(t, nil)
+		if out, code := save(w.eli, slug, ref, obj{"upload": third}); code != "" || out.Path != "guides/images/pier_3.png" {
+			t.Errorf("image.save: %q %+v", code, out)
+		}
+		if c := l.next(t, draft); !slices.Equal(c.Paths, []string{"guides/images/pier_3.png"}) {
+			t.Errorf("the event of an image: %v", c)
+		}
+	})
+	w.run(t, "sweep", w.testImageSweep)
+	for _, name := range []string{"omni", "git", "wiki"} {
+		raw, err := os.ReadFile(w.procs[name].log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "sig=") || strings.Contains(string(raw), link.Upload) {
+			t.Errorf("%s.log has a link or a ticket", name)
+		}
+	}
+	w.eli.must(t, "wiki.draft.discard", obj{"draft": draft}, nil)
+}
+
+// testImageSweep makes every upload and copy old, one of them never sent, and
+// restarts the plugins, which sweep as they start: rows and bytes are gone, and
+// a page's image is simply copied again.
+func (w *world) testImageSweep(t *testing.T) {
+	w.askUpload(t, w.eli, 9) // never sent, never saved
+	type row struct {
+		ID          string
+		ConfirmedAt *string
+	}
+	rows := func() (all []row) {
+		t.Helper()
+		var folders struct{ Folders []struct{ ID string } }
+		w.graph(`{ folders(filter: {name: {_in: ["uploads", ".git-export"]}}) { id } }`, nil, &folders)
+		for _, f := range folders.Folders {
+			var out struct{ Files []row }
+			w.graph(`query($f: UUID!) { files(filter: {folderId: {_eq: $f}}) { id confirmedAt } }`, obj{"f": f.ID}, &out)
+			all = append(all, out.Files...)
+		}
+		return all
+	}
+	old := rows()
+	if len(old) < 5 || !slices.ContainsFunc(old, func(r row) bool { return r.ConfirmedAt == nil }) {
+		t.Fatalf("staged and copied: %+v", old)
+	}
+	bytesOf := func(id string) bool {
+		_, err := os.Stat(filepath.Join(w.dir, "files", "files", w.group, id))
+		return err == nil
+	}
+	if !slices.ContainsFunc(old, func(r row) bool { return bytesOf(r.ID) }) {
+		t.Fatal("the uploads' bytes are not where this test looks")
+	}
+	for _, r := range old {
+		w.sql(t, `UPDATE files SET uploaded_at = uploaded_at - interval '8 days' WHERE id = $1::uuid`, r.ID)
+	}
+	for _, p := range []string{"git", "wiki"} {
+		w.stop(p, syscall.SIGTERM)
+		w.start(p)
+	}
+	w.eventually("the sweeps", 60*time.Second, func() error {
+		if left := rows(); len(left) != 0 {
+			return fmt.Errorf("%d rows left", len(left))
+		}
+		return nil
+	})
+	for _, r := range old {
+		if bytesOf(r.ID) {
+			t.Errorf("the bytes of %s are left", r.ID)
+		}
+	}
+	w.answers(t, w.rita)
+	w.eventually("the image again", 30*time.Second, func() error {
+		var out struct{ URL string }
+		if err := w.rita.call("wiki.image.read", obj{"slug": "guides/setup", "ref": "images/pier.png"}, &out); err != nil {
+			return err
+		}
+		if code, raw := fetchLink(t, out.URL); code != http.StatusOK || !bytes.Equal(raw, pngBytes(3)) {
+			return fmt.Errorf("%d, %d bytes", code, len(raw))
+		}
+		return nil
+	})
+}
+
+// upload puts bytes in Files storage as p, the way a client with a grant there
+// does.
 func (w *world) upload(p *person, group, name string, raw []byte) (string, error) {
 	var out struct {
 		RequestUploadFiles struct {
@@ -471,104 +831,6 @@ func (w *world) download(p *person, id string) ([]byte, error) {
 	}
 	defer res.Body.Close()
 	return io.ReadAll(res.Body)
-}
-
-func (w *world) testImages(t *testing.T) {
-	const slug, ref = "guides/setup", "images/pier.png"
-	type answer struct {
-		Path, Ref, Draft string
-		FileID           string `json:"file_id"`
-		Missing, Written bool
-	}
-	read := func(p *person, draft, ref string) (out answer) {
-		t.Helper()
-		p.must(t, "wiki.image.read", obj{"slug": slug, "ref": ref, "draft": draft}, &out)
-		return out
-	}
-	pier := read(w.rita, "", ref)
-	if pier.Path != "guides/images/pier.png" || pier.FileID == "" || pier.Missing {
-		t.Fatalf("image.read: %+v", pier)
-	}
-	if out := read(w.rita, "", "images/none.png"); !out.Missing || out.FileID != "" {
-		t.Errorf("an image that is not there: %+v", out)
-	}
-	refused(t, w.rita, "wiki.image.read", obj{"slug": slug, "ref": "../../policies/fuel.md"}, "502 HANDLER_ERROR")
-
-	// A wiki role alone does not reach the bytes, in either direction: the client
-	// moves them through Files, and no wiki role has a grant there.
-	if _, err := w.download(w.rita, pier.FileID); err == nil {
-		t.Error("a wiki role now reaches Files: say so here and in the deployment note")
-	}
-	draft := w.newDraft(t, w.eli, "Pictures")
-	if _, err := w.upload(w.eli, w.group, "new.png", pngBytes(9)); err == nil || !strings.Contains(err.Error(), "not authorized to write Files") {
-		t.Errorf("an upload with only a wiki role: %v", err)
-	}
-
-	o := w.operated
-	o.step("for images: a role in the group with read files (readers) and write files (editors) besides the wiki roles")
-	o.groupRole("wiki_images_read", w.rita, "read files")
-	o.groupRole("wiki_images_write", w.eli, "read files", "write files")
-	if raw, err := w.download(w.rita, pier.FileID); err != nil || !bytes.Equal(raw, pngBytes(3)) {
-		t.Errorf("the reader's image: %d bytes, %v", len(raw), err)
-	}
-
-	before := w.refs()
-	save := func(id string) (out answer, code string) {
-		t.Helper()
-		err := w.eli.call("wiki.image.save", obj{"draft": draft, "slug": slug, "ref": ref, "file_id": id}, &out)
-		return out, codeOf(err)
-	}
-	must := func(p *person, group string, raw []byte) string {
-		t.Helper()
-		id, err := w.upload(p, group, "new.png", raw)
-		if err != nil {
-			t.Fatalf("upload as %s: %v", p.email, err)
-		}
-		return id
-	}
-	var other struct{ CreateGroups struct{ ID string } }
-	w.graph(`mutation { createGroups(input: {name: "Elsewhere", path: "elsewhere"}) { id } }`, nil, &other)
-	for what, id := range map[string]string{
-		"not an image":              must(w.eli, w.group, []byte("GIF, honestly")),
-		"in a group that isn't his": must(w.op, other.CreateGroups.ID, pngBytes(9)),
-		"no such upload":            w.eli.id,
-	} {
-		if out, code := save(id); code != "502 HANDLER_ERROR" {
-			t.Errorf("an upload that is %s: %q %+v", what, code, out)
-		}
-	}
-	if w.refs() != before {
-		t.Error("a refused image was written")
-	}
-	// The name is taken by another picture, so this one gets the next.
-	mine := must(w.eli, w.group, pngBytes(9))
-	out, code := save(mine)
-	if code != "" || out != (answer{Path: "guides/images/pier_1.png", Ref: "images/pier_1.png", Draft: draft, Written: true}) {
-		t.Fatalf("image.save: %q %+v", code, out)
-	}
-	if got := w.git(w.origin, "rev-parse", "refs/heads/garnish-draft/"+draft+":guides/images/pier_1.png"); got != blobID(string(pngBytes(9))) {
-		t.Errorf("origin has other bytes: %s", got)
-	}
-	if out, code := save(mine); code != "" || out.Path != "guides/images/pier_1.png" || out.Written {
-		t.Errorf("the same picture again: %q %+v", code, out)
-	}
-	if raw, err := w.download(w.rita, read(w.rita, draft, "images/pier_1.png").FileID); err != nil || !bytes.Equal(raw, pngBytes(9)) {
-		t.Errorf("the draft's image: %d bytes, %v", len(raw), err)
-	}
-	if !read(w.rita, "", "images/pier_1.png").Missing {
-		t.Error("the image is published before its draft")
-	}
-	third := must(w.eli, w.group, pngBytes(11))
-	w.run(t, "event", func(t *testing.T) {
-		l := w.rita.listen(t, nil)
-		if out, code := save(third); code != "" || out.Path != "guides/images/pier_2.png" {
-			t.Errorf("image.save: %q %+v", code, out)
-		}
-		if c := l.next(t, draft); !slices.Equal(c.Paths, []string{"guides/images/pier_2.png"}) {
-			t.Errorf("the event of an image: %v", c)
-		}
-	})
-	w.eli.must(t, "wiki.draft.discard", obj{"draft": draft}, nil)
 }
 
 // groupRole gives p a further role in the group, made for it, with grants.

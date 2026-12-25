@@ -698,13 +698,15 @@ func (brokenStore) Request(context.Context, ...string) ([]signRow, error) {
 // staging sweep's delete of a Files row in files.go (an uploaded image, never
 // a signature), matched by its exact text so any new mutation still fails here.
 func TestSignaturesAreInsertOnly(t *testing.T) {
-	const stagingDelete = "`mutation($id: ID!) { deleteFiles(id: $id) }`"
+	const stagingDelete = "`mutation($id: ID!) { deleteFiles(id: $id, purge: true) }`"
 	// The owner approved three more Files mutations in files.go (2026-12-23):
-	// they store archived PDFs and touch no signature. Whole literals only.
+	// they store archived PDFs and touch no signature. Whole literals only. Since
+	// 2026-12-25 the same three also stage image uploads (wiki.image.upload), which
+	// is why the second takes a time limit; purge above deletes an upload's bytes.
 	filesStores := map[string]bool{
-		"`mutation($input: FoldersCreateInput!) { createFolders(input: $input) { id } }`":                                                      true,
-		"`mutation($input: RequestUploadFilesInput!) { requestUploadFiles(input: $input) { id presignedURL method headers { name value } } }`": true,
-		"`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`":                                                                          true,
+		"`mutation($input: FoldersCreateInput!) { createFolders(input: $input) { id } }`":                                                                                  true,
+		"`mutation($input: RequestUploadFilesInput!, $ttl: Int) { requestUploadFiles(input: $input, expiresIn: $ttl) { id presignedURL method headers { name value } } }`": true,
+		"`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`":                                                                                                      true,
 	}
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)

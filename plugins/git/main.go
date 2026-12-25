@@ -17,7 +17,7 @@
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
 //	git.commit            { worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }
 //	                      -> { status: "committed"|"stale"|"moved", ... } (see gitrepo.CommitResult)
-//	git.write             { worktree?, path, content_b64 | file_id, message, author_name?, author_email? } -> { worktree, commit, version }
+//	git.write             { worktree?, path, content_b64 | file_id, sha256?, message, author_name?, author_email? } -> { worktree, commit, version }
 //	git.stat              { worktree?, path }                 -> { exists, size, sha256 }
 //	git.export            { worktree?, path, group_id }       -> { file_id, sha256, size } | { missing: true }
 //	git.remove            { worktree, path }                  -> { ok }
@@ -451,6 +451,7 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 		Path        string  `json:"path"`
 		ContentB64  *string `json:"content_b64"`
 		FileID      *string `json:"file_id"`
+		SHA256      string  `json:"sha256"`
 		Message     string  `json:"message"`
 		AuthorName  string  `json:"author_name"`
 		AuthorEmail string  `json:"author_email"`
@@ -460,6 +461,9 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	if (req.ContentB64 == nil) == (req.FileID == nil) {
 		return nil, fmt.Errorf("git: give exactly one of content_b64 or file_id")
+	}
+	if req.SHA256 != "" && req.FileID == nil {
+		return nil, fmt.Errorf("git: sha256 goes with file_id")
 	}
 	var content []byte
 	if req.FileID != nil {
@@ -482,6 +486,9 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 		content, err = s.files.fetch(ctx, *req.FileID, meta.size)
 		if err != nil {
 			return nil, err
+		}
+		if req.SHA256 != "" && sha256Hex(content) != req.SHA256 {
+			return nil, plugin.Refusef(plugin.CodeNotAllowed, "git: the bytes of file %s are not the ones asked for; they changed since they were looked at", *req.FileID)
 		}
 	} else {
 		var err error

@@ -59,6 +59,9 @@ type server struct {
 	// Files access; image.save reports that instead of nil-dereferencing.
 	files fileStore
 
+	// uploads seals who may save which upload (image_upload.go).
+	uploads uploadSeal
+
 	// pdfs stores drawn PDFs in a group's file storage.
 	pdfs pdfStore
 

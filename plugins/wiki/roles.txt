@@ -20,6 +20,9 @@
 # narrow, give the chosen people wiki_publisher, delete the block and
 # re-enable the module for each group.
 #
+# No role has a grant on files, by design: wiki.image.read answers a short link
+# and wiki.image.upload takes one image for wiki.image.save.
+#
 # wiki.search is a model tool, not a handler: every role holds it
 # explicitly because the model tools are named one by one. It runs the
 # search plugin as the caller, so the person still needs their own grant
@@ -89,6 +92,7 @@ invoke wiki.sign.withdraw
 invoke wiki.signatures.request
 invoke wiki.signatures.unrequest
 invoke wiki.image.read
+invoke wiki.image.upload
 invoke wiki.image.save
 invoke wiki.find_pages
 invoke wiki.get_page

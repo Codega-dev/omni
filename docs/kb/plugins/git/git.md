@@ -50,11 +50,12 @@ rejected. Commit authorship comes from the server-vouched identity
   write starts a new draft named `<user>-<slug of the message's first line>`
   (or the slug of `draft_name`), with `-2`, `-3` appended when the name is
   taken locally or on origin.
-- `git.write { worktree?, path, content_b64 | file_id, message }` — a write
+- `git.write { worktree?, path, content_b64 | file_id, sha256?, message }` — a write
   with no worktree branches off the default branch and returns the new
   worktree id. Exactly one of `content_b64` and `file_id` must be set. With
   `file_id` the bytes come from a confirmed Files upload instead of the
-  request body.
+  request body, and with `sha256` (lower-case hex) they must be the ones the
+  caller checked: other bytes are `NOT_ALLOWED` and nothing is written.
 - `git.stat { worktree?, path } -> { exists, size, sha256 }` — whether a path
   exists, its size and the lower-case hex sha256 of its bytes, without
   sending them. A missing file answers `{ exists: false }`; a directory is an
@@ -126,8 +127,9 @@ instead at omni's 50 MB upload limit for one file.
 Exports are content-addressed per group: a file is stored as
 `<sha256><extension>` in the group's root `.git-export` folder, so the same
 image uploads once per group and later exports reuse the row for 6 days.
-Exports live 7 days: an hourly sweep deletes every copy older than that,
-and a later read exports again. A delete that fails is skipped and retried
+Exports live 7 days: an hourly sweep deletes every copy older than that, its
+bytes and those of an export that broke off included, and a later read exports
+again. A delete that fails is skipped and retried
 on the next sweep.
 
 ### Who may read a file's bytes
