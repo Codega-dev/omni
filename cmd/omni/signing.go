@@ -135,7 +135,7 @@ type signingHandler struct {
 // signingPerson reports whether u is a person on their own credential: never
 // a plugin or service account, nor a delegated, OAuth or app token.
 func signingPerson(u auth.User) bool {
-	return u.ID != "" && u.Kind == "human" && u.Actor == "" && u.Client == "" && u.Audience == "" && u.GroupBound == ""
+	return u.ID != "" && u.Kind == "human" && u.Agent() == "" && u.Client == "" && u.Audience == "" && u.GroupBound == ""
 }
 
 // start resolves the caller of an authenticated /auth/sign/ route to their

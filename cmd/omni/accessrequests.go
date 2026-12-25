@@ -359,7 +359,7 @@ func checkTicketTransition(ctx context.Context, mod *moduleGate, userID, groupID
 // delegated audience; the Actor check holds even if a mount changes.
 func accessApprover(req *http.Request) (auth.User, bool) {
 	u, ok := auth.UserFromContext(req.Context())
-	return u, ok && u.ID != "" && u.Kind == "human" && u.Actor == ""
+	return u, ok && u.ID != "" && u.Kind == "human" && u.Agent() == ""
 }
 
 // refuseNonHuman answers 403 for a caller accessApprover refused and
