@@ -70,14 +70,15 @@ rejected. Commit authorship comes from the server-vouched identity
   starting with that string, both together the union. A name that does not
   exist is absent, `names: []` picks nothing and an empty `prefix` counts as
   absent. Only the returned files' blobs are read.
-- `git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}] }`
+- `git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}], author_name?, author_email? }`
   — `{ status: "written" | "stale", version }`: `put`, `append` and `delete`
   ops, in order, as one commit and one push under the repo lock; a failed
   push saves nothing. `base` is the `version` the caller read (`""` = no
   details yet): if it differs, the answer is `stale` with the current version
   and nothing is written. Without `base`, concurrent appends all survive.
   `content_b64` is required for `put` and `append`. A `delete` of a folder
-  name removes everything under it.
+  name removes everything under it. The commit's author is the one a calling
+  plugin forwards, as in `git.commit`, else the caller.
 - Details names may hold folders (`review/guides/setup.md.json`, any
   Unicode), at most 1024 bytes. A read's `names` and every write op refuse an
   empty, `.`, `..` or `.git` (any case) segment, a leading or trailing slash,

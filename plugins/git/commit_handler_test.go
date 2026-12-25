@@ -162,7 +162,7 @@ func TestCommitHandler_BaseAndRefusals(t *testing.T) {
 // git.drafts.meta.read and git.drafts.meta.write, including a stale base as
 // data, a creating commit's meta, and base64 content.
 func TestDraftsHandlers_ListAndDetails(t *testing.T) {
-	_, srv, _ := eventFixture(t)
+	origin, srv, _ := eventFixture(t)
 	c, err := call(t, srv.commit, map[string]any{
 		"message": "Add notes", "author_email": "ana@example.com",
 		"ops":  []map[string]any{{"op": "write", "path": "notes.md", "content_b64": b64("n\n")}},
@@ -183,9 +183,13 @@ func TestDraftsHandlers_ListAndDetails(t *testing.T) {
 	}
 
 	w, err := call(t, srv.metaWrite, map[string]any{"worktree": id, "base": r["version"],
+		"author_name": "bob", "author_email": "bob@example.com",
 		"ops": []map[string]any{{"op": "put", "name": "assignee.txt", "content_b64": b64("bob")}}})
 	if err != nil || w["status"] != "written" || w["version"] == r["version"] {
 		t.Fatalf("write = %v %v", w, err)
+	}
+	if who, err := exec.Command("git", "-C", origin, "log", "-1", "--format=%an %ae", "garnish-draft-meta/"+id).Output(); err != nil || string(who) != "bob bob@example.com\n" {
+		t.Errorf("the details commit is by %q, %v; want the forwarded author", who, err)
 	}
 	st, err := call(t, srv.metaWrite, map[string]any{"worktree": id, "base": r["version"],
 		"ops": []map[string]any{{"op": "append", "name": "comments.jsonl", "content_b64": b64("x\n")}}})

@@ -24,7 +24,7 @@
 //	git.rename            { worktree, oldPath, newPath }      -> { ok }
 //	git.drafts.list       {}                                  -> { drafts: [{ id, branch, head, updated, ahead, pushed, meta_version, details? }] }
 //	git.drafts.meta.read  { worktree, names?, prefix? }       -> { version, files: { name: content_b64 } }
-//	git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}] } -> { status: "written"|"stale", version }
+//	git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}], author_name?, author_email? } -> { status: "written"|"stale", version }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
 //	git.worktrees.delete  { worktree }                        -> { ok }
@@ -379,6 +379,9 @@ func (s *server) metaWrite(ctx context.Context, body []byte) ([]byte, error) {
 		Worktree string       `json:"worktree"`
 		Base     *string      `json:"base"`
 		Ops      []metaOpWire `json:"ops"`
+		// The author a trusted calling plugin forwards; see authorOverride.
+		AuthorName  string `json:"author_name"`
+		AuthorEmail string `json:"author_email"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -387,7 +390,7 @@ func (s *server) metaWrite(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	name, email := authorFrom(ctx)
+	name, email := authorOverride(ctx, req.AuthorName, req.AuthorEmail)
 	res, err := s.repo.WriteMeta(req.Worktree, req.Base, ops, name, email)
 	if err != nil {
 		return nil, err
