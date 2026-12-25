@@ -55,6 +55,18 @@ func webappHandler(dir, apiOrigin string) http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		case ".js":
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case ".ttf":
+			w.Header().Set("Content-Type", "font/ttf")
+			// Only a content-hashed font (name.<12 lowercase hex>.ttf) may be
+			// cached immutably, and only when it actually exists: a missing
+			// font must not be answered with the immutable header.
+			rawPath := dir + filepath.FromSlash(r.URL.Path)
+			brPath := rawPath + ".br"
+			if hasContentHash(r.URL.Path) && (fileExists(rawPath) || fileExists(brPath)) {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 		default:
 			// index.html and the SPA shell: never cache, so a redeploy is live
 			// on the next reload.
@@ -67,7 +79,7 @@ func webappHandler(dir, apiOrigin string) http.Handler {
 		// CPU). When the client accepts br and the sibling exists, serve it with
 		// Content-Encoding: br and the original Content-Type; the browser's
 		// WebAssembly.instantiateStreaming transparently decompresses it.
-		if br := dir + filepath.FromSlash(r.URL.Path) + ".br"; ext == ".wasm" &&
+		if br := dir + filepath.FromSlash(r.URL.Path) + ".br"; (ext == ".wasm" || ext == ".ttf") &&
 			acceptsBrotli(r) && fileExists(br) {
 			w.Header().Set("Content-Encoding", "br")
 			w.Header().Add("Vary", "Accept-Encoding")
@@ -78,6 +90,32 @@ func webappHandler(dir, apiOrigin string) http.Handler {
 		}
 		fs.ServeHTTP(w, r)
 	})
+}
+
+// hasContentHash reports whether path's file name ends in a dot, exactly 12
+// lowercase hex digits and .ttf — the content-hash form a hashed font is
+// shipped under.
+func hasContentHash(path string) bool {
+	base := path
+	if i := strings.LastIndexByte(base, '/'); i >= 0 {
+		base = base[i+1:]
+	}
+	if !strings.HasSuffix(base, ".ttf") {
+		return false
+	}
+	stem := base[:len(base)-len(".ttf")]
+	if len(stem) < 14 { // at least one name character, dot, 12 hex digits
+		return false
+	}
+	if stem[len(stem)-13] != '.' {
+		return false
+	}
+	for _, c := range stem[len(stem)-12:] {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 // acceptsBrotli reports whether the request's Accept-Encoding lists br.
