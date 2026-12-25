@@ -103,8 +103,8 @@ func decodeStatusBody(t *testing.T, raw []byte) (int, json.RawMessage) {
 }
 
 func TestOpenAIModels_BothServersUnchangedAndFiltered(t *testing.T) {
-	d := newFakeUpstream(t, `{"object":"list","data":[{"id":"d-1","object":"model","owned_by":"d","name":"D One","extra":1},{"id":"d-2","object":"model","owned_by":"d"}]}`, 200, nil)
-	s := newFakeUpstream(t, `{"object":"list","data":[{"id":"s-1","object":"model","owned_by":"s","name":"S One"},{"id":"s-2","object":"model","owned_by":"s"}]}`, 200, nil)
+	d := newFakeUpstream(t, `{"object":"list","data":[{"id":"d-1","object":"model","owned_by":"d","name":"D One","extra":1},{"id":"d-2","object":"model","owned_by":"d"},{"id":"d-3","object":"model","owned_by":"d"}]}`, 200, nil)
+	s := newFakeUpstream(t, `{"object":"list","data":[{"id":"s-1","object":"model","owned_by":"s","name":"S One"},{"id":"s-2","object":"model","owned_by":"s"},{"id":"s-3","object":"model","owned_by":"s"}]}`, 200, nil)
 	cfg := Config{
 		Default:         Seat{Endpoint: d.srv.URL, Model: "d-1", APIKey: "dk"},
 		Strong:          Seat{Endpoint: s.srv.URL, Model: "s-1", APIKey: "sk"},
@@ -124,7 +124,7 @@ func TestOpenAIModels_BothServersUnchangedAndFiltered(t *testing.T) {
 		Data   []json.RawMessage `json:"data"`
 	}
 	_ = json.Unmarshal(body, &list)
-	if len(list.Data) != 4 {
+	if len(list.Data) != 6 {
 		t.Fatalf("got %d entries: %s", len(list.Data), body)
 	}
 	if !strings.Contains(string(list.Data[0]), `"extra":1`) || !strings.Contains(string(list.Data[0]), `"name":"D One"`) {
@@ -160,6 +160,13 @@ func TestOpenAIModels_BothServersUnchangedAndFiltered(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("filtered list missing %s: %v", want, ids)
+		}
+	}
+	for _, drop := range []string{"d-3", "s-3"} {
+		for _, id := range ids {
+			if id == drop {
+				t.Errorf("filtered list should drop %s: %v", drop, ids)
+			}
 		}
 	}
 }
@@ -281,21 +288,52 @@ func TestOpenAICompletions_BodyChanges(t *testing.T) {
 			t.Fatalf("status %d: %s", status, raw)
 		}
 	}
-	// Client effort kept.
-	call(mk("medium"), map[string]any{"model": "m1", "reasoning_effort": "high", "messages": []any{}})
-	if !strings.Contains(string(got), `"reasoning_effort":"high"`) {
-		t.Errorf("client effort not kept: %s", got)
+	decode := func() map[string]any {
+		var m map[string]any
+		if err := json.Unmarshal(got, &m); err != nil {
+			t.Fatalf("decode upstream body: %v (%s)", err, got)
+		}
+		return m
 	}
-	// Seat effort added when absent.
-	call(mk("medium"), map[string]any{"model": "m1", "messages": []any{}})
-	if !strings.Contains(string(got), `"reasoning_effort":"medium"`) {
-		t.Errorf("seat effort not added: %s", got)
+	wantEqual := func(want map[string]any) {
+		t.Helper()
+		gotMap := decode()
+		if len(gotMap) != len(want) {
+			t.Fatalf("upstream keys = %v, want %v (body %s)", gotMap, want, got)
+		}
+		for k, v := range want {
+			wb, _ := json.Marshal(v)
+			gb, _ := json.Marshal(gotMap[k])
+			if string(wb) != string(gb) {
+				t.Errorf("upstream %q = %s, want %s (body %s)", k, gb, wb, got)
+			}
+		}
 	}
+	rich := map[string]any{
+		"model": "m1", "temperature": 0.5, "max_tokens": 42,
+		"messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "hi"}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AA=="}}}}},
+		"tools":    []any{map[string]any{"type": "function", "function": map[string]any{"name": "f"}}},
+	}
+	// Client effort kept, everything else unchanged.
+	req := copyReq(rich)
+	req["reasoning_effort"] = "high"
+	call(mk("medium"), req)
+	wantEqual(req)
+	// Seat effort added when absent, everything else unchanged.
+	call(mk("medium"), rich)
+	want := copyReq(rich)
+	want["reasoning_effort"] = "medium"
+	wantEqual(want)
 	// default seat effort adds none.
-	call(mk("default"), map[string]any{"model": "m1", "messages": []any{}})
-	if strings.Contains(string(got), "reasoning_effort") {
-		t.Errorf("default effort added: %s", got)
-	}
+	call(mk("default"), rich)
+	wantEqual(rich)
+}
+
+func copyReq(m map[string]any) map[string]any {
+	b, _ := json.Marshal(m)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 func TestOpenAICompletions_UnknownModelAndQuota(t *testing.T) {
@@ -402,15 +440,24 @@ func TestOpenAICompletions_StreamNext(t *testing.T) {
 }
 
 func TestOpenAICompletions_CancelAndIdle(t *testing.T) {
-	started := make(chan struct{})
-	var once sync.Once
+	started := make(chan struct{}, 4)
+	upstreamCancelled := make(chan struct{}, 4)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()
-		once.Do(func() { close(started) })
+		started <- struct{}{}
 		<-r.Context().Done()
+		upstreamCancelled <- struct{}{}
 	}))
+	waitUpstreamCancelled := func(timeout time.Duration) {
+		t.Helper()
+		select {
+		case <-upstreamCancelled:
+		case <-time.After(timeout):
+			t.Fatal("upstream request context not cancelled")
+		}
+	}
 	defer up.Close()
 	cfg := Config{Default: Seat{Endpoint: up.URL, Model: "m1"}, TurnTimeoutSecs: 30}
 	srv := &server{store: newFakeStore(), cfg: cfg, rootCtx: context.Background()}
@@ -434,12 +481,14 @@ func TestOpenAICompletions_CancelAndIdle(t *testing.T) {
 	if err != nil || string(raw) != `{}` {
 		t.Fatalf("cancel: %s err=%v", raw, err)
 	}
+	waitUpstreamCancelled(3 * time.Second)
 	// Idle: set a short idle period for this test.
 	old := openaiStreamIdle
 	openaiStreamIdle = 50 * time.Millisecond
 	defer func() { openaiStreamIdle = old }()
 	// The watchdog ticks every second; allow it time to fire.
 	id = start()
+	<-started // second upstream request is in flight
 	deadline := time.Now().Add(4 * time.Second)
 	for {
 		srv.openaiMu.Lock()
@@ -453,6 +502,7 @@ func TestOpenAICompletions_CancelAndIdle(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	waitUpstreamCancelled(3 * time.Second)
 }
 
 func TestOpenAICompletions_SpendEntryAndSeatPrices(t *testing.T) {

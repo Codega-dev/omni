@@ -259,20 +259,33 @@ type routedSeat struct {
 }
 
 func (s *server) routeModel(model string, forceRefresh bool) (routedSeat, bool) {
+	findEntry := func(si seatInfo, id string) *modelEntryRaw {
+		entries, failed := s.fetchSeatModels(s.baseCtx(), si.seat, false)
+		if failed {
+			return nil
+		}
+		for i := range entries {
+			if entries[i].id == id {
+				e := entries[i]
+				return &e
+			}
+		}
+		return nil
+	}
 	if model == "default" {
-		return routedSeat{seat: s.cfg.Default}, true
+		return routedSeat{seat: s.cfg.Default, entry: findEntry(seatInfo{seat: s.cfg.Default}, s.cfg.Default.Model)}, true
 	}
 	if model == "strong" {
 		if !s.cfg.StrongConfigured() {
 			return routedSeat{}, false
 		}
-		return routedSeat{seat: s.cfg.Strong, strong: true}, true
+		return routedSeat{seat: s.cfg.Strong, strong: true, entry: findEntry(seatInfo{seat: s.cfg.Strong, strong: true}, s.cfg.Strong.Model)}, true
 	}
 	if model == s.cfg.Default.Model {
-		return routedSeat{seat: s.cfg.Default}, true
+		return routedSeat{seat: s.cfg.Default, entry: findEntry(seatInfo{seat: s.cfg.Default}, model)}, true
 	}
 	if s.cfg.StrongConfigured() && model == s.cfg.Strong.Model {
-		return routedSeat{seat: s.cfg.Strong, strong: true}, true
+		return routedSeat{seat: s.cfg.Strong, strong: true, entry: findEntry(seatInfo{seat: s.cfg.Strong, strong: true}, model)}, true
 	}
 	lookup := func(force bool) (routedSeat, bool) {
 		for _, si := range s.seats() {
@@ -668,21 +681,28 @@ func (s *server) openAICompletionsNext(ctx context.Context, body []byte) ([]byte
 	deadline := time.Now().Add(openaiNextWait)
 	st.mu.Lock()
 	st.lastPoll = time.Now()
-	for st.nextSeq <= req.After && !st.done && time.Now().Before(deadline) {
-		// Wait for a broadcast with a timer so the deadline is honoured
-		// even when no new event arrives.
-		waitFor := time.Until(deadline)
-		if waitFor <= 0 {
-			break
-		}
-		timer := time.NewTimer(waitFor)
-		go func() {
-			<-timer.C
-			st.cond.Broadcast()
-		}()
-		st.cond.Wait()
-		timer.Stop()
+	if req.After < st.base {
+		req.After = st.base
 	}
+	// One timer for the whole wait: a single goroutine broadcasts once
+	// when it fires, and exits via timerDone if we return early.
+	timer := time.NewTimer(time.Until(deadline))
+	timerDone := make(chan struct{})
+	go func() {
+		select {
+		case <-timer.C:
+			st.cond.Broadcast()
+		case <-timerDone:
+		}
+	}()
+	for st.nextSeq <= req.After && !st.done && time.Now().Before(deadline) {
+		st.cond.Wait()
+		if req.After < st.base {
+			req.After = st.base
+		}
+	}
+	timer.Stop()
+	close(timerDone)
 	ev := []string{}
 	for i := req.After; i < st.nextSeq; i++ {
 		ev = append(ev, st.events[i-st.base])
@@ -736,16 +756,22 @@ func (s *server) startIdleWatchdog() {
 		for range ticker.C {
 			s.openaiMu.Lock()
 			var idle []*openAIStream
+			var finished []string
 			for _, st := range s.streams {
 				st.mu.Lock()
 				last := st.lastPoll
 				done := st.done
 				st.mu.Unlock()
-				if !done && time.Since(last) >= openaiStreamIdle {
+				if done {
+					finished = append(finished, st.id)
+				} else if time.Since(last) >= openaiStreamIdle {
 					idle = append(idle, st)
 				}
 			}
 			s.openaiMu.Unlock()
+			for _, id := range finished {
+				s.removeStream(id)
+			}
 			for _, st := range idle {
 				st.cancel()
 				s.removeStream(st.id)
