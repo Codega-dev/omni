@@ -6,6 +6,19 @@ import (
 	"time"
 )
 
+func TestParseGuard_ActorAgent(t *testing.T) {
+	g := `v2:{"op":"empty","ref":"actor.agent","msg":"only by hand"}`
+	if _, err := ParseGuard(g); err != nil {
+		t.Fatalf("ParseGuard(actor.agent) error: %v", err)
+	}
+	if r := Eval(g, Context{Actor: Actor{ID: "u1", Agent: ""}}); !r.Allowed {
+		t.Fatalf("by hand should allow: %q", r.Message)
+	}
+	if r := Eval(g, Context{Actor: Actor{ID: "u1", Agent: "u-plugin"}}); r.Allowed {
+		t.Fatal("agent should deny")
+	}
+}
+
 func TestParseGuard_Empty(t *testing.T) {
 	if s, err := ParseGuard(""); err != nil || s != "" {
 		t.Fatalf("empty = %q, %v", s, err)

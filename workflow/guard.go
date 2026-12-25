@@ -24,6 +24,7 @@ type Actor struct {
 	Kind  string // human | plugin | system
 	ID    string
 	Email string
+	Agent string // the agent acting for the caller (a plugin's user id, or "client:<name>"); "" when by hand
 }
 
 // Result is the outcome of evaluating one guard.
@@ -54,7 +55,7 @@ func validRef(r string) bool {
 		return len(r) > len("ticket.")
 	case strings.HasPrefix(r, "data."):
 		return len(r) > len("data.")
-	case r == "actor.kind" || r == "actor.id" || r == "actor.email":
+	case r == "actor.kind" || r == "actor.id" || r == "actor.email" || r == "actor.agent":
 		return true
 	case r == "history":
 		return true
@@ -103,6 +104,8 @@ func resolver(ctx Context) predicate.Resolver {
 			return ctx.Actor.ID
 		case r == "actor.email":
 			return ctx.Actor.Email
+		case r == "actor.agent":
+			return ctx.Actor.Agent
 		case r == "history":
 			return ctx.History
 		case strings.HasPrefix(r, "links."):

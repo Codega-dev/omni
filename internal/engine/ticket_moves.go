@@ -906,6 +906,7 @@ func buildGuardContext(ctx context.Context, ds DataSource, s ir.Schema, def ir.T
 	if haveUser {
 		gctx.Actor.Kind = u.Kind
 		gctx.Actor.ID = u.ID
+		gctx.Actor.Agent = u.Agent()
 		if strings.Contains(guards, "actor.email") {
 			users, ok := s.Tables["Users"]
 			if !ok {
