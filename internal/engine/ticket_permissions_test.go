@@ -323,6 +323,28 @@ func TestOwnerChangeNeedsThePersonByHand(t *testing.T) {
 	}
 }
 
+func TestAccessOwnerChangeNeedsThePersonByHand(t *testing.T) {
+	eng := allowActions(t, []string{"change_owner bugs"}, nil)
+	rows := map[string][]map[string]any{
+		"Bugs": {{
+			"id": "b1", "kind": "bugs", "title": "old",
+			"state_id": "s1", "owner_user_id": "u1", "assignee_id": "u1",
+		}},
+		"TicketLog": {},
+	}
+	_, s, ds := ticketPermHarness(t, eng, rows)
+	bugs := s.Tables["Bugs"]
+	patch := map[string]any{"owner_user_id": "u2"}
+	// With change_owner granted, _access says yes to the person by hand...
+	if !decideTicketUpdateWithStored(ticketCtx("u1", "human"), eng, nil, ds, bugs, "b1", patch, rows["Bugs"][0]) {
+		t.Error("_access must say yes to the person by hand changing the owner")
+	}
+	// ...and no to the same person under a delegated token.
+	if decideTicketUpdateWithStored(ownerChangeCtx("u1", "human", "plugin-mci", "", ""), eng, nil, ds, bugs, "b1", patch, rows["Bugs"][0]) {
+		t.Error("_access must say no to the same person under a delegated token")
+	}
+}
+
 func TestCreateNamingAnotherOwnerNeedsChangeOwner(t *testing.T) {
 	eng := allowActions(t, []string{"write bugs"}, nil)
 	s, _ := ticketPermSchema(t)

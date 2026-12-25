@@ -230,6 +230,8 @@ func moveAgentID(ctx context.Context) string {
 	}
 	return ""
 }
+
+// ticketGroupID normalizes a row's group_id for TicketLog group_id.
 func ticketGroupID(row map[string]any) string {
 	if row == nil {
 		return ""
