@@ -269,6 +269,16 @@ instead (`writeScope` in `cmd/omni/writescope.go`, installed as the engine's
 - **Users, ApiKeys, OAuthIdentities, Plans, Plugins, AuditEvents** have no group of
   their own and need a grant in the **root** group: writing any of them is enough
   to take over an account.
+- **Every other table that carries a `group_id` column** anchors a write at the
+  row's group for every caller, not only a bound one: an update or delete at the
+  stored row's group; an update that moves the row at the old group and the new
+  one; a create that names a `group_id` at that group. A create that names no
+  group keeps the table-level check, because the scoped fill that follows picks
+  the caller's own group. A missing stored row is not anchored: an update or
+  delete of an id that does not exist goes to the table-level check. Only a
+  grant held in the row's group, in a group above it, or in the root group
+  allows the write — a grant held in an unrelated group does not, and a plugin
+  caller whose Visible set is every group needs such a grant too.
 
 A grant reaches a target when it is held in that group or an ancestor, or in the
 root `system` group, which reaches every tree. A role named `system_admin` exists
@@ -378,11 +388,18 @@ rows. The five `@scoped` enforcement points:
   create input keeps `group_id` optional so a create that omits it reaches
   this fill instead of failing GraphQL validation.
 - **`before_update`** — if the update carries a `group_id`, rejects one outside the
-  caller's **Visible** set (this guards row *moves*). An update that doesn't touch
-  `group_id` passes here; the subsequent `after_read` gates visibility, keeping
-  the path single-pass.
+  caller's **Visible** set (this guards row *moves*). A write to a row the
+  caller cannot see is authorized and answered exactly like a write to an id
+  that does not exist: the permission hooks run with the row treated as
+  missing (no anchor at the hidden row's group), and only then does the write
+  answer as a missing id — same result, same error text, nothing written, no
+  event published, no audit or `TicketLog` row naming the hidden row. This
+  covers the ticket anchor, every ticket kind, and the generic `tickets`
+  update.
 - **`before_delete`** — intentionally a no-op at this seam: resolving row existence
-  here would leak whether a row outside the caller's groups exists. A row the
+  here would leak whether a row outside the caller's groups exists. A delete of
+  a row the caller cannot see is authorized and answered exactly like a delete
+  of an id that does not exist, the same way as `before_update`. A row the
   caller can't see is indistinguishable from one that doesn't exist.
 
 Parent and link-endpoint readability: creating or moving a ticket under a parent
