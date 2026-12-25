@@ -444,7 +444,7 @@ func (s *server) baseFile(ctx context.Context, draft string, f fileSave) ([]byte
 		p := s.pages[label]
 		s.mu.RUnlock()
 		if p == nil || p.Path != f.path {
-			return nil, fmt.Errorf("wiki: page not found: %s (send base_version \"\" to create it)", label)
+			return nil, pageNotFound("wiki: page not found: %s (send base_version \"\" to create it)", label)
 		}
 		raw, err := s.src.Read(ctx, f.path)
 		if err != nil {

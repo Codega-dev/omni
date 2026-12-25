@@ -54,7 +54,9 @@ plugin for storage, with the server authenticating the hop.
   named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
   `draft` set the file is read from that draft, so a page that exists only in
   the draft is found. With `version` it serves that exact blob (the base of a
-  three-way merge); `path` or `slug` then only label the answer.
+  three-way merge); `path` or `slug` then only label the answer. A page that
+  does not exist is refused with code `NOT_FOUND` (see
+  [Missing pages](#missing-pages)).
 - `wiki.save_many { draft?, draft_name?, message, expect_head?, files, deletes? }`
   — one atomic save of several pages through `git.commit`: one lock, one
   commit, one push, or nothing. Each `files` entry is `{ path | slug, body |
@@ -346,6 +348,17 @@ plugin for storage, with the server authenticating the hop.
    staging rows older than 1 day, so the staging folder holds an upload for
    1 day. The sweep needs the `delete files` grant.
 - `wiki.refresh {}` — rebuild from the backend now.
+
+## Missing pages
+
+A handler that names one page and finds no such page answers a refusal with code
+`NOT_FOUND` ([Plugins](../../plugins.md#refusal-codes)), so a client tests the
+code and not the message: `wiki.page`, `wiki.history`, `wiki.get_page`,
+`wiki.image.save`, `wiki.pdf` and `wiki.pdf.outline` (also their answer to a
+caller outside the group), and `wiki.save` / `wiki.save_many` for a `body` or
+`source` with no `base_version` on a page that does not exist. The messages still
+read `wiki: page not found…`. A draft read that fails for another reason (an
+unknown draft, a git failure) has no `NOT_FOUND` code.
 
 ## Capabilities
 

@@ -11,6 +11,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -401,7 +402,7 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		p := s.pages[slug]
 		s.mu.RUnlock()
 		if p == nil || p.Path != path {
-			return nil, fmt.Errorf("wiki: page not found: %s", slug)
+			return nil, pageNotFound("wiki: page not found: %s", slug)
 		}
 	} else {
 		var err error
@@ -414,7 +415,11 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		if draft == "" {
 			return nil, fmt.Errorf("wiki: read %s: %w", slug, err)
 		}
-		return nil, fmt.Errorf("wiki: page not found in draft %s: %s (%v)", draft, slug, err)
+		msg := fmt.Sprintf("wiki: page not found in draft %s: %s (%v)", draft, slug, err)
+		if !absent(ctx, store, path) {
+			return nil, errors.New(msg) // the read failed; nothing says the page is missing
+		}
+		return nil, pageNotFound("%s", msg)
 	}
 	p, err := wikitree.ParsePage(path, raw)
 	if err != nil {
@@ -610,7 +615,7 @@ func (s *server) historySource(ctx context.Context, path, draft string) (backend
 		p := s.pages[slug]
 		s.mu.RUnlock()
 		if p == nil || p.Path != path {
-			return nil, fmt.Errorf("wiki: page not found: %s", slug)
+			return nil, pageNotFound("wiki: page not found: %s", slug)
 		}
 		return s.src, nil
 	}
@@ -627,7 +632,20 @@ func (s *server) historySource(ctx context.Context, path, draft string) (backend
 			return src, nil
 		}
 	}
-	return nil, fmt.Errorf("wiki: page not found in draft %s: %s", draft, slug)
+	return nil, pageNotFound("wiki: page not found in draft %s: %s", draft, slug)
+}
+
+// pageNotFound is the refusal for a page that does not exist: code NOT_FOUND,
+// which a client tests instead of the message.
+func pageNotFound(format string, args ...any) error {
+	return plugin.Refusef(plugin.CodeNotFound, format, args...)
+}
+
+// absent reports whether store lists its files and path is not among them. A
+// store that cannot be listed (an unknown draft, a git failure) reports false.
+func absent(ctx context.Context, store backend.Store, path string) bool {
+	files, err := store.List(ctx)
+	return err == nil && !slices.ContainsFunc(files, func(f backend.FileMeta) bool { return f.Path == path })
 }
 
 // --- search indexing ---------------------------------------------------------

@@ -48,7 +48,7 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 	p := s.pages[req.Slug]
 	s.mu.RUnlock()
 	if p == nil {
-		return nil, fmt.Errorf("wiki: page not found: %s", req.Slug)
+		return nil, pageNotFound("wiki: page not found: %s", req.Slug)
 	}
 	blobs, err := s.blobs()
 	if err != nil {

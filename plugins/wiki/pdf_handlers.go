@@ -45,7 +45,7 @@ import (
 var (
 	// errPDFNotFound is also what a caller outside the group is told, so the
 	// answer does not say which pages exist.
-	errPDFNotFound = errors.New("wiki: page not found")
+	errPDFNotFound = pageNotFound("wiki: page not found")
 	errPDFFailed   = errors.New("wiki: could not make the PDF")
 	errPDFExclude  = errors.New("wiki: exclude needs a guide whose page has partial: true")
 	errPDFEmpty    = errors.New("wiki: there is nothing to print")

@@ -217,6 +217,9 @@ const (
 	// subject (an identity provider it has no driver for); the caller may
 	// handle it some other way.
 	CodeUnsupported = "UNSUPPORTED"
+	// CodeNotFound says the thing the request names does not exist, as opposed
+	// to a fault in looking for it.
+	CodeNotFound = "NOT_FOUND"
 	// CodeFreshSignInRequired asks the caller to sign in again and repeat
 	// the request with the signing proof that gives them.
 	CodeFreshSignInRequired = "FRESH_SIGN_IN_REQUIRED"

@@ -102,7 +102,7 @@ by `_`). A spec marked read-only lists with the read-only hint above.
   whose work outlasts the call's budget returns a job id the caller polls (see
   [Plugins](plugins.md#tools) "Long work").
 - **Errors** are `isError` content: a plugin error is `{"code": …, "message": …}` so a model
-  can branch on `NOT_ALLOWED`, `RATE_LIMITED`, `UNSUPPORTED`; no attached plugin is
+  can branch on `NOT_ALLOWED`, `RATE_LIMITED`, `UNSUPPORTED`, `NOT_FOUND`; no attached plugin is
   "plugin not attached"; a timeout names the budget; a caller without the grant gets "not
   authorized to invoke <handler>" even when calling a tool it was never shown.
 - **Any plugin, mci included.** Every plugin publishes tools here the same way, through

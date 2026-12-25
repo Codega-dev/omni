@@ -12,6 +12,7 @@ const (
 	CodeNotAllowed          = pluginproto.CodeNotAllowed
 	CodeRateLimited         = pluginproto.CodeRateLimited
 	CodeUnsupported         = pluginproto.CodeUnsupported
+	CodeNotFound            = pluginproto.CodeNotFound
 	CodeFreshSignInRequired = pluginproto.CodeFreshSignInRequired
 )
 

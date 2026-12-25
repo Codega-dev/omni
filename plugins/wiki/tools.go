@@ -161,7 +161,7 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	if p == nil {
-		return nil, fmt.Errorf("wiki: page not found: %s", requested)
+		return nil, pageNotFound("wiki: page not found: %s", requested)
 	}
 
 	title := p.Meta.Title

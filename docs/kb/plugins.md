@@ -166,6 +166,20 @@ Errors come back typed; branch on them with `errors.As`:
 - `*plugin.SubscriptionError` — a subscription protocol problem (server sent
   `complete`/`error`, bad `connection_ack`). The subscriber reconnects on its own.
 
+### Refusal codes
+
+A handler returns `plugin.Refusef(code, format, …)` when its caller must tell a
+deliberate answer from a fault. Over `POST /plugin/<handler>` it arrives as
+`{"code", "message"}`; any other handler error has the code `HANDLER_ERROR`.
+
+| Code | Meaning |
+|---|---|
+| `NOT_ALLOWED` | The answer is no; do not retry elsewhere |
+| `RATE_LIMITED` | A refusal that lifts with time |
+| `UNSUPPORTED` | This handler does not serve this request's subject |
+| `NOT_FOUND` | What the request names does not exist |
+| `FRESH_SIGN_IN_REQUIRED` | Sign in again and repeat the call |
+
 ---
 
 ## Getting an API key
