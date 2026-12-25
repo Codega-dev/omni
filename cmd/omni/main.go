@@ -901,7 +901,10 @@ func main() {
 		// or system). The move hook calls this; nil would admit only
 		// empty role lists.
 		RoleHolders: resolveRoleHolders(pool),
-		Audit:       auditCfg,
+		// _access decides through the same write scope and role holders
+		// as the writes, so the report and the enforcement agree.
+		RowAccessDeps: &engine.RowAccessDeps{Scope: writeScope{db: pool}, RoleHolders: resolveRoleHolders(pool)},
+		Audit:         auditCfg,
 		ExtraQueries: graphql.Fields{
 			"effectivePermission": effectivePermissionQuery(pool),
 			// Who the caller is (null without a user identity); no grant
