@@ -197,6 +197,9 @@ The engine's two invariants: *Authorize is default-deny — true only when an
 applicable allow is found and no applicable deny is*; and *an explicit deny always
 outranks an allow, regardless of group depth or rule order.*
 
+`POST /access/explain` reports which memberships counted and which rules matched for one
+(user, resource, action, group) question — see [Access explain](access-explain.md).
+
 ### ABAC conditions
 
 A `RolePermissions.conditions` value is a JSON boolean tree of comparisons
