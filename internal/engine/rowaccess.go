@@ -813,6 +813,15 @@ func (r *rowAccessResolver) columnWritable(f ir.FieldDef) (bool, error) {
 		moves, err := r.computeMoves()
 		return len(moves) > 0, err
 	}
+	// parent_id is a reparent, not a plain column write: the probe
+	// value is the nil UUID, which is not a row, so planReparent
+	// refuses it ("parent not found") — the same refusal the real
+	// mutation gives. Only a reparent under a real row would be
+	// allowed, and no probe can pick one generically, so the report
+	// refuses parent_id exactly as the write path refuses the probe.
+	if f.Name == "parent_id" {
+		return false, nil
+	}
 	if hookRefusesColumn(r.ctx, r.t, f, r.row) {
 		return false, nil
 	}

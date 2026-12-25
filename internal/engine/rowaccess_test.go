@@ -16,8 +16,8 @@ import (
 	"example.com/omni/internal/permissions"
 )
 
-// accessTestDSL: a plain @scoped table and a ticket kind with two
-// states and one edge, enough to exercise _access end to end.
+// accessTestDSL: a plain @scoped table, a @personal table and a ticket
+// kind with two states and one edge, enough to exercise _access end to end.
 const accessTestDSL = `
 table Users {
   id     uuid pk default(gen_random_uuid())
@@ -86,6 +86,13 @@ table Invoices {
   group_id uuid ? ->Groups.id filter
   amount   int
   @scoped
+}
+
+table Notes {
+  id         uuid pk default(gen_random_uuid())
+  user_id    uuid ->Users.id filter
+  body       text
+  @personal(user_id)
 }
 `
 
@@ -243,15 +250,19 @@ func accessSchemaWithAudit(t *testing.T, rows map[string][]map[string]any, eng *
 		scope = accessGroupScope{ds: src}
 	}
 	hooks := NewHooks()
-	RegisterBuiltinHooks(s, src, hooks, WithRoleHolders(stubRoleHolders(nil)))
+	// Hooks register against the expanded schema, as in production:
+	// the move hook then fires on typed updates too, so the mutation
+	// and _access decide the same way.
+	expanded, _, _ := ExpandTicketKinds(s)
+	RegisterBuiltinHooks(expanded, src, hooks, WithRoleHolders(stubRoleHolders(nil)))
+	RegisterPersonalHooks(expanded, hooks, src)
 	if eng != nil {
-		RegisterPermissionHooks(hooks, eng, newAuditRecorder(&AuditConfig{DB: auditDB}), scope, src, s)
+		RegisterPermissionHooks(hooks, eng, newAuditRecorder(&AuditConfig{DB: auditDB}), scope, src, expanded)
 	}
 	sch, _, err := buildGraphQLSchemaWithGroupsAccess(s, src, nil, hooks, staticGroups("g1"), nil, nil, nil, eng, &RowAccessDeps{Scope: scope, RoleHolders: stubRoleHolders(nil)}, stubRoleHolders(nil))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	expanded, _, _ := ExpandTicketKinds(s)
 	return sch, src, hooks, expanded
 }
 
@@ -266,23 +277,27 @@ func accessRows() map[string][]map[string]any {
 			{"id": "u2", "email": "b@example.com", "kind": "human"},
 		},
 		"WorkflowStates": {
-			{"id": "st-new", "name": "new", "ticket_kind": "bugs", "category": "open", "state_type": "todo", "turn": "human"},
-			{"id": "st-work", "name": "work", "ticket_kind": "bugs", "category": "in_progress", "state_type": "in_progress", "turn": "human"},
-			{"id": "st-ship", "name": "ship", "ticket_kind": "bugs", "category": "done", "state_type": "done", "turn": "human"},
+			{"id": "00000000-0000-4000-8000-000000000001", "name": "new", "ticket_kind": "bugs", "category": "open", "state_type": "todo", "turn": "human"},
+			{"id": "00000000-0000-4000-8000-000000000002", "name": "work", "ticket_kind": "bugs", "category": "in_progress", "state_type": "in_progress", "turn": "human"},
+			{"id": "00000000-0000-4000-8000-000000000003", "name": "ship", "ticket_kind": "bugs", "category": "done", "state_type": "done", "turn": "human"},
 		},
 		"WorkflowTransitions": {
-			{"id": "tr-1", "from_state_id": "st-new", "to_state_id": "st-work", "name": "Start", "roles": []string{}},
-			{"id": "tr-2", "from_state_id": "st-work", "to_state_id": "st-ship", "name": "Ship", "roles": []string{}},
+			{"id": "tr-1", "from_state_id": "00000000-0000-4000-8000-000000000001", "to_state_id": "00000000-0000-4000-8000-000000000002", "name": "Start", "roles": []string{}},
+			{"id": "tr-2", "from_state_id": "00000000-0000-4000-8000-000000000002", "to_state_id": "00000000-0000-4000-8000-000000000003", "name": "Ship", "roles": []string{}},
 		},
 		"Tickets": {
-			{"id": "t1", "group_id": "g1", "kind": "bugs", "title": "b1", "state_id": "st-new", "assignee_id": nil},
+			{"id": "t1", "group_id": "g1", "kind": "bugs", "title": "b1", "state_id": "00000000-0000-4000-8000-000000000001", "assignee_id": nil},
 		},
 		"Bugs": {
-			{"id": "t1", "group_id": "g1", "kind": "bugs", "title": "b1", "state_id": "st-new", "assignee_id": nil, "data": map[string]any{}, "severity": "low"},
+			{"id": "t1", "group_id": "g1", "kind": "bugs", "title": "b1", "state_id": "00000000-0000-4000-8000-000000000001", "assignee_id": nil, "data": map[string]any{}, "severity": "low"},
 		},
 		"Invoices": {
 			{"id": "i1", "group_id": "g1", "amount": 10},
 			{"id": "i2", "group_id": "g2", "amount": 20},
+		},
+		"Notes": {
+			{"id": "n1", "user_id": "u1", "body": "mine"},
+			{"id": "n2", "user_id": "u2", "body": "theirs"},
 		},
 		"TicketLog": {},
 	}
@@ -318,10 +333,13 @@ func accessField(t *testing.T, res *graphql.Result, path ...string) any {
 // for every case and every field of the update input, membership in
 // writable is compared with the outcome of the real one-field update
 // run against a fresh fixture; the same for delete and for every
-// state id of the workflow against moves. The cases cover a grant
-// held only in a sibling group, a conditional write rule holding for
-// one stored row and failing for another, a caller with assign and
-// no write, and a ticket in a state with one edge whose guard fails.
+// state id of the workflow against moves. The cases cover a @scoped
+// table, a @personal table (the caller's own row and another user's
+// row), a ticket kind, a caller with no grant, a caller with write
+// only on the ticket kind, a grant held only in a sibling group, a
+// conditional write rule holding for one stored row and failing for
+// another, a caller with assign and no write, and a ticket in a state
+// with one edge whose guard fails.
 func TestRowAccess_AgreesWithWrites(t *testing.T) {
 	allow := []permissions.Rule{{Effect: permissions.EffectAllow}}
 
@@ -330,10 +348,29 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 	// fixture and compares; then delete and every state id.
 	checkRow := func(t *testing.T, name string, rowsFn func() map[string][]map[string]any, eng *permissions.Engine, query, root, id, updateMut, deleteMut, defName string) {
 		t.Helper()
-		sch, _, _, expanded := accessSchema(t, rowsFn(), eng, nil)
+		// The write scope is non-nil, as in production, so a grant
+		// held only in a sibling group is really tested against the
+		// row's anchored group.
+		scope := func(rows map[string][]map[string]any) WriteScope {
+			sch, src, _, _ := accessSchema(t, rows, eng, nil)
+			_ = sch
+			return accessGroupScope{ds: src}
+		}
+		sch, _, _, expanded := accessSchema(t, rowsFn(), eng, scope(rowsFn()))
 		ctx := accessCtx("u1")
-		res := accessQuery(t, sch, ctx, query)
-		acc := accessField(t, res, root, "_access").(map[string]any)
+		res := graphql.Do(graphql.Params{Schema: sch, RequestString: query, Context: ctx})
+		var acc map[string]any
+		if len(res.Errors) > 0 {
+			// A @personal row owned by another user is hidden by the
+			// read hook before _access ever resolves: the row reports
+			// nothing, so every real write must fail too.
+			if defName != "Notes" {
+				t.Fatalf("%s: query %q: %v", name, query, res.Errors)
+			}
+			acc = map[string]any{"writable": []any{}, "delete": false, "moves": []any{}}
+		} else {
+			acc = accessField(t, res, root, "_access").(map[string]any)
+		}
 		writable := map[string]bool{}
 		for _, v := range acc["writable"].([]any) {
 			writable[fmt.Sprint(v)] = true
@@ -355,19 +392,16 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 				}
 			}
 			if fname == "stateId" {
-				// The fixture state ids are not UUIDs, so a GraphQL
-				// mutation rejects them at input validation; the real
-				// one-field update is the hook chain the mutation
-				// resolver runs. stateId is writable exactly when some
-				// other state id passes it.
+				// stateId is writable exactly when the real
+				// mutation to some other state id succeeds.
 				ok := false
 				for _, st := range rowsFn()["WorkflowStates"] {
 					sid := fmt.Sprint(st["id"])
 					if sid == fmt.Sprint(stored["state_id"]) {
 						continue
 					}
-					_, _, hooks, exp := accessSchema(t, rowsFn(), eng, nil)
-					if err := hooks.RunBeforeUpdate(ctx, exp.Tables["Tickets"], id, map[string]any{"state_id": sid}); err == nil {
+					sch2, _, _, _ := accessSchema(t, rowsFn(), eng, scope(rowsFn()))
+					if accessDo(sch2, ctx, fmt.Sprintf(`mutation { %s(id: %q, input: { stateId: %q }) { id } }`, updateMut, id, sid)) {
 						ok = true
 						break
 					}
@@ -379,14 +413,14 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 			}
 			lit := accessLiteral(fd, stored[fd.Name])
 			q := fmt.Sprintf(`mutation { %s(id: %q, input: { %s: %s }) { id } }`, updateMut, id, fname, lit)
-			sch2, _, _, _ := accessSchema(t, rowsFn(), eng, nil)
+			sch2, _, _, _ := accessSchema(t, rowsFn(), eng, scope(rowsFn()))
 			ok := accessDo(sch2, ctx, q)
 			if ok != writable[fname] {
 				t.Errorf("%s: field %s: writable=%v, one-field update succeeded=%v", name, fname, writable[fname], ok)
 			}
 		}
 		// Delete against a fresh fixture.
-		sch3, _, _, _ := accessSchema(t, rowsFn(), eng, nil)
+		sch3, _, _, _ := accessSchema(t, rowsFn(), eng, scope(rowsFn()))
 		if ok := accessDo(sch3, ctx, fmt.Sprintf(`mutation { %s(id: %q) }`, deleteMut, id)); ok != (acc["delete"] == true) {
 			t.Errorf("%s: delete=%v, real delete succeeded=%v", name, acc["delete"], ok)
 		}
@@ -401,13 +435,70 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 				if sid == fmt.Sprint(rowsFn()[defName][0]["state_id"]) {
 					continue // staying in the current state is not a move
 				}
-				sch4, _, hooks, exp := accessSchema(t, rowsFn(), eng, nil)
-				_ = sch4
-				err := hooks.RunBeforeUpdate(ctx, exp.Tables["Tickets"], id, map[string]any{"state_id": sid})
-				if (err == nil) != moves[sid] {
-					t.Errorf("%s: state %s: moves=%v, real move errored=%v", name, sid, moves[sid], err != nil)
+				sch4, _, _, _ := accessSchema(t, rowsFn(), eng, scope(rowsFn()))
+				ok := accessDo(sch4, ctx, fmt.Sprintf(`mutation { %s(id: %q, input: { stateId: %q }) { id } }`, updateMut, id, sid))
+				if ok != moves[sid] {
+					t.Errorf("%s: state %s: moves=%v, real move succeeded=%v", name, sid, moves[sid], ok)
 				}
 			}
+		}
+	}
+
+	// Case 0a: no grant — read only, on all three tables. The rule
+	// function returns allow only for read and nothing for any other
+	// action or path, so _access must report nothing writable or
+	// deletable, and no moves.
+	engNoGrant := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "read" {
+			return allow
+		}
+		return nil
+	})
+	checkRow(t, "no grant invoice", func() map[string][]map[string]any { return accessRows() }, engNoGrant,
+		`{ invoicesByID(id: "i1") { _access { writable delete moves } } }`, "invoicesByID", "i1", "updateInvoices", "deleteInvoices", "Invoices")
+	checkRow(t, "no grant bug", func() map[string][]map[string]any { return accessRows() }, engNoGrant,
+		`{ bugsByID(id: "t1") { _access { writable delete moves } } }`, "bugsByID", "t1", "updateBugs", "deleteBugs", "Bugs")
+	checkRow(t, "no grant own note", func() map[string][]map[string]any { return accessRows() }, engNoGrant,
+		`{ notesByID(id: "n1") { _access { writable delete moves } } }`, "notesByID", "n1", "updateNotes", "deleteNotes", "Notes")
+	checkRow(t, "no grant other note", func() map[string][]map[string]any { return accessRows() }, engNoGrant,
+		`{ notesByID(id: "n2") { _access { writable delete moves } } }`, "notesByID", "n2", "updateNotes", "deleteNotes", "Notes")
+
+	// Case 0b: write only on the ticket kind — allow write (and
+	// read) on bugs/tickets, nothing for assign, transition or
+	// change_owner. Title-like fields are writable, assigneeId and
+	// ownerId (if present) are not, and moves is empty.
+	engWriteOnly := accessEngine(func(q permissions.Query) []permissions.Rule {
+		if q.Action == "read" || q.Action == "write" {
+			return allow
+		}
+		return nil
+	})
+	checkRow(t, "write only bug", func() map[string][]map[string]any { return accessRows() }, engWriteOnly,
+		`{ bugsByID(id: "t1") { _access { writable delete moves } } }`, "bugsByID", "t1", "updateBugs", "deleteBugs", "Bugs")
+	{
+		// The agreement above covers every field; pin the explicit
+		// expectations for the ticket-action columns.
+		sch, _, _, _ := accessSchema(t, accessRows(), engWriteOnly, nil)
+		res := accessQuery(t, sch, accessCtx("u1"), `{ bugsByID(id: "t1") { _access { writable delete moves } } }`)
+		acc := accessField(t, res, "bugsByID", "_access").(map[string]any)
+		writable := map[string]bool{}
+		for _, v := range acc["writable"].([]any) {
+			writable[fmt.Sprint(v)] = true
+		}
+		if !writable["title"] {
+			t.Errorf("write-only: title not writable, want writable: %v", acc["writable"])
+		}
+		if writable["assigneeId"] {
+			t.Errorf("write-only: assigneeId writable, want not writable: %v", acc["writable"])
+		}
+		if writable["ownerId"] {
+			t.Errorf("write-only: ownerId writable, want not writable: %v", acc["writable"])
+		}
+		if writable["stateId"] {
+			t.Errorf("write-only: stateId writable, want not writable: %v", acc["writable"])
+		}
+		if got := acc["moves"]; !reflect.DeepEqual(got, []any{}) {
+			t.Errorf("write-only: moves = %v, want []", got)
 		}
 	}
 
@@ -431,6 +522,13 @@ func TestRowAccess_AgreesWithWrites(t *testing.T) {
 		`{ bugsByID(id: "t1") { _access { writable delete moves } } }`, "bugsByID", "t1", "updateBugs", "deleteBugs", "Bugs")
 	checkRow(t, "invoices allowed", func() map[string][]map[string]any { return accessRows() }, eng1,
 		`{ invoicesByID(id: "i1") { _access { writable delete moves } } }`, "invoicesByID", "i1", "updateInvoices", "deleteInvoices", "Invoices")
+	// The @personal rows go through checkRow too: n1 is the caller's
+	// own row (the owner check and the owner-column refusal), n2 is
+	// another user's row (visible() refuses it).
+	checkRow(t, "assign+transition own note", func() map[string][]map[string]any { return accessRows() }, eng1,
+		`{ notesByID(id: "n1") { _access { writable delete moves } } }`, "notesByID", "n1", "updateNotes", "deleteNotes", "Notes")
+	checkRow(t, "assign+transition other note", func() map[string][]map[string]any { return accessRows() }, eng1,
+		`{ notesByID(id: "n2") { _access { writable delete moves } } }`, "notesByID", "n2", "updateNotes", "deleteNotes", "Notes")
 
 	// Case 2: grant held only in a sibling group (globex / g2).
 	eng2 := accessEngine(func(q permissions.Query) []permissions.Rule {
