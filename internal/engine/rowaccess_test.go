@@ -101,6 +101,10 @@ func accessEngine(fn func(q permissions.Query) []permissions.Rule) *permissions.
 // stub. The builder gets the same write scope and role holders the
 // hooks get, so _access and the writes decide the same way.
 func accessSchema(t *testing.T, rows map[string][]map[string]any, eng *permissions.Engine, scope WriteScope) (graphql.Schema, *stubSource, *Hooks, ir.Schema) {
+	return accessSchemaWithAudit(t, rows, eng, scope, &recordingAuditDB{})
+}
+
+func accessSchemaWithAudit(t *testing.T, rows map[string][]map[string]any, eng *permissions.Engine, scope WriteScope, auditDB *recordingAuditDB) (graphql.Schema, *stubSource, *Hooks, ir.Schema) {
 	t.Helper()
 	s, err := parser.Parse("access.dsl", []byte(accessTestDSL))
 	if err != nil {
@@ -110,7 +114,7 @@ func accessSchema(t *testing.T, rows map[string][]map[string]any, eng *permissio
 	hooks := NewHooks()
 	RegisterBuiltinHooks(s, src, hooks, WithRoleHolders(stubRoleHolders(nil)))
 	if eng != nil {
-		RegisterPermissionHooks(hooks, eng, nil, scope, src, s)
+		RegisterPermissionHooks(hooks, eng, newAuditRecorder(&AuditConfig{DB: auditDB}), scope, src, s)
 	}
 	sch, _, err := buildGraphQLSchemaWithGroupsAccess(s, src, nil, hooks, staticGroups("g1"), nil, nil, nil, eng, &RowAccessDeps{Scope: scope, RoleHolders: stubRoleHolders(nil)}, stubRoleHolders(nil))
 	if err != nil {
@@ -347,12 +351,15 @@ func TestRowAccess_RecordsNothing(t *testing.T) {
 	eng := accessEngine(func(q permissions.Query) []permissions.Rule {
 		return []permissions.Rule{{Effect: permissions.EffectAllow}}
 	})
-	_ = rows
-	sch, src, _, _ := accessSchema(t, rows, eng, nil)
+	auditDB := &recordingAuditDB{}
+	sch, src, _, _ := accessSchemaWithAudit(t, rows, eng, nil, auditDB)
 	ctx := accessCtx("u1")
 	accessQuery(t, sch, ctx, `{ bugsByID(id: "t1") { _access { writable delete moves } } }`)
 	if len(src.rows["TicketLog"]) != 0 {
 		t.Fatalf("_access wrote %d TicketLog rows", len(src.rows["TicketLog"]))
+	}
+	if len(auditDB.stmts) != 0 {
+		t.Fatalf("_access wrote %d audit statements: %v", len(auditDB.stmts), auditDB.auditKinds())
 	}
 	// A refused caller too (read granted, writes denied).
 	denied := accessEngine(func(q permissions.Query) []permissions.Rule {
@@ -361,10 +368,14 @@ func TestRowAccess_RecordsNothing(t *testing.T) {
 		}
 		return nil
 	})
-	sch2, src2, _, _ := accessSchema(t, accessRows(), denied, nil)
+	auditDB2 := &recordingAuditDB{}
+	sch2, src2, _, _ := accessSchemaWithAudit(t, accessRows(), denied, nil, auditDB2)
 	accessQuery(t, sch2, ctx, `{ bugsByID(id: "t1") { _access { writable delete moves } } }`)
 	if len(src2.rows["TicketLog"]) != 0 {
 		t.Fatalf("refused _access wrote %d TicketLog rows", len(src2.rows["TicketLog"]))
+	}
+	if len(auditDB2.stmts) != 0 {
+		t.Fatalf("refused _access wrote %d audit statements: %v", len(auditDB2.stmts), auditDB2.auditKinds())
 	}
 }
 
