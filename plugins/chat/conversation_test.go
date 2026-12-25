@@ -624,6 +624,18 @@ func TestConvNewAssistantRefused(t *testing.T) {
 	}
 }
 
+func TestSavedRolesSkipsThinkingAndSystem(t *testing.T) {
+	thread := []ThreadItem{
+		{Role: "user", Status: "done", Body: "hi"},
+		{Role: "thinking", Status: "done", Body: "pondering"},
+		{Role: "system", Status: "done", Body: "imported system row"},
+		{Role: "assistant", Status: "done", Body: "reply"},
+	}
+	if got := savedRoles(thread); len(got) != 2 || got[0] != "user" || got[1] != "assistant" {
+		t.Fatalf("savedRoles = %v, want [user assistant]", got)
+	}
+}
+
 // TestConvRestartSweepCoversSavedRows: the existing sweep ends a
 // streaming row a saved-conversation turn left behind.
 func TestConvRestartSweepCoversSavedRows(t *testing.T) {

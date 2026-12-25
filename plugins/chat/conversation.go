@@ -161,8 +161,10 @@ func (s *server) takesImagesFor(routed routedSeat, model string) bool {
 // ---- matching ----------------------------------------------------------------
 
 // savedRoles returns the saved thread's roles in thread order, skipping
-// streaming rows and rows that do not count: error rows, and stopped rows
-// with empty text. A stopped row with text counts as an assistant row.
+// streaming rows and rows that do not count: error rows, stopped rows
+// with empty text, and thinking and system rows, which omnichat.Load
+// never replays into Messages. A stopped row with text counts as an
+// assistant row.
 func savedRoles(thread []ThreadItem) []string {
 	var roles []string
 	for _, item := range thread {
@@ -175,6 +177,9 @@ func savedRoles(thread []ThreadItem) []string {
 		role := item.Role
 		if role == "" {
 			role = "user"
+		}
+		if role == "thinking" || role == "system" {
+			continue
 		}
 		roles = append(roles, role)
 	}
