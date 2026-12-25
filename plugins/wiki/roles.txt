@@ -1,6 +1,7 @@
 # Wiki role templates: instantiated per group when the operator enables
 # the module for it (re-enabling syncs a group's roles to this file).
 # Readers browse, follow history and see drafts, their details and comments.
+# Everyone holds wiki.access, which only says what they may do.
 # They also hold wiki.sign: being named on a page is what lets a person sign it,
 # and a signer need not be an editor. Editors save drafts, assign them, ask for
 # signatures and discard their own; publishers also publish and discard
@@ -20,6 +21,7 @@
 
 [wiki_reader]
 invoke wiki.tree
+invoke wiki.access
 invoke wiki.page
 invoke wiki.pdf
 invoke wiki.pdf.outline
@@ -44,6 +46,7 @@ invoke wiki.search
 
 [wiki_editor]
 invoke wiki.tree
+invoke wiki.access
 invoke wiki.page
 invoke wiki.pdf
 invoke wiki.pdf.outline

@@ -46,6 +46,10 @@ type server struct {
 	// refuse rather than send an unauthenticated request.
 	callerBearer func(ctx context.Context) string
 
+	// graph is omni's GraphQL API for what is asked as the caller
+	// (wiki.access). main sets p.Client. Nil makes wiki.access an error.
+	graph graphClient
+
 	// gitAt opens a store bound to a draft's worktree for draft-aware reads
 	// and comments. Nil on a store without drafts.
 	gitAt func(worktree string) (backend.Store, error)

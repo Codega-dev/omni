@@ -250,6 +250,17 @@ plugin for storage, with the server authenticating the hop.
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard
   of one's own drafts).
+- `wiki.access {}` — `{ read, edit, publish }` for the caller, so a client can
+  choose a read-only mode without probing. `read`, `edit` and `publish` are the
+  server's [`canPerform`](../../permissions-and-scoping.md) answers for invoking
+  `wiki.page`, `wiki.save_many` and `wiki.draft.publish`, asked with the
+  caller's [delegated token](../../plugins.md#acting-as-the-caller): the same
+  decision the server makes before relaying a call, and no grant of the
+  plugin's own. `edit` is also false on a store with no `commit` capability, and
+  `publish` on one with no `publish` capability. A request with no caller token
+  (a plugin or the operator token) is `NOT_ALLOWED`, and a failed question is
+  an error, never a guess. It is advice for the client only: every handler
+  keeps its own grant.
 - `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
   requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
   pages, minor_correction }`. Each page is `{ path, change (A | M | D | image), requirement (required |
@@ -373,6 +384,7 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.signatures.state`, `wiki.signatures.request`, `wiki.signatures.unrequest`, `wiki.sign`, `wiki.sign.withdraw` | `drafts`, `draft_files`, `versions` |
 | `wiki.signatures.history` | `publish` |
 | `wiki.can_publish` | nothing: it answers for the caller's grant, not the store |
+| `wiki.access` | nothing: a missing `commit` or `publish` answers `false` |
 
 The per-draft store and the validation engine are wired only when the store
 declares `drafts`.
@@ -649,9 +661,9 @@ The wiki's role templates (`plugins/wiki/roles.txt`) are instantiated per
 group when an operator enables the module for that group, and re-enabling it
 syncs the group's roles to the current file (memberships are never touched).
 
-- `wiki_reader` browses, validates, reads history, lists drafts, reads
-  and adds comments, and signs the pages that name them (`wiki.sign`,
-  `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
+- `wiki_reader` browses, validates, reads history, lists drafts, asks what it
+  may do (`wiki.access`), reads and adds comments, and signs the pages that
+  name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
 - `wiki_editor` saves drafts, creates and assigns them, asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
@@ -663,8 +675,9 @@ never stops when this version ships, before anyone holds `wiki_publisher`:
 
 - A group not yet re-synced keeps the grants its roles were given when the
   module was enabled, which include `wiki.draft.publish`. Its editors keep
-  publishing; the new handlers (`wiki.can_publish`, `wiki.draft.discard_any`)
-  and the `wiki_publisher` role appear only after the next re-sync.
+  publishing; the new handlers (`wiki.can_publish`, `wiki.draft.discard_any`,
+  `wiki.access`) and the `wiki_publisher` role appear only after the next
+  re-sync.
 - A re-synced group gets `wiki_publisher`, and its editors keep every
   publisher handler through the marked block.
 

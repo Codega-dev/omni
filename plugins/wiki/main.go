@@ -46,6 +46,8 @@
 //	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
 //	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
 //	wiki.can_publish    {}                            -> { publisher: true } (publishers only; a refusal means "not a publisher")
+//	wiki.access         {}                            -> { read, edit, publish }: the caller's own grants and the store's
+//	                                                     capabilities; advice for a client, no handler decides on it
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
 //	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
@@ -217,6 +219,8 @@ func main() {
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.
 	srv.callerBearer = p.Client.Bearer
+	// wiki.access asks the server what the caller may do, as the caller.
+	srv.graph = p.Client
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
 		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()))
@@ -339,6 +343,7 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.draft.discard", s.draftDiscard},
 		{"wiki.draft.discard_any", s.draftDiscardAny},
 		{"wiki.can_publish", s.canPublish},
+		{"wiki.access", s.access},
 		{"wiki.draft.pages", s.draftPages},
 		{"wiki.draft.comments", s.draftComments},
 		{"wiki.draft.comment", s.draftComment},
