@@ -80,12 +80,12 @@ func IsValidAction(action string) bool {
 // there is no per-role opt-out.
 type Rule struct {
 	Effect     Effect
-	Conditions json.RawMessage // ABAC condition tree; empty when unconditional
+	Conditions json.RawMessage // predicate.Node JSON; empty or null when unconditional
 	Depth      int
 }
 
-// Conditional reports whether the rule carries an ABAC condition that must
-// hold for it to apply.
+// Conditional reports whether the rule carries a condition that must hold
+// for it to apply.
 func (r Rule) Conditional() bool {
 	return len(r.Conditions) > 0 && string(r.Conditions) != "null"
 }
@@ -112,11 +112,13 @@ type Request struct {
 	Action            string
 	TargetPath        string // ltree path of the resource's group; "" if unscoped
 
-	// Resource, when non-nil, supplies the resource instance's attributes so
-	// conditional (ABAC) rules can be evaluated. When nil, conditional rules
-	// do not apply and only unconditional rules decide.
-	Resource map[string]any
-	// User and Env supply the user.* and env.* attribute namespaces.
-	User map[string]any
-	Env  map[string]any
+	// ActorKind is the caller's kind: human, plugin or service.
+	ActorKind string
+	// Rows, when non-nil, are the row states a conditional rule is judged
+	// against: one row for a create or delete, the stored row and the
+	// patched row for an update or ticket action. A conditional allow
+	// applies only when it holds for every row; a conditional deny applies
+	// when it holds for any row. When nil, conditional rules do not apply
+	// and only unconditional rules decide.
+	Rows []map[string]any
 }

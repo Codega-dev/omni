@@ -773,6 +773,10 @@ func main() {
 		log.Fatalf("self-bootstrap: %v", err)
 	}
 
+	// Report stored conditions that no longer validate under the current
+	// rules (e.g. written in the retired format); leave the rows alone.
+	countInvalidRolePermissionConditions(context.Background(), pool, ir, obs.Logger)
+
 	// Installable plugins: the merged plugins rows this
 	// install should run. The baseline seeds run first, then installed
 	// packages declare themselves via drop-ins (a drop-in's package/unit

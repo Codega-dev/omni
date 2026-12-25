@@ -118,7 +118,7 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 	}
 	required = append(required, ticketActions...)
 	for _, action := range required {
-		if err := authorizeWrite(ctx, eng, rec, scope, action, t.Name, id, patch); err != nil {
+		if err := authorizeWriteCond(ctx, eng, rec, scope, ds, t, action, "update", id, patch); err != nil {
 			if action == permissions.ActionTransition {
 				var from string
 				if stored != nil {

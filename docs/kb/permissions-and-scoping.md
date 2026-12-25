@@ -34,8 +34,8 @@ from engine phase to permission action: list/read → `read`, create/update →
 
 ## The permission engine (RBAC + ABAC)
 
-The model is **RBAC** — roles defined within a hierarchy of groups — with an
-**ABAC** layer of per-rule conditions. The DSL defines the *structure*; the
+The model is **RBAC** — roles defined within a hierarchy of groups — with
+per-rule conditions judged against the row being written. The DSL defines the *structure*; the
 **database defines the policy** — which roles exist, what they grant, and under
 what conditions are rows an admin changes at runtime, with no redeploy. The
 engine (`internal/permissions/`) is hand-written, not generated: there is exactly
@@ -188,37 +188,65 @@ For a request `(user, resource, action)` the engine
    conditional with its condition satisfied) denies outright. Otherwise an
    applicable `allow` allows. Rules are evaluated deepest-group-first for
    deterministic, depth-sensitive ordering, but depth never overrides a deny.
-4. **Evaluates conditions (ABAC)** for any conditional rule, against the request's
-   resource instance — same deny-wins precedence. A conditional rule with **no
-   resource instance** supplied simply does not apply.
+4. **Evaluates conditions** for any conditional rule against the row(s) of the
+   write being authorized — the row as it will be written on create, the stored
+   row on delete, and the stored row plus the patched row on update and ticket
+   actions (see [Conditions](#conditions)). A conditional allow applies only
+   when it holds for both rows; a conditional deny applies when it holds for
+   either. Requests that reach the engine with no row (reads, subscribes,
+   invokes) skip conditional rules — no condition can be stored for those
+   actions, so nothing is lost.
 5. **Defaults to deny** when nothing matched.
 
 The engine's two invariants: *Authorize is default-deny — true only when an
 applicable allow is found and no applicable deny is*; and *an explicit deny always
 outranks an allow, regardless of group depth or rule order.*
 
-### ABAC conditions
+### Conditions
 
-A `RolePermissions.conditions` value is a JSON boolean tree of comparisons
-(`internal/permissions/abac.go`):
+A `RolePermissions.conditions` value is the JSON object of a
+`predicate.Node` — what `json.Marshal` of the node gives — or null for an
+unconditional rule:
 
 ```json
-{
-  "operator": "and",
-  "rules": [
-    {"attribute": "resource.amount", "op": "lte", "value": 50000},
-    {"attribute": "resource.owner_id", "op": "eq", "value": "{{user.id}}"}
-  ]
-}
+{"op":"and","args":[{"op":"lte","ref":"row.amount","val":"50000"},{"op":"eq","ref":"row.owner_user_id","val":{"ref":"actor.id"}}]}
 ```
 
-- **Combinators:** `operator` is `and` or `or`.
-- **Operators:** `eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `between`, `in`, `nin`.
-- **Attribute namespaces:** `user.*`, `resource.*`, `env.*`.
-- **Placeholders:** a `"{{user.id}}"` / `"{{resource.X}}"` value resolves against
-  the same attributes at evaluation time.
-- **Missing attributes are false, never errors:** a condition on `resource.x`
-  simply does not hold when `x` is absent.
+The refs are `row.<column>` (a column of the rule's resource by its stored
+column name; for a ticket kind, the columns of the ticket anchor and of the
+kind), `actor.id`, and `actor.kind` (`human`, `plugin`, `service`). A
+comparison's value may be a literal or a ref value naming one of the same
+refs (`{"ref":"actor.id"}` above). Nothing else is a valid ref.
+
+Conditions are accepted only on `write`, `delete`, `transition`, `assign`
+and `change_owner`, and only for a table or ticket kind of the schema:
+those are the actions judged against a row, and `read`, `subscribe`,
+`invoke`, `handler:<name>`, `channel:<name>`, `schema` and `sharedfilters`
+have no row to judge. Writing a rule with a condition validates the action,
+the resource, that the text parses as a predicate, and that every ref is in
+the vocabulary above with each `row.<column>` naming a real column; an
+update that changes only the action or the resource re-validates the stored
+condition against the new pair.
+
+Enforcement reads the stored row only when at least one resolved rule for
+the request carries a condition. Create is judged against the row as it
+will be written; delete against the stored row; update and the three ticket
+actions against the stored row and the stored row with the patch applied.
+A conditional allow applies only when it holds for both rows; a conditional
+deny applies when it holds for either. Precedence is unchanged: any
+applicable deny refuses, otherwise an applicable allow allows. Group-anchored
+writes evaluate the same way at each target path.
+
+Evaluation is fail-closed: a stored condition that does not decode, or
+names a ref outside the vocabulary, makes the request fail with an error
+naming the rule, never an allow. At boot the server counts
+`RolePermissions` rows whose condition does not validate and logs the count
+when it is not zero, without changing or deleting them.
+
+> **Upgrade note:** the previous format (`{"operator":"and","rules":[…]}`,
+> `{{user.id}}` placeholders) is not converted. Stored conditions in that
+> format do not validate; they fail closed at enforcement and are counted at
+> boot. Rewrite them in the predicate form above.
 
 ### No bypass: operators are checked like everyone
 

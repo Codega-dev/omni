@@ -36,7 +36,7 @@ func RegisterPermissionHooks(h *Hooks, eng *permissions.Engine, rec *auditRecord
 		return authorize(ctx, eng, rec, "read", t.Name)
 	})
 	h.BeforeCreate(AllTables, func(ctx context.Context, t ir.TableDef, values map[string]any) error {
-		return authorizeWrite(ctx, eng, rec, scope, "write", t.Name, nil, values)
+		return authorizeWriteCond(ctx, eng, rec, scope, ds, t, "write", "create", nil, values)
 	})
 	h.BeforeUpdate(AllTables, func(ctx context.Context, t ir.TableDef, id any, values map[string]any) error {
 		// Ticket updates authorize per changed column (transition /
@@ -48,10 +48,10 @@ func RegisterPermissionHooks(h *Hooks, eng *permissions.Engine, rec *auditRecord
 		if isTicketUpdateTable(t) {
 			return authorizeTicketUpdate(ctx, eng, rec, scope, s, ds, t, id, values)
 		}
-		return authorizeWrite(ctx, eng, rec, scope, "write", t.Name, id, values)
+		return authorizeWriteCond(ctx, eng, rec, scope, ds, t, "write", "update", id, values)
 	})
 	h.BeforeDelete(AllTables, func(ctx context.Context, t ir.TableDef, id any) error {
-		return authorizeWrite(ctx, eng, rec, scope, "delete", t.Name, id, nil)
+		return authorizeWriteCond(ctx, eng, rec, scope, ds, t, "delete", "delete", id, nil)
 	})
 	h.BeforeSubscribe(AllTables, func(ctx context.Context, t ir.TableDef) error {
 		return authorize(ctx, eng, rec, "subscribe", t.Name)
@@ -70,10 +70,16 @@ func RegisterPermissionHooks(h *Hooks, eng *permissions.Engine, rec *auditRecord
 		return validateRolePermissionAction(input)
 	}
 	h.BeforeCreate("RolePermissions", func(ctx context.Context, t ir.TableDef, input map[string]any) error {
-		return validateAction(ctx, t, input)
+		if err := validateAction(ctx, t, input); err != nil {
+			return err
+		}
+		return validateRolePermissionCondition(ctx, ds, s, nil, input)
 	})
-	h.BeforeUpdate("RolePermissions", func(ctx context.Context, t ir.TableDef, _ any, input map[string]any) error {
-		return validateAction(ctx, t, input)
+	h.BeforeUpdate("RolePermissions", func(ctx context.Context, t ir.TableDef, id any, input map[string]any) error {
+		if err := validateAction(ctx, t, input); err != nil {
+			return err
+		}
+		return validateRolePermissionCondition(ctx, ds, s, id, input)
 	})
 
 	// A write to a permission-bearing table changes what the engine's cached
@@ -215,6 +221,42 @@ func authorizeWrite(ctx context.Context, eng *permissions.Engine, rec *auditReco
 	return nil
 }
 
+// authorizeWriteCond is authorizeWrite with conditional-rule rows: when a
+// resolved rule for the action carries a condition, the row(s) are built
+// (create: the row being written; delete: the stored row; update: the
+// stored row and the patched row) and passed to the engine.
+func authorizeWriteCond(ctx context.Context, eng *permissions.Engine, rec *auditRecorder, scope WriteScope, ds DataSource, t ir.TableDef, action, kind string, id any, values map[string]any) error {
+	if scope == nil {
+		rows, err := conditionRowsFor(ctx, eng, ds, t, action, kind, id, values)
+		if err != nil {
+			return err
+		}
+		return authorizeAtWithRows(ctx, eng, rec, action, t.Name, "", rows)
+	}
+	lt := strings.ToLower(t.Name)
+	paths, err := scope.TargetPaths(ctx, lt, id, values)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		rows, err := conditionRowsFor(ctx, eng, ds, t, action, kind, id, values)
+		if err != nil {
+			return err
+		}
+		return authorizeAtWithRows(ctx, eng, rec, action, t.Name, "", rows)
+	}
+	for _, p := range paths {
+		rows, err := conditionRowsForPath(ctx, eng, ds, t, action, kind, p, id, values)
+		if err != nil {
+			return err
+		}
+		if err := authorizeAtWithRows(ctx, eng, rec, action, t.Name, p, rows); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // authorize checks action on table with no target group: a grant held in
 // any group allows it. Reads and subscribes use it; @scoped tables then
 // filter rows by membership separately.
@@ -252,50 +294,5 @@ func validateRolePermissionAction(input map[string]any) error {
 // schema declares the table public. Plugins authorize like humans: no
 // bypass by principal kind remains.
 func authorizeAt(ctx context.Context, eng *permissions.Engine, rec *auditRecorder, action, table, targetPath string) error {
-	u, ok := auth.UserFromContext(ctx)
-	userID := ""
-	if ok {
-		userID = u.ID
-	}
-	// The permission engine stores resource names as the lowercased
-	// table name (this is what bootstrap and the rolepermissions rows
-	// use). Normalise the engine's DSL-cased table name to match.
-	allowed, err := eng.Authorize(ctx, permissions.Request{
-		UserID:       userID,
-		ResourceType: strings.ToLower(table),
-		Action:       action,
-		// "" means anywhere: a grant in any group reaches it. A write to a
-		// group-anchored row passes that group's path instead, so only a
-		// grant in the group or an ancestor reaches it.
-		TargetPath: targetPath,
-	})
-	bound := ""
-	if u, ok := auth.UserFromContext(ctx); ok {
-		bound = u.GroupBound
-	}
-	if err != nil {
-		return fmt.Errorf("permission check on %s.%s: %w", strings.ToLower(table), action, err)
-	}
-	if !allowed {
-		// Under record mode a plugin denial is observed, not refused: log
-		// and audit it as permission.observed and let the request proceed.
-		if pluginID, isPlugin := pluginCallerID(ctx); isPlugin && pluginRecordMode {
-			rec.recordObserved(ctx, pluginID, strings.ToLower(table), action)
-			return nil
-		}
-		reason := fmt.Sprintf("not authorized to %s %s", action, table)
-		if targetPath != "" {
-			reason += " in " + targetPath
-		}
-		if br, ok := eng.BoundDenialReason(strings.ToLower(table), action, targetPath, bound); ok {
-			reason += ": " + br
-		}
-		// Denials are events: record result=denied with the reason
-		// before returning. The write is bounded and best-effort; the
-		// attempted operation rides in the reason (open action
-		// vocabulary keeps "deny" closed for forensics).
-		rec.recordDenial(ctx, "deny", strings.ToLower(table), reason)
-		return fmt.Errorf("%s", reason)
-	}
-	return nil
+	return authorizeAtWithRows(ctx, eng, rec, action, table, targetPath, nil)
 }
