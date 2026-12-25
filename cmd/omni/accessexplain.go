@@ -84,18 +84,8 @@ WHERE m.user_id = $1::uuid
 ORDER BY g.path, gr.name
 `
 
-// explainVisibleSQL is the Visible expansion groupResolver runs for
-// one user, in membership form: each group beneath a membership's
-// group, with the membership that made it visible.
-const explainVisibleSQL = `
-SELECT DISTINCT g.id::text, g.path::text, gr.name, mg.path::text
-FROM memberships m
-JOIN grouproles gr ON gr.id = m.group_role_id
-JOIN groups mg ON mg.id = m.group_id
-JOIN groups g ON mg.path @> g.path
-WHERE m.user_id = $1::uuid
-ORDER BY g.path
-`
+// The Visible set comes from groupSetForUser — the same code
+// groupResolver uses — asked for the explained user, not the caller.
 
 // explainGroupPath looks up a group's ltree path.
 func explainGroupPath(ctx context.Context, db accessExplainDB, groupID string) (string, error) {
@@ -180,34 +170,29 @@ func explainRules(ctx context.Context, db accessExplainDB, userID, resource, act
 
 // explainRowsFor reports the row reach for a resource: whether it is
 // an @scoped table, whether the group is in the user's Visible set,
-// and one membership that makes it visible.
-func explainRowsFor(ctx context.Context, db accessExplainDB, userID, groupID, resource string, scoped bool) (explainRows, error) {
+// and one membership that makes it visible. The Visible set comes
+// from groupSetForUser, the same code groupResolver uses, asked for
+// the explained user.
+func explainRowsFor(ctx context.Context, x *accessExplain, userID, groupID, groupPath string, roles []explainRole, scoped bool) (explainRows, error) {
 	if !scoped {
 		return explainRows{Scoped: false, Visible: true}, nil
 	}
-	rows, err := db.Query(ctx, explainVisibleSQL, userID)
+	set, err := x.groupSetFor(ctx, auth.User{ID: userID, Kind: "human"})
 	if err != nil {
 		return explainRows{}, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			gid    string
-			path   string
-			role   string
-			mgPath string
-		)
-		if err := rows.Scan(&gid, &path, &role, &mgPath); err != nil {
-			return explainRows{}, err
-		}
-		_ = path
-		_ = mgPath
+	for _, gid := range set.Visible {
 		if gid == groupID {
-			return explainRows{Scoped: true, Visible: true, ThroughRole: role, ThroughGroupPath: mgPath}, nil
+			// The membership that makes the group visible is one
+			// whose group is an ancestor of (or equal to) the
+			// group: Visible expands downward from memberships.
+			for _, r := range roles {
+				if r.GroupPath == groupPath || strings.HasPrefix(groupPath, r.GroupPath+".") {
+					return explainRows{Scoped: true, Visible: true, ThroughRole: r.RoleName, ThroughGroupPath: r.GroupPath}, nil
+				}
+			}
+			return explainRows{Scoped: true, Visible: true}, nil
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return explainRows{}, err
 	}
 	return explainRows{Scoped: true, Visible: false}, nil
 }
@@ -358,7 +343,7 @@ func accessExplainHandler(x *accessExplain) http.Handler {
 			rules = []explainRule{}
 		}
 		scoped := explainScoped(x.schema, resource)
-		rowsInfo, err := explainRowsFor(ctx, x.db, body.UserID, body.GroupID, resource, scoped)
+		rowsInfo, err := explainRowsFor(ctx, x, body.UserID, body.GroupID, groupPath, roles, scoped)
 		if err != nil {
 			http.Error(w, `{"error":"visibility lookup failed"}`, http.StatusInternalServerError)
 			return
