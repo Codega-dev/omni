@@ -53,6 +53,8 @@ Read the orientation pages first; the rest is reference you can dip into.
   ACLs, the permission engine.
 - **[Auth & identity](auth-and-identity.md)** — API keys, OIDC SSO, JWTs, no
   password storage.
+- **[Adding people](access-add-people.md)** — `POST /access/add-people`: add
+  members and invites in one call, who may call, every step kind.
 - **[Identity sources](plugins/auth/identity-sources.md)** — connection
   versus driver, the connection settings, Vault end to end, secrets
   through Vault Agent.
