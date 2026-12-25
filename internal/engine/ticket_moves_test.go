@@ -1561,6 +1561,81 @@ func TestTicketTake_WithMove(t *testing.T) {
 	})
 }
 
+// TestGuardActorAgent pins actor.agent: by hand the guard allows, a
+// delegated token and an AI client's token are refused under rule 4.
+func TestGuardActorAgent(t *testing.T) {
+	setup := func() (*Hooks, *stubSource) {
+		rows := moveRows()
+		var kept []map[string]any
+		for _, e := range rows["WorkflowTransitions"] {
+			if e["id"] != "tr-b" {
+				kept = append(kept, e)
+			}
+		}
+		rows["WorkflowTransitions"] = append(kept, map[string]any{
+			"id": "tr-g", "from_state_id": "st-new", "to_state_id": "st-work",
+			"name": "Start", "roles": []string{},
+			"guard": `v2:{"op":"empty","ref":"actor.agent","msg":"only by hand"}`,
+		})
+		ds := &stubSource{rows: rows}
+		return moveHooks(moveTestSchema(t), ds, stubRoleHolders(nil)), ds
+	}
+	h, _ := setup()
+	if err := runMoveUpdate(t, h, moveTestSchema(t), "Bugs", "t-bug", moveCtx("human"), map[string]any{"state_id": "st-work"}); err != nil {
+		t.Fatalf("by hand must cross: %v", err)
+	}
+	delegated := auth.WithUser(context.Background(), auth.User{ID: "u-human", Kind: "human", Actor: "u-plugin"})
+	h, _ = setup()
+	if err := runMoveUpdate(t, h, moveTestSchema(t), "Bugs", "t-bug", delegated, map[string]any{"state_id": "st-work"}); err == nil || !strings.Contains(err.Error(), "rule 4") {
+		t.Fatalf("delegated token must be refused under rule 4, got %v", err)
+	}
+	ai := auth.WithUser(context.Background(), auth.User{ID: "u-human", Kind: "human", Client: "Claude Code", Audience: "https://example.com/mcp"})
+	h, _ = setup()
+	if err := runMoveUpdate(t, h, moveTestSchema(t), "Bugs", "t-bug", ai, map[string]any{"state_id": "st-work"}); err == nil || !strings.Contains(err.Error(), "rule 4") {
+		t.Fatalf("AI client must be refused under rule 4, got %v", err)
+	}
+}
+
+// TestTicketLogRecordsAgent pins data.agent on allowed and denied rows.
+func TestTicketLogRecordsAgent(t *testing.T) {
+	s := moveTestSchema(t)
+	delegated := auth.WithUser(context.Background(), auth.User{ID: "u-human", Kind: "human", Actor: "u-plugin"})
+
+	ds := &stubSource{rows: moveRows()}
+	recordTicketMoveAllowed(delegated, s, ds, "t-anchor", "g-team", "st-open", "st-done", "Finish")
+	if d, _ := lastTicketLog(t, ds)["data"].(string); !strings.Contains(d, `"agent":"u-plugin"`) {
+		t.Errorf("allowed delegated row data = %q, want agent u-plugin", d)
+	}
+
+	rows := moveRows()
+	var kept []map[string]any
+	for _, e := range rows["WorkflowTransitions"] {
+		if e["id"] != "tr-a" {
+			kept = append(kept, e)
+		}
+	}
+	rows["WorkflowTransitions"] = append(kept, map[string]any{
+		"id": "tr-g", "from_state_id": "st-open", "to_state_id": "st-done",
+		"name": "Finish", "roles": []string{},
+		"guard": `v2:{"op":"eq","ref":"ticket.title","val":"nope"}`,
+	})
+	ds = &stubSource{rows: rows}
+	h := moveHooks(s, ds, stubRoleHolders(nil))
+	if err := runMoveUpdate(t, h, s, "Tickets", "t-anchor", delegated, map[string]any{"state_id": "st-done"}); err == nil {
+		t.Fatal("guard must deny")
+	}
+	d, _ := lastTicketLog(t, ds)["data"].(string)
+	if !strings.Contains(d, `"agent":"u-plugin"`) || !strings.Contains(d, `"guard_result"`) {
+		t.Errorf("denied delegated row data = %q, want agent and guard_result", d)
+	}
+
+	ds = &stubSource{rows: moveRows()}
+	recordTicketMoveAllowed(moveCtx("human"), s, ds, "t-anchor", "g-team", "st-open", "st-done", "Finish")
+	if _, present := lastTicketLog(t, ds)["data"]; present {
+		t.Errorf("by-hand row has data %v, want no agent key", lastTicketLog(t, ds)["data"])
+	}
+}
+
 func TestTicketTake_TypedKindRollsBack(t *testing.T) {
 	_, _, ds, _, sch := ticketTakeHarness(t, ticketTakeRows())
 	want := fmt.Sprintf("ticket %s is already assigned; nothing was written", takeBug)

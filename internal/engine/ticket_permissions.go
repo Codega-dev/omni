@@ -127,7 +127,7 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 				recordTicketLogDenied(s, ds, id, ticketGroupID(stored), ticketMoveOutcome{
 					from:    from,
 					to:      canonicalTicketValue(patch["state_id"]),
-					actorID: moveActorID(ctx),
+					actorID: moveActorID(ctx), agent: moveAgentID(ctx),
 					message: "not authorized to transition ticket",
 					status:  "denied",
 				})
@@ -142,12 +142,14 @@ func authorizeTicketUpdate(ctx context.Context, eng *permissions.Engine, rec *au
 // ticketMoveOutcome is what one decided ticket move files in TicketLog:
 // an allowed move after its write (status ok) or a denied one (status
 // denied, including the coarse permission denial and the step-3 lost
-// race). data carries guard_result only when a guard denied.
+// race). data carries guard_result only when a guard denied, and agent
+// when an agent acted for the caller.
 type ticketMoveOutcome struct {
 	transition  string // the deciding edge's name, "" when none decided it
 	from        string // from state id, "" when unknown (e.g. create)
 	to          string // to state id, "" when unknown
 	actorID     string // the caller, "" when none (anonymous callers)
+	agent       string // the agent acting for the caller, "" when by hand
 	message     string
 	status      string // "ok" or "denied"
 	guardResult string // the guard's denial text, "" when no guard denied
@@ -163,7 +165,15 @@ func moveActorID(ctx context.Context) string {
 	return ""
 }
 
-// ticketGroupID normalizes a row's group_id for TicketLog group_id.
+// moveAgentID reports the agent acting for the caller for TicketLog
+// data.agent: the plugin's user id under a delegated token, or
+// "client:<name>" for an AI client, or "" when the person is by hand.
+func moveAgentID(ctx context.Context) string {
+	if u, ok := auth.UserFromContext(ctx); ok {
+		return u.Agent()
+	}
+	return ""
+}
 func ticketGroupID(row map[string]any) string {
 	if row == nil {
 		return ""
@@ -173,9 +183,10 @@ func ticketGroupID(row map[string]any) string {
 
 // recordTicketLogDenied files a best-effort TicketLog row for one
 // decided ticket move: kind transition, carrying the transition name,
-// the from/to states, the caller, and the guard result when a guard
-// denied. Schemas without a TicketLog table skip it; any insert failure
-// is dropped so the outcome itself is never masked.
+// the from/to states, the caller, the agent acting for the caller when
+// there is one, and the guard result when a guard denied. Schemas without
+// a TicketLog table skip it; any insert failure is dropped so the
+// outcome itself is never masked.
 func recordTicketLogDenied(s ir.Schema, ds DataSource, ticketID any, groupID string, outcome ticketMoveOutcome) {
 	if ds == nil {
 		return
@@ -214,8 +225,15 @@ func recordTicketLogDenied(s ir.Schema, ds DataSource, ticketID any, groupID str
 	if groupID != "" {
 		vals["group_id"] = groupID
 	}
-	if outcome.guardResult != "" {
-		if raw, err := json.Marshal(map[string]any{"guard_result": outcome.guardResult}); err == nil {
+	if outcome.guardResult != "" || outcome.agent != "" {
+		data := map[string]any{}
+		if outcome.guardResult != "" {
+			data["guard_result"] = outcome.guardResult
+		}
+		if outcome.agent != "" {
+			data["agent"] = outcome.agent
+		}
+		if raw, err := json.Marshal(data); err == nil {
 			vals["data"] = string(raw)
 		}
 	}

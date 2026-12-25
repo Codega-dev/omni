@@ -118,7 +118,7 @@ func popTicketTransition(input map[string]any) (string, bool) {
 // falls back to the id and never changes the outcome.
 func recordTicketMoveAllowed(ctx context.Context, s ir.Schema, ds DataSource, id any, groupID, from, to, edge string) {
 	recordTicketLogDenied(s, ds, id, groupID, ticketMoveOutcome{
-		transition: edge, from: from, to: to, actorID: moveActorID(ctx),
+		transition: edge, from: from, to: to, actorID: moveActorID(ctx), agent: moveAgentID(ctx),
 		message: fmt.Sprintf("moved to %s via %s", moveStateName(ctx, s, ds, to), edge),
 		status:  "ok"})
 }
@@ -157,7 +157,7 @@ func ticketMovedRefusal(ctx context.Context, s ir.Schema, ds DataSource, id any,
 	msg := fmt.Sprintf("ticket %v moved since it was read; nothing was written", id)
 	recordTicketLogDenied(s, ds, id, ticketGroupID(cur), ticketMoveOutcome{
 		transition: edge, from: checked, to: canonicalTicketValue(values["state_id"]),
-		actorID: moveActorID(ctx), message: msg, status: "denied"})
+		actorID: moveActorID(ctx), agent: moveAgentID(ctx), message: msg, status: "denied"})
 	return errors.New(msg)
 }
 
@@ -609,7 +609,7 @@ func checkTicketUpdate(ctx context.Context, s ir.Schema, ds DataSource, roleHold
 			groupID = ticketGroupID(patch)
 		}
 		recordTicketLogDenied(s, ds, id, groupID, ticketMoveOutcome{
-			transition: edge, from: from, to: to, actorID: moveActorID(ctx),
+			transition: edge, from: from, to: to, actorID: moveActorID(ctx), agent: moveAgentID(ctx),
 			message: err.Error(), status: "denied", guardResult: guardResult})
 		return "", err
 	}
@@ -708,7 +708,7 @@ func checkTicketCreate(ctx context.Context, s ir.Schema, ds DataSource, def ir.T
 	}
 	deny := func(err error) error {
 		recordTicketLogDenied(s, ds, input["id"], ticketGroupID(input), ticketMoveOutcome{
-			to: targetID, actorID: moveActorID(ctx),
+			to: targetID, actorID: moveActorID(ctx), agent: moveAgentID(ctx),
 			message: err.Error(), status: "denied"})
 		return err
 	}
