@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"path"
 	"strings"
 
+	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni/plugin"
@@ -62,8 +64,12 @@ type Config struct {
 	Backend      string
 	GitWorktree  string
 	SearchRepoID string
+	// ContentDir is WIKI_CONTENT_DIR without slashes at its ends: the folder of
+	// the repository that is the wiki's root, "" for the repository's own.
+	ContentDir string
 	// LanguageFolders is WIKI_LANGUAGE_FOLDERS as written, and SignScope what it
-	// means for signatures. The zero SignScope covers every page.
+	// means for signatures, with paths from the wiki's root. The zero SignScope
+	// covers every page.
 	LanguageFolders string
 	SignScope       sign.Scope
 	// BrandDir is WIKI_BRAND_DIR as written: the folder holding brand.json and
@@ -106,8 +112,15 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if searchRepoID == "" {
 		searchRepoID = defaultSearchRepoID
 	}
+	contentDir, err := parseContentDir(get("WIKI_CONTENT_DIR"))
+	if err == nil && contentDir != "" && backend != "git" {
+		err = errors.New("needs WIKI_BACKEND = git")
+	}
+	if err != nil {
+		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_CONTENT_DIR: %v", err)
+	}
 	folders := get("WIKI_LANGUAGE_FOLDERS")
-	scope, err := parseLanguageFolders(folders)
+	scope, err := parseLanguageFolders(folders, contentDir)
 	if err != nil {
 		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_LANGUAGE_FOLDERS: %v", err)
 	}
@@ -129,6 +142,7 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		Backend:         backend,
 		GitWorktree:     get("WIKI_GIT_WORKTREE"),
 		SearchRepoID:    searchRepoID,
+		ContentDir:      contentDir,
 		LanguageFolders: folders,
 		SignScope:       scope,
 		BrandDir:        brandDir,
@@ -136,14 +150,35 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	}, ""
 }
 
-// parseLanguageFolders reads the comma-separated language folders of the
-// repository, the default language first ("content/en, content/de"). Only pages
-// in the default language are signed: the others are translations of them.
+// parseContentDir reads the folder of the repository that is the wiki's root.
+//
+// **Ensures:** "", "." and "/" are the repository's root, which answers "".
+// **On a folder that is not a clean relative path, or that is one of the folders
+// the wiki knows beside its pages (static, pdf, _drafts) or in one:** an error.
+func parseContentDir(dir string) (string, error) {
+	dir = strings.TrimPrefix(strings.Trim(strings.TrimSpace(dir), "/"), "./")
+	if dir == "" || dir == "." {
+		return "", nil
+	}
+	if err := checkRelPath(dir); err != nil {
+		return "", fmt.Errorf("%q is not a folder of the repository", dir)
+	}
+	if backend.IsRepoFolder(dir) {
+		return "", fmt.Errorf("%q does not hold pages: static, pdf and _drafts have uses of their own", dir)
+	}
+	return dir, nil
+}
+
+// parseLanguageFolders reads the comma-separated language folders, the default
+// language first ("content/en, content/de"). They are written from the
+// repository's root, as WIKI_CONTENT_DIR is; the scope has them from the wiki's.
+// Only pages in the default language are signed: the others are translations of
+// them.
 //
 // **Ensures:** an empty list covers every page.
-// **On folders that are not clean relative paths or do not share one parent:**
-// an error.
-func parseLanguageFolders(list string) (sign.Scope, error) {
+// **On folders that are not clean relative paths or do not share one parent, or,
+// with a content folder, are not directly in it:** an error.
+func parseLanguageFolders(list, contentDir string) (sign.Scope, error) {
 	var sc sign.Scope
 	for _, f := range strings.Split(list, ",") {
 		if f = strings.Trim(strings.TrimSpace(f), "/"); f == "" {
@@ -151,6 +186,12 @@ func parseLanguageFolders(list string) (sign.Scope, error) {
 		}
 		if err := checkRelPath(f); err != nil {
 			return sign.Scope{}, fmt.Errorf("%q is not a folder of the repository", f)
+		}
+		if contentDir != "" {
+			if path.Dir(f) != contentDir {
+				return sign.Scope{}, fmt.Errorf("%q is not directly in the content folder: write it as %s/%s", f, contentDir, path.Base(f))
+			}
+			f = path.Base(f)
 		}
 		if len(sc.Languages) == 0 {
 			sc.ContentDir, sc.DefaultLanguage = path.Dir(f), path.Base(f)
@@ -225,6 +266,7 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_GIT_WORKTREE":   cfg.GitWorktree,
 		"WIKI_SEARCH_REPO_ID": cfg.SearchRepoID,
 
+		"WIKI_CONTENT_DIR":      cfg.ContentDir,
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
 		"WIKI_BRAND_DIR":        cfg.BrandDir,
 	}

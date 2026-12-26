@@ -92,6 +92,7 @@ Review /etc/omni/wiki-plugin.ini and set at minimum:
 
 The plugin reads wiki content from the git plugin by default (WIKI_BACKEND=git).
 To point it at a specific git worktree, set WIKI_GIT_WORKTREE in the ini file.
+When the pages are in a folder of the repository, set WIKI_CONTENT_DIR to it.
 To read the omni server's Files store instead, set WIKI_BACKEND=server.
 
 Start the service:

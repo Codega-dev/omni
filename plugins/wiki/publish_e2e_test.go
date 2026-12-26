@@ -95,6 +95,9 @@ type gitRig struct {
 	// made (done false) and after (done true). Returning true fails the call,
 	// without making it or losing its reply. It runs outside mu.
 	fail func(handler string, done bool) bool
+	// answer, when set, sees the body of every call before it is made, and
+	// answers it in the git plugin's place when its reply is not nil.
+	answer func(handler string, body []byte) any
 }
 
 func (g *gitRig) run(t testing.TB, dir string, args ...string) string {
@@ -137,6 +140,13 @@ func (g *gitRig) failOnce(handler string, nth int, after bool) {
 
 func newGitRig(t testing.TB, files map[string]string) *gitRig {
 	t.Helper()
+	return newGitRigIn(t, "", files)
+}
+
+// newGitRigIn is newGitRig with contentDir as the wiki's root (WIKI_CONTENT_DIR).
+// files are the repository's.
+func newGitRigIn(t testing.TB, contentDir string, files map[string]string) *gitRig {
+	t.Helper()
 	for _, tool := range []string{"git", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not on PATH", tool)
@@ -174,14 +184,25 @@ func newGitRig(t testing.TB, files map[string]string) *gitRig {
 	}
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
-		fail := g.fail
+		fail, answer := g.fail, g.answer
 		g.mu.Unlock()
 		h := strings.TrimPrefix(r.URL.Path, "/plugin/")
 		if fail != nil && fail(h, false) {
 			http.Error(w, "injected: "+h+" not called", http.StatusServiceUnavailable)
 			return
 		}
-		resp, err := http.Post("http://"+strings.TrimSpace(addr)+r.URL.Path, "application/json", r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if answer != nil {
+			if reply := answer(h, body); reply != nil {
+				_ = json.NewEncoder(w).Encode(reply)
+				return
+			}
+		}
+		resp, err := http.Post("http://"+strings.TrimSpace(addr)+r.URL.Path, "application/json", bytes.NewReader(body))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -200,8 +221,11 @@ func newGitRig(t testing.TB, files map[string]string) *gitRig {
 	if g.git, err = backend.NewGitContentSource(omni, ""); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{src: g.git}
-	s.gitAt = gitOpener(omni)
+	s := &server{}
+	s.gitAt = gitOpener(omni, contentDir)
+	if s.src, err = s.gitAt(""); err != nil {
+		t.Fatal(err)
+	}
 	s.val = validate.NewEngine(gitValidateSource{at: s.gitAt}, validate.WithSchema(validateSchema()))
 	if err := s.reload(); err != nil {
 		t.Fatal(err)

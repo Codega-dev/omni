@@ -35,7 +35,7 @@ func TestStoresImplementWhatTheyDeclare(t *testing.T) {
 	for _, c := range []struct {
 		store Store
 		want  int
-	}{{git, len(as)}, {NewServerContentSource(omniClient(t, "http://localhost:1", "key")), 1}, {nil, 0}} {
+	}{{git, len(as)}, {InFolder(git, "docs"), len(as)}, {InFolder(NewServerContentSource(omniClient(t, "http://localhost:1", "key")), "docs"), 1}, {NewServerContentSource(omniClient(t, "http://localhost:1", "key")), 1}, {nil, 0}} {
 		var declared []Capability
 		if c.store != nil {
 			declared = c.store.Capabilities()

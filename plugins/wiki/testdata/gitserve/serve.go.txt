@@ -32,6 +32,7 @@ func init() {
 		"git.read": s.read, "git.ls": s.ls, "git.changes": s.changes, "git.commit": s.commit,
 		"git.drafts.list": s.draftsList, "git.drafts.meta.read": s.metaRead, "git.drafts.meta.write": s.metaWrite,
 		"git.worktrees.delete": s.del, "git.publish": s.publish,
+		"git.stat": s.stat, "git.log": s.log, "git.show": s.show,
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

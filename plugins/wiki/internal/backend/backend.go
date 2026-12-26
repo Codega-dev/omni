@@ -193,7 +193,7 @@ const (
 // CommitOp is one change in a Commit.
 type CommitOp struct {
 	Op      string // OpWrite or OpRemove
-	Path    string // repo-relative, forward slashes
+	Path    string // relative to the store's root, forward slashes
 	Content []byte // a write's bytes
 	// Base is the version the caller read ("" = the file must not exist);
 	// nil means "don't check".
@@ -320,6 +320,9 @@ type Changes struct {
 	Trunk string   `json:"trunk"`
 	Base  string   `json:"base"`
 	Files []Change `json:"files"`
+	// Outside are the changed files that are not the wiki's, by their path in
+	// the repository: only InFolder has any, and a git answer never does.
+	Outside []string `json:"-"`
 }
 
 // DraftDetails is the part of a draft's details (its draft.json) the wiki

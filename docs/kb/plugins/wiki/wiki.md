@@ -262,6 +262,7 @@ plugin for storage, with the server authenticating the hop.
   publishers only (see "Who can publish"). The publish gate refuses a draft with a
   [pending suggestion](#publishing-with-suggestions). It validates the draft at
   its head with scope `draft` and refuses when publishing would add any new error,
+  or when it changes files outside the [content folder](#the-content-folder),
   then when a page lacks signatures it needs (see
   [Publishing signed pages](#publishing-signed-pages)). Otherwise it calls `git.publish` pinned to the draft and trunk commits it validated
   (`expect_head`, `expect_trunk`), so no later save or publish slips in;
@@ -562,6 +563,64 @@ draft read (`draft` set) also needs `drafts`.
 
 The per-draft store and the validation engine are wired only when the store
 declares `drafts`.
+
+## The content folder
+
+A repository may hold more than a wiki. `WIKI_CONTENT_DIR` (git backend only) names
+the folder of it that is the wiki's root: with `content`, the file
+`content/guides/setup.md` is the page `guides/setup`, a link to `/guides/setup` leads
+to it, and nothing says `content`. Empty, the default, makes the repository's root
+the wiki's.
+
+- **Pages** (`.md`) are only those in the folder. Other files in it (images beside a
+  page) belong to the wiki too. Nothing else in the repository is listed, linked or
+  read, whatever path a caller sends.
+- **`static/`, `pdf/` and `_drafts/`** at the repository's root keep their places and
+  names: `/images/x.png` is still `static/images/x.png`, and the archive of a page is
+  `pdf/<the page's path in the wiki>/`. A folder of one of these names inside the
+  content folder holds pages like any other, but its other files are not reached.
+- **A draft that changes files outside** can only have been made with git. The wiki
+  shows the rest of it, and refuses to publish it, naming those files, because nobody
+  could see them in the wiki.
+- **Set it before the wiki is used.** Signature records and review comments are kept
+  under a page's path in the wiki, so changing the folder later leaves them under the
+  old one, and the search index keeps the old addresses until its repository is
+  emptied. Drafts, pages and history are the repository's and follow.
+
+**invariant:** paths are converted in one place, `backend.InFolder`, which wraps the
+store where it is opened (`gitOpener`). Every handler, the validator, search, PDFs,
+signatures and the model tools see the wiki's paths and never the repository's.
+`TestContentFolder_EveryHandler` calls every handler and tool in such a repository,
+and fails for one it has no call for.
+
+## Languages
+
+`WIKI_LANGUAGE_FOLDERS` names a folder per language, the default language first, all
+in one folder and written from the repository's root (`content/en, content/de`). With
+a content folder they are directly in it. Without the setting the wiki has one
+language and the rest of this section does not apply.
+
+- **A link that starts with `/`** is looked for in the folder of the page's own
+  language, then as it is written from the root, then in the default language's folder.
+  So `/tides` on a German page is `de/tides.md`, or `en/tides.md` while nobody has
+  translated it, and `/de/tides` works from anywhere. A page that only some third
+  language has is a broken link. A page outside the language folders has the language
+  its file name ends in, if any.
+- **A file name may end in its language** (`tides-de.md`, `tides-pt-BR.md` for
+  `pt_BR`), and links leave the ending out. In a language folder the plain name comes
+  first; elsewhere, where `tides.md` is the default language's page, a page's link
+  finds its own language's first. A link that ends in `.md` means that very file
+  before any other.
+- **Images** have no language: their addresses mean what they do everywhere.
+- **Guides** find their pages in the language folder they are in, with or without a
+  `/` in front and with or without the ending. A guide outside the language folders
+  serves every language: its pages are those of the `lang` asked for, by default the
+  default language's.
+- **Signatures** are for the default language only
+  ([Electronic signatures](#electronic-signatures)).
+
+`validate.Languages` is the rule; `broken_link`, `wiki.page {link}` and
+`wiki.get_page` all use it.
 
 ## Model tools
 
@@ -992,7 +1051,9 @@ From a server that runs and an operator who can sign in
 with `-v`.
 
 1. Install and configure the git plugin (`GIT_REPO_URL`), then the wiki plugin. Their
-   packages' drop-ins approve both.
+   packages' drop-ins approve both. When the pages are in a folder of the repository,
+   set `WIKI_CONTENT_DIR` now ([The content folder](#the-content-folder)), and
+   `WIKI_LANGUAGE_FOLDERS` when there is a folder per language.
 2. For git, then for wiki: `POST /schema/apply {"fragment": "<plugin>", "dsl":
    <proposedSchema of its plugins row>}`, then `POST /accessrequests/approve {"id": <its
    request>, "mode": "extend_role", "role_id": <the role plugin:<plugin>>}`. Both rows

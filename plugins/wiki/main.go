@@ -107,6 +107,8 @@
 //
 //	git (default):
 //	  WIKI_GIT_WORKTREE   — git plugin worktree name; "" = default branch.
+//	  WIKI_CONTENT_DIR    — the folder of the repository that is the wiki's
+//	                        root; "" = the repository's own root.
 //	  Reloads when the git plugin publishes "git.changed" (on a pull that
 //	  advances the branch, or a publish that lands). A publish reloads
 //	  itself too, so it reloads twice; harmless, as reload is an
@@ -389,7 +391,7 @@ func buildSource(omni *plugin.Client, cfg Config) (src backend.Store, at func(wo
 	case "server":
 		return backend.NewServerContentSource(omni), nil, nil
 	case "git":
-		at = gitOpener(omni)
+		at = gitOpener(omni, cfg.ContentDir)
 		src, err = at(cfg.GitWorktree)
 		return src, at, err
 	default:
@@ -399,13 +401,18 @@ func buildSource(omni *plugin.Client, cfg Config) (src backend.Store, at func(wo
 	}
 }
 
-// gitOpener opens the git backend bound to a worktree ("" = trunk).
-func gitOpener(omni *plugin.Client) func(worktree string) (backend.Store, error) {
+// gitOpener opens the git backend bound to a worktree ("" = trunk), with
+// contentDir of the repository as its root.
+//
+// **invariant:** every store the plugin uses is opened here, so every path a
+// handler sees or sends is the wiki's own: only backend.InFolder knows the
+// content folder.
+func gitOpener(omni *plugin.Client, contentDir string) func(worktree string) (backend.Store, error) {
 	return func(worktree string) (backend.Store, error) {
 		src, err := backend.NewGitContentSource(omni, worktree)
 		if err != nil {
 			return nil, err // never a typed nil
 		}
-		return src, nil
+		return backend.InFolder(src, contentDir), nil
 	}
 }

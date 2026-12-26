@@ -376,6 +376,7 @@ func TestParseIniSchema_RealFiles(t *testing.T) {
 			"OMNI_ENDPOINT":       {Label: "Omni endpoint", Type: ConfigString, RestartRequired: true},
 			"WIKI_BACKEND":        {Label: "Backend", Type: ConfigEnum, RestartRequired: true},
 			"WIKI_GIT_WORKTREE":   {Label: "Git worktree", Type: ConfigString, RestartRequired: true},
+			"WIKI_CONTENT_DIR":    {Label: "Content folder", Type: ConfigString, RestartRequired: true},
 			"WIKI_SEARCH_REPO_ID": {Label: "Search repo id", Type: ConfigString, RestartRequired: true},
 		}},
 		{"../configs/git-plugin.ini", []IniSchemaOption{WithRestartDefault(true)}, map[string]ConfigField{

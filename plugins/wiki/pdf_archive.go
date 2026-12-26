@@ -37,7 +37,7 @@ import (
 // whatever day it was made on.
 
 // pdfDir is the repository folder the archive is kept in.
-const pdfDir = "pdf"
+const pdfDir = backend.ArchiveDir
 
 // blobDigits is how much of a page's git blob id is in the name of its PDF.
 const blobDigits = 12

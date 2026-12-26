@@ -43,7 +43,7 @@ const (
 	draftFile    = "draft.json"
 	// legacyDraftsDir is where the old comments file lived; no path under it
 	// may reach trunk.
-	legacyDraftsDir = "_drafts/"
+	legacyDraftsDir = backend.DraftsDir + "/"
 	// maxMetaAttempts bounds every read-modify-write of the details branch
 	// that is retried when a concurrent writer moves it.
 	maxMetaAttempts = 5

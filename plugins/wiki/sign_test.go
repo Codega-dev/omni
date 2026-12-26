@@ -571,7 +571,7 @@ func TestSign_DraftNameUsedAgain(t *testing.T) {
 // folder needs nobody, whatever its front matter says.
 func TestSign_Scope(t *testing.T) {
 	g := newSignRig(t)
-	sc, err := parseLanguageFolders("guides, translated")
+	sc, err := parseLanguageFolders("guides, translated", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,16 +591,16 @@ func TestSign_Scope(t *testing.T) {
 
 // TestParseLanguageFolders proves what WIKI_LANGUAGE_FOLDERS means.
 func TestParseLanguageFolders(t *testing.T) {
-	sc, err := parseLanguageFolders(" content/en_US, /content/de/ ,")
+	sc, err := parseLanguageFolders(" content/en_US, /content/de/ ,", "")
 	if err != nil || sc.ContentDir != "content" || sc.DefaultLanguage != "en_US" || len(sc.Languages) != 2 ||
 		!sc.Covers("content/en_US/a.md") || sc.Covers("content/de/a.md") {
 		t.Errorf("scope %+v, %v", sc, err)
 	}
-	if sc, err := parseLanguageFolders(""); err != nil || !sc.Covers("de/a.md") {
+	if sc, err := parseLanguageFolders("", ""); err != nil || !sc.Covers("de/a.md") {
 		t.Errorf("no folders: %+v, %v", sc, err)
 	}
 	for _, bad := range []string{"content/en, other/de", "../en", "a//b"} {
-		if _, err := parseLanguageFolders(bad); err == nil {
+		if _, err := parseLanguageFolders(bad, ""); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
 		if _, why := loadWikiConfigFrom(map[string]string{"WIKI_LANGUAGE_FOLDERS": bad}); !strings.Contains(why, "WIKI_LANGUAGE_FOLDERS") {
