@@ -995,6 +995,28 @@ func TestTicketRestartSweepLeavesOtherAuthors(t *testing.T) {
 	}
 }
 
+// The column of the calls is JSON: the server answers with an array, or null.
+func TestListThreadReadsToolCalls(t *testing.T) {
+	s := newGraphQLTicketStore(func(_ context.Context, query string, _ map[string]any, into any) error {
+		answer := `{}`
+		switch {
+		case strings.Contains(query, "ticketComments("):
+			answer = `{"ticketComments":[{"id":"c1","createdAt":"2026-01-01T00:00:00Z"},{"id":"c2","createdAt":"2026-01-01T00:00:01Z"}]}`
+		case strings.Contains(query, "ticketCommentTurns("):
+			answer = `{"ticketCommentTurns":[{"id":"t1","commentId":"c1","turn":1,"role":"user","toolCalls":null},
+				{"id":"t2","commentId":"c2","turn":2,"role":"assistant","toolCalls":[{"id":"call-1"}]}]}`
+		}
+		return json.Unmarshal([]byte(answer), into)
+	})
+	items, err := s.ListThread(t.Context(), "ticket")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("%+v, %v", items, err)
+	}
+	if items[0].ToolCalls != "" || items[1].ToolCalls != `[{"id":"call-1"}]` {
+		t.Errorf("calls %q and %q", items[0].ToolCalls, items[1].ToolCalls)
+	}
+}
+
 func TestTicketThreadAnswersUnfinishedToolCalls(t *testing.T) {
 	ft := newFakeTickets(t)
 	ft.seedTicket("tk-1", "conversations", "idle")

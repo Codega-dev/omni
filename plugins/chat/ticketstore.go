@@ -429,13 +429,13 @@ func (s *graphQLTicketStore) ListThread(ctx context.Context, ticketID string) ([
 
 	var turns struct {
 		Rows []struct {
-			ID         string `json:"id"`
-			CommentID  string `json:"commentId"`
-			Turn       int    `json:"turn"`
-			Role       string `json:"role"`
-			Status     string `json:"status"`
-			ToolCalls  string `json:"toolCalls"`
-			ToolCallID string `json:"toolCallId"`
+			ID         string          `json:"id"`
+			CommentID  string          `json:"commentId"`
+			Turn       int             `json:"turn"`
+			Role       string          `json:"role"`
+			Status     string          `json:"status"`
+			ToolCalls  json.RawMessage `json:"toolCalls"`
+			ToolCallID string          `json:"toolCallId"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.mutate(ctx,
@@ -467,6 +467,10 @@ func (s *graphQLTicketStore) ListThread(ctx context.Context, ticketID string) ([
 		ToolCallID string
 	}{}
 	for _, row := range turns.Rows {
+		toolCalls := string(row.ToolCalls)
+		if toolCalls == "null" {
+			toolCalls = ""
+		}
 		turnsByComment[row.CommentID] = struct {
 			ID         string
 			Turn       int
@@ -474,7 +478,7 @@ func (s *graphQLTicketStore) ListThread(ctx context.Context, ticketID string) ([
 			Status     string
 			ToolCalls  string
 			ToolCallID string
-		}{row.ID, row.Turn, row.Role, row.Status, row.ToolCalls, row.ToolCallID}
+		}{row.ID, row.Turn, row.Role, row.Status, toolCalls, row.ToolCallID}
 		turnByComment[row.CommentID] = row.Turn
 	}
 	attByComment := map[string][]TicketAttachment{}
