@@ -20,7 +20,7 @@ Source2:        tokenizer.json
 # must match the yalue/onnxruntime_go binding in plugins/search/go.mod.
 Source3:        libonnxruntime.so.1.26.0
 
-BuildRequires:  golang >= 1.21
+BuildRequires:  golang >= 1.27
 BuildRequires:  gcc
 
 # onnxruntime is not in standard repos — install libonnxruntime.so manually before

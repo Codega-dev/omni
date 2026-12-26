@@ -18,7 +18,7 @@ Source0:        omni-chat-plugin-%{version}.tar.gz
 # must match the yalue/onnxruntime_go binding in plugins/chat/go.mod.
 Source1:        libonnxruntime.so.1.26.0
 
-BuildRequires:  golang >= 1.21
+BuildRequires:  golang >= 1.27
 BuildRequires:  gcc
 
 Requires:       systemd

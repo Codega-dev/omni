@@ -14,7 +14,7 @@ BuildArch:      x86_64
 # Source0: vendored source snapshot, created by build-rpm.sh.
 Source0:        omni-%{version}.tar.gz
 
-BuildRequires:  golang >= 1.21
+BuildRequires:  golang >= 1.27
 
 # Everything `omni deploy` needs on a bare box. omni-release carries the dnf
 # repositories (omni, PGDG, TimescaleDB, Doppler, EPEL) these come from, and PGDG

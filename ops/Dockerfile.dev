@@ -14,7 +14,7 @@ FROM rockylinux:9
 
 # Go toolchain. The Rocky 9 AppStream's `golang` is older than the
 # codegen module's go.mod requires, so install upstream Go.
-ARG GO_VERSION=1.25.10
+ARG GO_VERSION=1.27.5
 RUN dnf install -y --setopt=install_weak_deps=False \
         tar gzip ca-certificates gcc git \
  && dnf clean all \

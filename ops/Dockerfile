@@ -39,7 +39,7 @@
 # carried, at the same paths.
 
 # --- build -----------------------------------------------------------------
-FROM docker.io/library/golang:1.25 AS build
+FROM docker.io/library/golang:1.27 AS build
 
 # cgo (search, chat) needs a C toolchain; curl/tar fetch the ONNX Runtime .so.
 RUN apt-get update && apt-get install -y --no-install-recommends \

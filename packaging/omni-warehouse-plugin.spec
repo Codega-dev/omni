@@ -14,7 +14,7 @@ BuildArch:      x86_64
 # Source0: git archive of the omni module root (created by build-rpm.sh).
 Source0:        omni-warehouse-plugin-%{version}.tar.gz
 
-BuildRequires:  golang >= 1.21
+BuildRequires:  golang >= 1.27
 BuildRequires:  gcc
 
 Requires:       systemd

@@ -10,7 +10,7 @@ BuildArch:      x86_64
 # Source0: git archive of the omni module root (created by build-rpm.sh).
 Source0:        omni-backup-%{version}.tar.gz
 
-BuildRequires:  golang >= 1.21
+BuildRequires:  golang >= 1.27
 
 Requires:       systemd
 # postgresql18 (PGDG client) provides pg_dump, pg_restore, and psql.
