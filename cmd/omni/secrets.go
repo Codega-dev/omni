@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/omni/internal/iniconfig"
 	"example.com/omni/internal/storage"
@@ -108,6 +109,18 @@ func applyDBPassword(cfg *pgx.ConnConfig, password string) {
 	if cfg.Password == "" {
 		cfg.Password = password
 	}
+}
+
+// listenConnConfig is the config of the event listener's own connection: the
+// pool's connection settings without its query tracer. It comes from the
+// parsed pool config and never from the DSN text, because a DSN may carry
+// pool settings (pool_max_conns) that only pgxpool understands — pgx.Connect
+// sends them to Postgres, which refuses the connection — and may leave the
+// password to the secrets file.
+func listenConnConfig(pool *pgxpool.Config) *pgx.ConnConfig {
+	cfg := pool.ConnConfig.Copy()
+	cfg.Tracer = nil
+	return cfg
 }
 
 // warnLooseSecretsFile logs when the secrets file is readable by group or

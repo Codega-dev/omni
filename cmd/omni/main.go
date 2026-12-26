@@ -687,9 +687,10 @@ func main() {
 	// resolvers; the listener holds its own dedicated connection for
 	// LISTEN.
 	hub := eventbus.NewHub()
+	listenCfg := listenConnConfig(poolCfg)
 	listener := eventbus.NewListener(hub, func(ctx context.Context) (eventbus.NotifyConn, error) {
-		return pgx.Connect(ctx, dsn)
-	})
+		return pgx.ConnectConfig(ctx, listenCfg.Copy())
+	}, obs.Logger)
 	go listener.Run(context.Background())
 
 	// Canonicalise legacy link rows before the new CHECK/unique land,
