@@ -505,16 +505,19 @@ a human user — one role per plugin, never a per-user grant:
   `Users` row to it. A root grant reaches every tree, so the plugin can serve
   every tenant without a group of its own.
 - Everything the plugin needs beyond its own fragment tables is a **declared
-  manifest**: a plain `permissions.txt` beside the plugin, one grant per line,
+  manifest**: a plain `permissions.txt` in the plugin's source, one grant per line,
   `<action> <resource>` (for example `read tickets`,
-  `invoke handler:accounting.close_period`; `#` comments allowed). The SDK reads it
-  (`plugin.LoadPermissions` / `plugin.PermissionsFromDir`) and announces it in
-  the register frame; the server stores it as `declared_permissions` on the
+  `invoke handler:accounting.close_period`; `#` comments allowed). It is
+  built into the program, because a package installs nothing else, and announced
+  (`AnnounceManifest`, see [Plugin authoring](plugin-authoring.md)) in the
+  register frame; the server stores it as `declared_permissions` on the
   `Plugins` row. Nothing is granted automatically: when declared is not a
    subset of what `plugin:<name>` holds, the plugin's status becomes
    `needs-permissions` — a server finding, like `needs-schema`, overriding the
    plugin's own claim. The finding is re-evaluated at registration and on the
-   fragment apply (see [Plugin-owned schema](plugin-schema.md)).
+   fragment apply (see [Plugin-owned schema](plugin-schema.md)). It is a finding
+   only: the plugin stays connected, its handlers are served, and it keeps the
+   grants it holds. What it lacks a grant for is refused, as before.
 - An operator materialises the manifest by approving the **AccessRequests**
   ticket the server files for the plugin: whenever a declared grant is
   missing, the server files (or updates) one open request in the `system`
@@ -551,9 +554,8 @@ people may use the module. That is a role question inside the tenant's
 group, not a group question — so the plugin ships a second manifest,
 `roles.txt`, beside `permissions.txt`: one `[name]` section per tenant
 role, each followed by its grants (`read invoices`,
-`invoke accounting.list`; `#` comments allowed). The SDK reads it
-(`plugin.LoadRoles` / `plugin.RolesFromDir`) and announces it in the
-register frame; the server stores it as `declared_roles` on the `Plugins`
+`invoke accounting.list`; `#` comments allowed). It is built in and
+announced with it in the register frame; the server stores it as `declared_roles` on the `Plugins`
 row.
 
 Templates are never instantiated at root. An operator **enables the module
@@ -740,9 +742,9 @@ A plugin ships six things:
      `package` and `unit` are the package's to change on upgrade; `enabled`,
      `desired_version`, and a `rejected` verdict belong to the operator and
     a drop-in never overwrites them.
-5. **Its manifest** — a plain `permissions.txt` beside the plugin, one grant
-    per line, `<action> <resource>` (`#` comments allowed). The SDK reads it
-    (`plugin.PermissionsFromDir`) and announces it in the registration frame;
+5. **Its manifest** — a plain `permissions.txt` in the plugin's source, one grant
+    per line, `<action> <resource>` (`#` comments allowed), built into the
+    program and announced (`AnnounceManifest`) in the registration frame;
     the server records it as `declared_permissions` and reports
     `needs-permissions` until an operator approves the server-filed
     AccessRequests ticket — plus a `roles.txt` beside it when the plugin
@@ -764,7 +766,7 @@ A plugin ships six things:
     rebuild, defaulting to the whole directory. A Go plugin needs none
     of this: with a `go.mod` and no `plugin.json` the supervisor builds
     `go build -o $OMNI_DEV_OUT .`, runs the output, and watches
-    `**/*.go`, `go.mod`, `go.sum`.
+    `**/*.go`, `go.mod`, `go.sum`, `permissions.txt`, `roles.txt`.
 
 Official vs external is *where the repo is hosted*, never *how the plugin
 is built*: official plugins live in this repo under `plugins/<name>/` with

@@ -427,22 +427,11 @@ func (e *e2eEnv) newInstall(t *testing.T, pages map[string]string) *install {
 	return in
 }
 
-// installPlugin puts a plugin's program where it runs from. Of the wiki that is
-// all, as in its package. The others read their manifests from beside their
-// program, where no package puts them yet: they are copied from the checkout.
+// installPlugin puts a plugin's program where it runs from, and nothing beside it,
+// as its package does.
 func (in *install) installPlugin(name string) {
 	in.t.Helper()
-	dir := filepath.Join(in.dir, "bin", name)
-	copyFile(in.t, filepath.Join(in.e2eEnv.dir, "build", name), filepath.Join(dir, name), 0o755)
-	if name == "wiki" {
-		return
-	}
-	data := filepath.Join(in.repo, "plugins", name)
-	for _, f := range []string{"permissions.txt", "roles.txt"} {
-		if _, err := os.Stat(filepath.Join(data, f)); err == nil {
-			copyFile(in.t, filepath.Join(data, f), filepath.Join(dir, f), 0o600)
-		}
-	}
+	copyFile(in.t, filepath.Join(in.e2eEnv.dir, "build", name), filepath.Join(in.dir, "bin", name, name), 0o755)
 }
 
 // buildBefore puts an older wiki plugin in place: today's program with the

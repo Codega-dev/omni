@@ -138,6 +138,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log"
@@ -155,6 +156,15 @@ import (
 	"example.com/omni-plugin-search/internal/search"
 	"example.com/omni-plugin-search/internal/source"
 	"example.com/omni/plugin"
+)
+
+// The plugin's manifest, built in because its package installs the program alone:
+// what it asks to be granted, and the roles a tenant gets.
+var (
+	//go:embed permissions.txt
+	permissionsTxt []byte
+	//go:embed roles.txt
+	rolesTxt []byte
 )
 
 func main() {
@@ -176,23 +186,13 @@ func main() {
 		log.Fatalf("search plugin: %v", err)
 	}
 	p.Name = "search"
-	// Declared manifest (permissions.txt beside the binary or module root):
-	// what this plugin needs beyond its own fragment tables. Announced at
-	// registration and recorded on the Plugins row; an operator approves
-	// it through an AccessRequests ticket.
-	if grants, err := plugin.PermissionsFromDir(""); err != nil {
-		log.Printf("search plugin: permissions: %v", err)
-	} else {
-		p.Permissions = grants
-	}
-	// Role templates (roles.txt beside the binary or module root): the
-	// tenant roles instantiated per group when the operator enables the
-	// module for it. Announced at registration and recorded as
-	// declared_roles; never instantiated at root.
-	if roles, err := plugin.RolesFromDir(""); err != nil {
-		log.Printf("search plugin: roles: %v", err)
-	} else {
-		p.SetRoles(roles)
+	// Announced at registration and recorded on the Plugins row: permissions.txt
+	// is what this plugin needs beyond its own fragment tables, granted when an
+	// operator approves the AccessRequests ticket the server files for it.
+	// roles.txt holds the tenant roles, instantiated per group when the operator
+	// enables the module for it; never at root.
+	if err := p.AnnounceManifest(permissionsTxt, rolesTxt); err != nil {
+		log.Fatalf("search plugin: %v", err)
 	}
 	p.HandlerMode = plugin.ModeExclusive
 	declareErr := declareConfig(p, cfg)

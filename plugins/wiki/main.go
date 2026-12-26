@@ -143,30 +143,14 @@ import (
 //go:embed wiki.dsl
 var vocabulary string
 
-// The plugin's manifest: what it asks to be granted, and the roles a tenant gets.
-// They are built in, like the fragment, because the package installs the binary
-// alone. Without them an installed wiki would ask for nothing and offer no role.
+// The plugin's manifest, built in because its package installs the program alone:
+// what it asks to be granted, and the roles a tenant gets.
 var (
 	//go:embed permissions.txt
 	permissionsTxt []byte
 	//go:embed roles.txt
 	rolesTxt []byte
 )
-
-// announceManifest puts the manifest on p, to be announced when it registers.
-func announceManifest(p *plugin.Plugin) error {
-	grants, err := plugin.ParsePermissions(permissionsTxt)
-	if err != nil {
-		return fmt.Errorf("permissions.txt: %w", err)
-	}
-	roles, err := plugin.ParseRoles(rolesTxt)
-	if err != nil {
-		return fmt.Errorf("roles.txt: %w", err)
-	}
-	p.Permissions = grants
-	p.SetRoles(roles)
-	return nil
-}
 
 func main() {
 	// A render child draws one document and reads no configuration.
@@ -193,14 +177,13 @@ func main() {
 		log.Fatalf("wiki plugin: %v", err)
 	}
 	p.Name = "wiki"
-	// Declared manifest: permissions.txt is what this plugin needs beyond its
-	// own fragment tables. Announced at registration and recorded on the
-	// Plugins row; an operator approves it through an AccessRequests ticket.
-	// roles.txt holds the tenant roles instantiated per group when the operator
-	// enables the module for it, recorded as declared_roles; never instantiated
-	// at root.
-	if err := announceManifest(p); err != nil {
-		log.Printf("wiki plugin: %v", err)
+	// Announced at registration and recorded on the Plugins row: permissions.txt
+	// is what this plugin needs beyond its own fragment tables, granted when an
+	// operator approves the AccessRequests ticket the server files for it.
+	// roles.txt holds the tenant roles, instantiated per group when the operator
+	// enables the module for it; never at root.
+	if err := p.AnnounceManifest(permissionsTxt, rolesTxt); err != nil {
+		log.Fatalf("wiki plugin: %v", err)
 	}
 	p.HandlerMode = plugin.ModeExclusive
 	p.Schema = vocabulary

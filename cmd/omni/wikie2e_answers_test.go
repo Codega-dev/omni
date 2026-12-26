@@ -17,26 +17,33 @@ import (
 // What an answer has to bring along, since a wiki role holds no grant outside the
 // wiki: the names of the people in it, a PDF's bytes, and the screens.
 
-// testScreens proves the plugin serves its own screens as installed, which is its
-// program and nothing beside it.
+// testScreens proves the plugins serve their own screens as installed, which is
+// their program and nothing beside it.
 func (w *world) testScreens(t *testing.T) {
-	beside, err := filepath.Glob(filepath.Join(w.dir, "bin", "wiki", "*"))
-	if err != nil || len(beside) != 1 {
-		t.Errorf("beside the program: %v, %v", beside, err)
-	}
-	var out struct {
-		Views []struct{ Kind, Source string }
-	}
-	w.rita.must(t, "wiki.views.describe", nil, &out)
-	var kinds []string
-	for _, v := range out.Views {
-		if kinds = append(kinds, v.Kind); !strings.Contains(v.Source, ") Build() {") {
-			t.Errorf("the screen %s is %q", v.Kind, v.Source)
+	for _, name := range []string{"auth", "git", "wiki"} {
+		beside, err := filepath.Glob(filepath.Join(w.dir, "bin", name, "*"))
+		if err != nil || len(beside) != 1 {
+			t.Errorf("beside the program: %v, %v", beside, err)
 		}
 	}
-	if slices.Sort(kinds); !slices.Equal(kinds, []string{"drafts", "history", "signatures"}) {
-		t.Errorf("screens %v", kinds)
+	screens := func(as *person, handler string, want ...string) {
+		t.Helper()
+		var out struct {
+			Views []struct{ Kind, Source string }
+		}
+		as.must(t, handler, nil, &out)
+		var kinds []string
+		for _, v := range out.Views {
+			if kinds = append(kinds, v.Kind); !strings.Contains(v.Source, ") Build() {") {
+				t.Errorf("the screen %s is %q", v.Kind, v.Source)
+			}
+		}
+		if slices.Sort(kinds); !slices.Equal(kinds, want) {
+			t.Errorf("%s: screens %v, want %v", handler, kinds, want)
+		}
 	}
+	screens(w.rita, "wiki.views.describe", "drafts", "history", "signatures")
+	screens(w.op, "git.views.describe", "git")
 	refused(t, w.olga, "wiki.views.describe", nil, "403")
 }
 

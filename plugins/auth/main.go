@@ -46,6 +46,12 @@ import (
 //go:embed auth.dsl
 var authVocabulary string
 
+// The plugin's manifest, built in because its package installs the program alone:
+// what it asks to be granted.
+//
+//go:embed permissions.txt
+var permissionsTxt []byte
+
 func main() {
 	repoAnchor = plugin.RepoDirFromArgs(os.Args[1:])
 	// Non-secret config first: ini file or hardcoded dev defaults.
@@ -66,15 +72,12 @@ func main() {
 		log.Fatalf("auth plugin: %v", err)
 	}
 	p.Name = "auth"
-	// Declared manifest (permissions.txt beside the binary or module root):
-	// what this plugin needs beyond its own fragment tables. Announced at
-	// registration and recorded on the Plugins row; an operator materialises
-	// it by approving the AccessRequests ticket the server files for the
-	// plugin (see docs/kb/plugins.md "Permissions").
-	if grants, err := plugin.PermissionsFromDir(""); err != nil {
-		log.Printf("auth plugin: permissions: %v", err)
-	} else {
-		p.Permissions = grants
+	// Announced at registration and recorded on the Plugins row: permissions.txt
+	// is what this plugin needs beyond its own fragment tables, granted when an
+	// operator approves the AccessRequests ticket the server files for it (see
+	// docs/kb/plugins.md "Permissions").
+	if err := p.AnnounceManifest(permissionsTxt, nil); err != nil {
+		log.Fatalf("auth plugin: %v", err)
 	}
 	// Single owner of identity resolution. Same-identity takeover covers
 	// restarts: a displaced session exits outright so two resolvers can
