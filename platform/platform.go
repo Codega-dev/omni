@@ -63,6 +63,20 @@ func Locale() string {
 	return ""
 }
 
+// MessagesLocale returns the POSIX locale for messages that the OS or
+// login session sets: the first non-empty value among LC_ALL,
+// LC_MESSAGES and LANG, checked in that order. It is returned exactly
+// as read, with no trimming and no removal of the encoding or
+// modifier, and is "" when all three are empty or unset.
+func MessagesLocale() string {
+	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // Environ returns a copy of the environment the process inherited, in
 // "KEY=value" form, for handing to a child process (exec.Cmd.Env), with
 // entries added, replaced or dropped as the child needs. It is never for

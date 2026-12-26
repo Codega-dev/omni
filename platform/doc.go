@@ -3,7 +3,7 @@
 // runs under WSL, the systemd notify socket, the systemd StateDirectory=
 // hand-off, the platform's per-user directories, the Windows
 // application-install folders and Git Bash's EXEPATH (the Git program/install
-// directory), the user's locale (Locale) — plus the inherited environment itself, handed through unread
+// directory), the locale for messages (Locale) — plus the inherited environment itself, handed through unread
 // to child processes (Environ).
 //
 // Invariant: this is the only package in omni that reads the process

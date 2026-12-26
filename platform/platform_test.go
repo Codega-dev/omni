@@ -82,6 +82,27 @@ func TestNotifySocketAndStateDirectory(t *testing.T) {
 	}
 }
 
+func TestMessagesLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "de_AT.UTF-8")
+	t.Setenv("LC_MESSAGES", "fr_FR.UTF-8")
+	t.Setenv("LANG", "en_US.UTF-8")
+	if got := MessagesLocale(); got != "de_AT.UTF-8" {
+		t.Errorf("MessagesLocale = %q, want LC_ALL value unmodified", got)
+	}
+	t.Setenv("LC_ALL", "")
+	if got := MessagesLocale(); got != "fr_FR.UTF-8" {
+		t.Errorf("MessagesLocale with empty LC_ALL = %q, want LC_MESSAGES value", got)
+	}
+	t.Setenv("LC_MESSAGES", "")
+	if got := MessagesLocale(); got != "en_US.UTF-8" {
+		t.Errorf("MessagesLocale with only LANG set = %q, want LANG value", got)
+	}
+	t.Setenv("LANG", "")
+	if got := MessagesLocale(); got != "" {
+		t.Errorf("MessagesLocale with all empty = %q, want empty", got)
+	}
+}
+
 func TestGitBashExePath(t *testing.T) {
 	t.Setenv("EXEPATH", `C:\Program Files\Git\bin`)
 	if got := GitBashExePath(); got != `C:\Program Files\Git\bin` {
