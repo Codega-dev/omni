@@ -11,6 +11,7 @@
 
 [git_reader]
 invoke git.read
+invoke git.read_many
 invoke git.readdir
 invoke git.ls
 invoke git.changes

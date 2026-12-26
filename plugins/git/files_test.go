@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -331,7 +332,7 @@ func TestRolesReaderStatsAndExports(t *testing.T) {
 	if reader == nil {
 		t.Fatal("no git_reader role")
 	}
-	for _, want := range []string{"handler:git.stat", "handler:git.export"} {
+	for _, want := range []string{"handler:git.read_many", "handler:git.stat", "handler:git.export"} {
 		found := false
 		for _, g := range reader {
 			if g.Action == "invoke" && g.Resource == want {
@@ -378,5 +379,27 @@ func TestTransferErrorsHoldNoLink(t *testing.T) {
 	}
 	if got := withoutURL(err); got == nil || strings.Contains(got.Error(), "topsecret") || strings.Contains(got.Error(), "bucket") {
 		t.Errorf("withoutURL: %v", got)
+	}
+}
+
+// TestReadManyHandler: the wire shape of git.read_many.
+func TestReadManyHandler(t *testing.T) {
+	repo, _ := testRepo(t)
+	s := &server{repo: repo}
+	hello, err := repo.Read("", "README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := gitrepo.Version(hello)
+	out, err := s.readMany(context.Background(), []byte(`{"versions":["`+id+`","`+id+`"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"files":{"` + id + `":"` + base64.StdEncoding.EncodeToString(hello) + `"},"rest":[],"too_large":[]}`
+	if string(out) != want {
+		t.Fatalf("answer = %s, want %s", out, want)
+	}
+	if _, err := s.readMany(context.Background(), []byte(`{"versions":["HEAD"]}`)); err == nil {
+		t.Fatal("a ref name was accepted")
 	}
 }

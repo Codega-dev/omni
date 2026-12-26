@@ -18,6 +18,14 @@ rejected. Commit authorship comes from the server-vouched identity
   plus its `version` (the git blob id of the bytes). An empty worktree means
   the default branch. With `version`, it reads that blob back and ignores
   `worktree` and `path`.
+- `git.read_many { versions: [id] }` — `{ files: {version: content_b64},
+  rest: [id], too_large: [{version, size}] }`: many blobs by version in few
+  calls, for a client loading what `git.ls` listed. At most 5000 ids a call; a
+  repeated id is answered once. Files are answered in request order up to
+  5 MiB of content, the other ids come back in `rest` to ask for again, and a
+  blob bigger than 5 MiB is in `too_large` (read it with `git.read`). A
+  malformed or unknown id, or one that is not a blob, fails the whole call and
+  is named. Blobs not yet local are fetched in one fetch.
 - `git.ls { worktree?, prefix? }` — `{ head, files: [{path, version, size}] }`:
   every tracked file at the worktree's HEAD, in one call.
 - `git.changes { worktree }` — `{ head, trunk, base, files: [{path, status,

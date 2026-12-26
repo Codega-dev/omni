@@ -29,6 +29,7 @@ it never trusts identity from the request body.
 | Handler | Request | Response |
 |---|---|---|
 | `git.read` | `{ worktree?, path?, version? }` | `{ content_b64, version }` |
+| `git.read_many` | `{ versions: [id] }` | `{ files: {version: content_b64}, rest: [id], too_large: [{version, size}] }` |
 | `git.ls` | `{ worktree?, prefix? }` | `{ head, files: [{path, version, size}] }` |
 | `git.changes` | `{ worktree }` | `{ head, trunk, base, files: [{path, status, version, old_version}] }` |
 | `git.commit` | `{ worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }` | `{ status: "committed", worktree, branch, commit, created, pushed, versions }`, `{ status: "stale", worktree, head, stale }`, `{ status: "moved", worktree, head }`, `{ status: "conflict", worktree, head, trunk, files }` or `{ status: "trunk_moved", worktree, head, trunk }` |
@@ -53,6 +54,15 @@ it never trusts identity from the request body.
   `git.ls` lists every tracked file at a worktree's HEAD in one call.
   `git.changes` lists a draft's own changes since its merge base with trunk
   (`A`, `M` or `D`; renames are a `D` plus an `A`).
+- **Many reads.** `git.read_many` reads up to 5000 blobs by version with one
+  `git cat-file --batch`, so a client that listed a folder with `git.ls` loads
+  it in few calls. A repeated id is answered once. Files are answered in
+  request order until the next would pass 5 MiB of content
+  (`gitrepo.ReadManyBudget`); the remaining ids are `rest`, to ask for again,
+  and every call answers or refuses at least one. A blob over 5 MiB by itself
+  is listed in `too_large` with its size, for `git.read`. A malformed or
+  unknown id, or one that is not a blob, fails the call with an error naming
+  it. Blobs the partial clone lacks are fetched from origin in one fetch.
 - **Partial clone.** The repo is cloned with `--filter=blob:none` (full
   history, blobs on demand; a remote that refuses the filter gets a full
   clone). A shallow clone left by an older version is converted in place on

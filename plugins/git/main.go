@@ -13,6 +13,7 @@
 // Handlers:
 //
 //	git.read              { worktree?, path?, version? }      -> { content_b64, version }
+//	git.read_many         { versions: [id] }                  -> { files: {version: content_b64}, rest: [id], too_large: [{version, size}] }
 //	git.ls                { worktree?, prefix? }              -> { head, files: [{path, version, size}] }
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
 //	git.commit            { worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }
@@ -171,6 +172,7 @@ func main() {
 		publishChanged(ctx, p, repo)
 	}}
 	p.Handle("git.read", srv.read)
+	p.Handle("git.read_many", srv.readMany)
 	p.Handle("git.readdir", srv.readdir)
 	p.Handle("git.ls", srv.ls)
 	p.Handle("git.changes", srv.changes)
@@ -257,6 +259,26 @@ func (s *server) read(ctx context.Context, body []byte) ([]byte, error) {
 		"content_b64": base64.StdEncoding.EncodeToString(content),
 		"version":     gitrepo.Version(content),
 	})
+}
+
+// readMany serves git.read_many: many blobs by version in one answer (see
+// gitrepo.ReadMany, whose limits keep it under the channel's message cap).
+//
+// **Requires:** body is {"versions": [blob id, ...]}.
+// **Ensures:** content is base64; files, rest and too_large are never null.
+// **On error:** malformed JSON or anything ReadMany refuses.
+func (s *server) readMany(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Versions []string `json:"versions"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := s.repo.ReadMany(req.Versions)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
 }
 
 func (s *server) ls(_ context.Context, body []byte) ([]byte, error) {
