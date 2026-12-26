@@ -106,6 +106,7 @@ func TestServerStore_BrowsesAndRefusesTheRest(t *testing.T) {
 		"validate":             {s.validate, `{}`, versions},
 		"inbound":              {s.inbound, `{"paths":["home.md"]}`, versions},
 		"image.read":           {s.imageRead, `{"slug":"home","ref":"images/x.png"}`, blobs},
+		"image.upload":         {s.imageUpload, `{"name":"x.png","type":"image/png","size":9}`, blobs},
 		"image.save":           {s.imageSave, `{"slug":"home","ref":"images/x.png","file_id":"f"}`, blobs},
 		"pdf.outline of draft": {s.pdfOutline, `{"guide":"home.md","draft":"d"}`, drafts},
 		"drafts.list":          {s.draftsList, `{}`, drafts},

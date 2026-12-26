@@ -159,16 +159,16 @@ type Plugin struct {
 	Schema string
 
 	// Permissions is the plugin's declared manifest — what it needs beyond
-	// its own fragment tables. Loaded from permissions.txt (see
-	// LoadPermissions / PermissionsFromDir) and announced at registration;
+	// its own fragment tables. Set from permissions.txt by
+	// AnnounceManifest and announced at registration;
 	// the server records it and reports needs-permissions until an operator
 	// approves it via /plugins/permissions/approve.
 	Permissions []Grant
 
 	// Roles is the plugin's role templates — what each tenant
 	// instantiates when the operator enables the module for a group.
-	// Loaded from roles.txt (see LoadRoles / RolesFromDir) and announced
-	// at registration; the server records them as declared_roles.
+	// Set from roles.txt by AnnounceManifest and announced at
+	// registration; the server records them as declared_roles.
 	Roles []RoleTemplate
 
 	// HandlerMode is the reverse-RPC registration mode for this

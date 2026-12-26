@@ -205,6 +205,11 @@ type pluginIdentity struct {
 	Email       string `json:"email"`
 	Verified    bool   `json:"verified"`
 	LinkByEmail bool   `json:"link_by_email"`
+	// The ID token's name claims, "" for one it lacks or a plugin that predates
+	// them. Only a sign-in reads them (fillEmptyName).
+	Name       string `json:"name"`
+	GivenName  string `json:"given_name"`
+	FamilyName string `json:"family_name"`
 	// AuthTime is the ID token's auth_time (Unix seconds); 0 when the
 	// provider omitted it or the plugin predates the field. Sign-in ignores
 	// it; only a signing flow reads it.

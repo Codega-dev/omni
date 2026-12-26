@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -340,5 +341,42 @@ func TestRolesReaderStatsAndExports(t *testing.T) {
 		if !found {
 			t.Fatalf("git_reader lacks invoke %s: %+v", want, reader)
 		}
+	}
+}
+
+// TestWriteFileIDPinned: a caller that checked a file's bytes names their
+// sha256, and bytes that were swapped meanwhile are not committed.
+func TestWriteFileIDPinned(t *testing.T) {
+	repo, _ := testRepo(t)
+	good := []byte("checked")
+	s := &server{repo: repo, files: &fakeStore{metaVal: fileMeta{groupID: "g1", size: int64(len(good)), confirmed: true}, data: good}}
+	write := func(req map[string]any) ([]byte, error) {
+		req["path"], req["message"] = "images/x.png", "Add"
+		body, _ := json.Marshal(req)
+		return s.write(pluginCtx(), body)
+	}
+	if _, err := write(map[string]any{"file_id": "f", "sha256": sha256Hex([]byte("swapped"))}); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("other bytes than the ones checked: %v", err)
+	}
+	if wts, err := repo.Worktrees(); err != nil || len(wts) != 0 {
+		t.Errorf("a refused write left %v, %v", wts, err)
+	}
+	if _, err := write(map[string]any{"content_b64": "eA==", "sha256": sha256Hex([]byte("x"))}); err == nil {
+		t.Error("sha256 without file_id was accepted, and would not have been looked at")
+	}
+	if _, err := write(map[string]any{"file_id": "f", "sha256": sha256Hex(good)}); err != nil {
+		t.Errorf("the bytes that were checked: %v", err)
+	}
+}
+
+// TestTransferErrorsHoldNoLink: a presigned address works for whoever reads it,
+// so a failed transfer must not put one in an error.
+func TestTransferErrorsHoldNoLink(t *testing.T) {
+	_, err := http.Get("http://127.0.0.1:1/bucket/key?sig=topsecret")
+	if err == nil || !strings.Contains(err.Error(), "topsecret") {
+		t.Fatalf("http.Client's error: %v", err)
+	}
+	if got := withoutURL(err); got == nil || strings.Contains(got.Error(), "topsecret") || strings.Contains(got.Error(), "bucket") {
+		t.Errorf("withoutURL: %v", got)
 	}
 }

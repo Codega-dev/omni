@@ -20,7 +20,7 @@ served view file. It parses it:
   parses with `goread.Parse` (see `garnish/app/models/goread/goread.go`
   — `go/ast` walk of the strictly-shaped `Build()` method, plus
   `datasetio.Parse` for `models.Dataset` vars);
-- runtime: the plugin reads the same file from disk, sends the bytes over
+- runtime: the plugin has the same file built in, sends the bytes over
   `"<name>.views.describe"` (`plugin.View.Source`), and garnish parses
   with `goread.ParseSource` — the in-memory variant that exists exactly
   for bytes already in hand.
@@ -35,7 +35,7 @@ at runtime. That is what makes serving Go safe.
 | | Development | Runtime |
 |---|---|---|
 | Where | garnish + plugin files on one machine | operator GUI, possibly wasm with no filesystem |
-| How | folder loader reads `cards/` and `pages/` directly (`ViewDirs`: one dir per plugin — omni, mci, any roster plugin garnish is made aware of) | garnish calls `"<name>.views.describe"`; plugin `ReadFile`s and returns `source` |
+| How | folder loader reads `cards/` and `pages/` directly (`ViewDirs`: one dir per plugin — omni, mci, any roster plugin garnish is made aware of) | garnish calls `"<name>.views.describe"`; plugin returns `source` (`plugin.ServeShippedViews`): the files built into it, or those of its source when it runs from there |
 | Parse | `goread.Parse(path)` | `goread.ParseSource(name, bytes)` |
 | Edit | designer rewrites `Build()` in place, preserves the rest | read-only; edits happen on disk, refresh picks them up |
 

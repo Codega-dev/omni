@@ -99,7 +99,8 @@ func LoadRoles(path string) ([]RoleTemplate, error) {
 
 // RolesFromDir reads dir/roles.txt, falling back to the binary's
 // directory and the current working directory when dir is empty.
-// Absent files yield no templates, never an error.
+// Absent files yield no templates, never an error: a plugin whose package
+// installs the program alone uses AnnounceManifest.
 func RolesFromDir(dir string) ([]RoleTemplate, error) {
 	candidates := []string{}
 	if dir != "" {
@@ -125,8 +126,8 @@ func RolesFromDir(dir string) ([]RoleTemplate, error) {
 	return nil, nil
 }
 
-// SetRoles sets the role templates announced at registration. Called by
-// plugin mains from RolesFromDir; empty announces none.
+// SetRoles sets the role templates announced at registration; empty announces
+// none. A plugin that ships a roles.txt calls AnnounceManifest instead.
 func (p *Plugin) SetRoles(roles []RoleTemplate) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

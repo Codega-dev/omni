@@ -278,7 +278,7 @@ func TestGit_WriteFileSendsFileID(t *testing.T) {
 	ctx := plugin.WithIdentity(context.Background(), plugin.Identity{
 		UserID: "u-1", Email: "ada@example.com",
 	})
-	wt, err := src.WriteFile(ctx, "", "images/x.png", "f1", "Add image images/x.png")
+	wt, err := src.WriteFile(ctx, "", "images/x.png", "f1", "abc123", "Add image images/x.png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestGit_WriteFileSendsFileID(t *testing.T) {
 		t.Fatalf("writes = %d, want 1", len(stub.writes))
 	}
 	w := stub.writes[0]
-	if w["file_id"] != "f1" || w["path"] != "images/x.png" || w["message"] != "Add image images/x.png" {
+	if w["file_id"] != "f1" || w["sha256"] != "abc123" || w["path"] != "images/x.png" || w["message"] != "Add image images/x.png" {
 		t.Errorf("write body = %v", w)
 	}
 	if _, ok := w["content_b64"]; ok {

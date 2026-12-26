@@ -17,7 +17,7 @@
 //	git.changes           { worktree }                        -> { head, trunk, base, files: [{path, status, version, old_version}] }
 //	git.commit            { worktree?, from?, expect_head?, merge_trunk?, allow_empty?, draft_name?, message, ops, author_name?, author_email? }
 //	                      -> { status: "committed"|"stale"|"moved", ... } (see gitrepo.CommitResult)
-//	git.write             { worktree?, path, content_b64 | file_id, message, author_name?, author_email? } -> { worktree, commit, version }
+//	git.write             { worktree?, path, content_b64 | file_id, sha256?, message, author_name?, author_email? } -> { worktree, commit, version }
 //	git.stat              { worktree?, path }                 -> { exists, size, sha256 }
 //	git.export            { worktree?, path, group_id }       -> { file_id, sha256, size } | { missing: true }
 //	git.remove            { worktree, path }                  -> { ok }
@@ -59,6 +59,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,15 @@ import (
 
 	"example.com/omni-plugin-git/gitrepo"
 	"example.com/omni/plugin"
+)
+
+// The plugin's manifest, built in because its package installs the program alone:
+// what it asks to be granted, and the roles a tenant gets.
+var (
+	//go:embed permissions.txt
+	permissionsTxt []byte
+	//go:embed roles.txt
+	rolesTxt []byte
 )
 
 func main() {
@@ -97,23 +107,13 @@ func main() {
 	// subscribe (with a subscribe grant on channel:git.changed, in its
 	// manifest) and this plugin publish (granted by the fragment approval).
 	p.Schema = "channel git.changed \"Fired after a pull or a publish moves a repository's default branch; subscribers re-read\" {\n  access granted\n}\n"
-	// Declared manifest (permissions.txt beside the binary or module root):
-	// what this plugin needs beyond its own fragment tables. Announced at
-	// registration and recorded on the Plugins row; an operator approves
-	// it through an AccessRequests ticket.
-	if grants, err := plugin.PermissionsFromDir(""); err != nil {
-		log.Printf("git plugin: permissions: %v", err)
-	} else {
-		p.Permissions = grants
-	}
-	// Role templates (roles.txt beside the binary or module root): the
-	// tenant roles instantiated per group when the operator enables the
-	// module for it. Announced at registration and recorded as
-	// declared_roles; never instantiated at root.
-	if roles, err := plugin.RolesFromDir(""); err != nil {
-		log.Printf("git plugin: roles: %v", err)
-	} else {
-		p.SetRoles(roles)
+	// Announced at registration and recorded on the Plugins row: permissions.txt
+	// is what this plugin needs beyond its own fragment tables, granted when an
+	// operator approves the AccessRequests ticket the server files for it.
+	// roles.txt holds the tenant roles, instantiated per group when the operator
+	// enables the module for it; never at root.
+	if err := p.AnnounceManifest(permissionsTxt, rolesTxt); err != nil {
+		log.Fatalf("git plugin: %v", err)
 	}
 	// Stateful: this plugin owns the repo, so it must be the sole
 	// registrant for its handlers.
@@ -451,6 +451,7 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 		Path        string  `json:"path"`
 		ContentB64  *string `json:"content_b64"`
 		FileID      *string `json:"file_id"`
+		SHA256      string  `json:"sha256"`
 		Message     string  `json:"message"`
 		AuthorName  string  `json:"author_name"`
 		AuthorEmail string  `json:"author_email"`
@@ -460,6 +461,9 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	if (req.ContentB64 == nil) == (req.FileID == nil) {
 		return nil, fmt.Errorf("git: give exactly one of content_b64 or file_id")
+	}
+	if req.SHA256 != "" && req.FileID == nil {
+		return nil, fmt.Errorf("git: sha256 goes with file_id")
 	}
 	var content []byte
 	if req.FileID != nil {
@@ -482,6 +486,9 @@ func (s *server) write(ctx context.Context, body []byte) ([]byte, error) {
 		content, err = s.files.fetch(ctx, *req.FileID, meta.size)
 		if err != nil {
 			return nil, err
+		}
+		if req.SHA256 != "" && sha256Hex(content) != req.SHA256 {
+			return nil, plugin.Refusef(plugin.CodeNotAllowed, "git: the bytes of file %s are not the ones asked for; they changed since they were looked at", *req.FileID)
 		}
 	} else {
 		var err error

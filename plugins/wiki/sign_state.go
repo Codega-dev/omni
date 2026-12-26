@@ -557,17 +557,20 @@ type signPageOut struct {
 
 // signState is wiki.signatures.state's answer.
 type signState struct {
-	Available   bool          `json:"available"`
-	Message     string        `json:"message,omitempty"`
-	Draft       string        `json:"draft"`
-	Head        string        `json:"head"`
-	Requested   bool          `json:"requested"`
-	RequestedBy string        `json:"requested_by,omitempty"`
-	RequestedAt string        `json:"requested_at,omitempty"`
-	Satisfied   bool          `json:"satisfied"`
-	CanSign     bool          `json:"can_sign"`
-	LastTitle   string        `json:"last_title"`
-	Pages       []signPageOut `json:"pages"`
+	Available   bool   `json:"available"`
+	Message     string `json:"message,omitempty"`
+	Draft       string `json:"draft"`
+	Head        string `json:"head"`
+	Requested   bool   `json:"requested"`
+	RequestedBy string `json:"requested_by,omitempty"`
+	RequestedAt string `json:"requested_at,omitempty"`
+	Satisfied   bool   `json:"satisfied"`
+	CanSign     bool   `json:"can_sign"`
+	// CannotSign is what stands between the caller's account and any signature;
+	// nil when nothing does.
+	CannotSign *cannotSign   `json:"cannot_sign,omitempty"`
+	LastTitle  string        `json:"last_title"`
+	Pages      []signPageOut `json:"pages"`
 	// MinorCorrection says whether wiki.draft.publish {minor_correction: true}
 	// would accept the pages short of signatures. Why says what stands in the
 	// way when that is not a page's own reason.
@@ -575,10 +578,22 @@ type signState struct {
 	signTexts
 }
 
+// cannotSign says why the caller's account cannot sign anything, whatever the
+// draft.
+type cannotSign struct {
+	// Reason is for a client to test: reasonNoName is the only one.
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+	// Pages are the ones the caller could sign now but for that.
+	Pages []string `json:"pages"`
+}
+
+const reasonNoName = "no_name"
+
 // signaturesState is wiki.signatures.state.
 //
 // Request: { draft }. Answer: { available, message?, draft, head, requested,
-// requested_by?, requested_at?, satisfied, can_sign, last_title, pages,
+// requested_by?, requested_at?, satisfied, can_sign, cannot_sign?, last_title, pages,
 // minor_correction, status_text, signers_text, signed_text, waiting_text }.
 // The *_text fields are the same facts as lines, for the served view (see
 // stateTexts). Each page the draft changes that needs signatures, cannot
@@ -594,6 +609,9 @@ type signState struct {
 // fingerprint is what wiki.sign must be sent back. last_title is the title the
 // caller last signed with. can_sign is true when the caller is a person the
 // page is waiting for, signatures are requested, and signing can work.
+// cannot_sign, { reason: "no_name", message, pages }, is there when the caller's
+// account has no name, which wiki.sign refuses: can_sign is then false
+// everywhere, and pages are those it would be true for.
 // minor_correction, on the draft and on each page short of signatures, is
 // { possible, why?, reasons?: [{code, message}] }: whether a publisher may
 // publish with the signatures the page already has, and if not why.
@@ -629,6 +647,9 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 			log.Printf("wiki: last signing title of %s: %v", id.UserID, err) // only a prefill
 		}
 	}
+	if s.nameless(ctx, id) {
+		out.CannotSign = &cannotSign{Reason: reasonNoName, Message: noNameMessage, Pages: []string{}}
+	}
 	for i := range d.pages {
 		p := &d.pages[i]
 		if p.Requirement.Status == sign.None && len(p.State.Stale) == 0 {
@@ -636,6 +657,9 @@ func (s *server) signaturesState(ctx context.Context, body []byte) ([]byte, erro
 		}
 		po := d.pageOut(p)
 		po.CanSign = id.Kind == "human" && d.refuse(p, id) == "" && p.waitsFor(id)
+		if po.CanSign && out.CannotSign != nil {
+			out.CannotSign.Pages, po.CanSign = append(out.CannotSign.Pages, p.Path), false
+		}
 		out.CanSign = out.CanSign || po.CanSign
 		if !p.State.Satisfied {
 			c, err := s.correction(ctx, d, p)

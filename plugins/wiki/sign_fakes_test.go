@@ -165,6 +165,16 @@ func (f fakePeople) Account(_ context.Context, id string) (account, error) {
 	return a, nil
 }
 
+func (f fakePeople) People(_ context.Context, ids, emails []string) ([]account, error) {
+	var out []account
+	for _, a := range f {
+		if slices.Contains(ids, a.ID) || slices.Contains(emails, a.Email) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
 // fakeMail records emails, and fails for the addresses in broken.
 type fakeMail struct {
 	mu     sync.Mutex

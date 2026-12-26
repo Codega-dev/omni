@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -249,7 +248,7 @@ func (s *server) archiveReply(ctx context.Context, group string, snap *pdfSnapsh
 			return nil, pdfFailed("store", err)
 		}
 	}
-	return json.Marshal(pdfReply{FileID: id, Name: path.Base(file), Pages: countPDFPages(data), Bytes: len(data), LeftOut: []string{}})
+	return s.pdfAnswer(ctx, pdfReply{FileID: id, Name: path.Base(file), Pages: countPDFPages(data), Bytes: len(data), LeftOut: []string{}})
 }
 
 // drawArchive draws the page at file as a publish on date leaves it, with its

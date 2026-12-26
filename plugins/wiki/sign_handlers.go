@@ -173,12 +173,18 @@ type signPageRequest struct {
 // call; draft existing; title one line of 1 to maxSignTitle characters; 1 to
 // maxSignPages different pages; the git backend.
 // **On no fresh sign-in (which is every plugin, service and delegated
-// caller):** FRESH_SIGN_IN_REQUIRED.
+// caller):** FRESH_SIGN_IN_REQUIRED, or NOT_ALLOWED for a person whose account
+// has no name, so that a client which asks before it has a proof learns that one
+// would be wasted. omni uses a proof up before the plugin sees the call, so with
+// a proof this refusal comes too late to save it.
 // **On an account with no name, or no WikiSignatures table:** NOT_ALLOWED.
 // **On a failure to record:** an error; no page counts as signed by it.
 func (s *server) signPages(ctx context.Context, body []byte) ([]byte, error) {
 	id, err := plugin.RequireFreshSignIn(ctx, signMaxAge)
 	if err != nil {
+		if who, _ := plugin.IdentityFromContext(ctx); s.nameless(ctx, who) {
+			return nil, errNoName
+		}
 		return nil, err
 	}
 	var req struct {
@@ -214,7 +220,7 @@ func (s *server) signPages(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	if who.Name == "" {
-		return nil, plugin.Refusef(plugin.CodeNotAllowed, "wiki: your account has no name, and a signature needs one; add your name to your account and sign again")
+		return nil, errNoName
 	}
 	defer s.signs.lock(draft, id.UserID)()
 
@@ -360,11 +366,35 @@ func (s *server) signer(ctx context.Context, id plugin.Identity) (account, error
 	if err != nil {
 		return account{}, err
 	}
-	a.Email, a.Name = sign.NormaliseEmail(a.Email), strings.Join(strings.Fields(a.Name), " ")
+	a.Email, a.Name = sign.NormaliseEmail(a.Email), a.printedName()
 	if a.ID != id.UserID || a.Kind != "human" || a.Email == "" || a.Email != sign.NormaliseEmail(id.Email) {
 		return account{}, plugin.Refusef(plugin.CodeNotAllowed, "wiki: only a person can sign, with their own account")
 	}
 	return a, nil
+}
+
+// errNoName refuses a signature of an account without a name.
+var errNoName error = &plugin.CodedError{Code: plugin.CodeNotAllowed, Message: "wiki: " + noNameMessage}
+
+const noNameMessage = "your account has no name, and a signature needs one; an administrator can add it"
+
+// printedName is the account's name as signatures print it, on one line; "" for
+// none.
+func (a account) printedName() string { return strings.Join(strings.Fields(a.Name), " ") }
+
+// nameless reports whether id is a person whose account is known to have no
+// name. It is advice, given early: a failure to look is logged and answers false,
+// and wiki.sign looks again before it records anything.
+func (s *server) nameless(ctx context.Context, id plugin.Identity) bool {
+	if id.Kind != "human" || id.UserID == "" || s.signs.people == nil {
+		return false
+	}
+	a, err := s.signs.people.Account(ctx, id.UserID)
+	if err != nil {
+		log.Printf("wiki: the name of %s: %v", id.UserID, err)
+		return false
+	}
+	return a.printedName() == ""
 }
 
 // signText is a text a person gives for the record: trimmed, one line, at most

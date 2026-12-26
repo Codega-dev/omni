@@ -61,6 +61,15 @@ import (
 //go:embed accounting.dsl
 var vocabulary string
 
+// The plugin's manifest, built in because its package installs the program alone:
+// what it asks to be granted, and the roles a tenant gets.
+var (
+	//go:embed permissions.txt
+	permissionsTxt []byte
+	//go:embed roles.txt
+	rolesTxt []byte
+)
+
 const (
 	defaultEndpoint            = "http://localhost:8080/query"
 	defaultFiscalStart         = "01-01"
@@ -186,23 +195,13 @@ func main() {
 		log.Fatalf("accounting plugin: %v", err)
 	}
 	p.Name = "accounting"
-	// Declared manifest (permissions.txt beside the binary or module root):
-	// what this plugin needs beyond its own fragment tables. Announced at
-	// registration and recorded on the Plugins row; an operator approves
-	// it through an AccessRequests ticket.
-	if grants, err := plugin.PermissionsFromDir(""); err != nil {
-		log.Printf("accounting plugin: permissions: %v", err)
-	} else {
-		p.Permissions = grants
-	}
-	// Role templates (roles.txt beside the binary or module root): the
-	// tenant roles instantiated per group when the operator enables the
-	// module for it. Announced at registration and recorded as
-	// declared_roles; never instantiated at root.
-	if roles, err := plugin.RolesFromDir(""); err != nil {
-		log.Printf("accounting plugin: roles: %v", err)
-	} else {
-		p.SetRoles(roles)
+	// Announced at registration and recorded on the Plugins row: permissions.txt
+	// is what this plugin needs beyond its own fragment tables, granted when an
+	// operator approves the AccessRequests ticket the server files for it.
+	// roles.txt holds the tenant roles, instantiated per group when the operator
+	// enables the module for it; never at root.
+	if err := p.AnnounceManifest(permissionsTxt, rolesTxt); err != nil {
+		log.Fatalf("accounting plugin: %v", err)
 	}
 	// Stateful: this plugin owns the ledger, so it must be the sole
 	// registrant for its handlers. A second registrant is either this same

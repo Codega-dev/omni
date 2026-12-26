@@ -172,6 +172,38 @@ func TestOIDCCompleteReportsAuthTime(t *testing.T) {
 	}
 }
 
+// The name claims reach the server as the provider wrote them, only from the
+// verified ID token, and only when they are text; they never stop a sign-in.
+func TestOIDCCompleteReportsNames(t *testing.T) {
+	for what, tc := range map[string]struct{ extra, want map[string]any }{
+		"all":      {map[string]any{"name": " Rita\nQuay", "given_name": "Rita", "family_name": "Quay"}, map[string]any{"name": " Rita\nQuay", "given_name": "Rita", "family_name": "Quay"}},
+		"none":     {nil, map[string]any{}},
+		"not text": {map[string]any{"name": []string{"Rita"}, "given_name": 7, "family_name": map[string]any{"en": "Quay"}}, map[string]any{}},
+	} {
+		eng, _ := testEngine(t, &fakeGraphQL{t: t, byMatch: map[string]string{}})
+		eng.registry.Add("corp", fakeIdP(t, tc.extra))
+		raw, err := eng.oidcComplete(context.Background(), []byte(
+			`{"connection":"corp","code":"c","verifier":"v","redirect_url":"https://app.example/cb","name":"From The Request"}`))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, claim := range []string{"name", "given_name", "family_name"} {
+			if out[claim] != tc.want[claim] {
+				t.Errorf("%s: %s is %v, want %v", what, claim, out[claim], tc.want[claim])
+			}
+		}
+	}
+	// A token that fails a check gives no name, and nothing else.
+	d := fakeIdP(t, nil)
+	if id, err := d.identityFromClaims("s", map[string]any{"email": "a@example.com", "email_verified": false, "name": "Rita"}); err == nil || id != (VerifiedIdentity{}) {
+		t.Errorf("an unverified address: %+v, %v", id, err)
+	}
+}
+
 func TestOIDCBeginAsksForFreshSignIn(t *testing.T) {
 	eng := beginTestEngine(t)
 	for _, fresh := range []bool{true, false} {

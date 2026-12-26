@@ -2,11 +2,16 @@ package images
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"image"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"testing"
+
+	"golang.org/x/image/bmp"
 )
 
 func TestResolveRef(t *testing.T) {
@@ -146,5 +151,45 @@ func TestCheck(t *testing.T) {
 		if err := Check(tc.name, tc.data); !errors.Is(err, tc.want) {
 			t.Errorf("Check(%q) error = %v, want %v", tc.name, err, tc.want)
 		}
+	}
+}
+
+// TestCheckUploaded: each type an upload link is made for passes with a real
+// file, and SVG and the types garnish cannot draw do not, whatever they hold.
+func TestCheckUploaded(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	encode := func(f func(io.Writer) error) []byte {
+		var b bytes.Buffer
+		if err := f(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	webp, err := base64.StdEncoding.DecodeString("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := map[string][]byte{
+		"a.png":  encode(func(w io.Writer) error { return png.Encode(w, img) }),
+		"a.JPG":  encode(func(w io.Writer) error { return jpeg.Encode(w, img, nil) }),
+		"a.jpeg": encode(func(w io.Writer) error { return jpeg.Encode(w, img, nil) }),
+		"a.gif":  encode(func(w io.Writer) error { return gif.Encode(w, img, nil) }),
+		"a.bmp":  encode(func(w io.Writer) error { return bmp.Encode(w, img) }),
+		"a.webp": webp,
+	}
+	for name, data := range good {
+		if err := CheckUploaded(name, data); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, data := range map[string][]byte{
+		"a.svg": []byte("<svg></svg>"), "a.ico": {0, 0, 1, 0}, "a.avif": []byte("\x00\x00\x00\x00ftypavif"), "a.txt": []byte("x"), "a": good["a.png"],
+	} {
+		if err := CheckUploaded(name, data); !errors.Is(err, ErrUploadType) {
+			t.Errorf("%s: %v, want ErrUploadType", name, err)
+		}
+	}
+	if err := CheckUploaded("a.webp", good["a.webp"][:16]); !errors.Is(err, ErrBadImage) {
+		t.Errorf("a WebP cut short: %v", err)
 	}
 }

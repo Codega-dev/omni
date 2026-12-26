@@ -57,6 +57,11 @@ than `"claim"` or `"trusted"` are configuration faults.
 | `subject_claim` | no | ID-token claim carrying the stable subject. `"oid"` for Entra so the stored subject later matches a SCIM `externalId`. | `"sub"` |
 | `display_name` | no | Login-button label. | the connection name |
 
+The token's `name`, or `given_name` and `family_name`, fills in the
+[name of an account](../../auth-and-identity.md#the-accounts-name) that has none; there is
+no setting for it. A provider that sends claims only through a scope template (Vault)
+sends one when the template has it.
+
 The secret is not in the table because it is not a setting: each
 connection's client secret is the key **`AUTH_OIDC_<NAME>_SECRET`** in
 the plugin's secrets file `/etc/omni/auth-plugin.secrets` (uppercased

@@ -205,6 +205,8 @@ func refused(t *testing.T, as *person, handler string, body any, want string) {
 func newWorld(t *testing.T, o *operated) *world {
 	t.Helper()
 	w := &world{operated: o, nobody: &person{in: o.install, email: "nobody"}}
+	// The provider knows what Rita is called, untidily, and of nobody else.
+	o.idp.calls("rita@example.test", " Rita\u202e\n Quay ")
 	w.rita = o.invite("rita@example.test", "wiki_reader")
 	w.eli = o.invite("eli@example.test", "wiki_editor")
 	w.emma = o.invite("emma@example.test", "wiki_editor")
@@ -229,6 +231,9 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	}
 	o.run(t, "access", w.testAccess)
 	o.run(t, "read", w.testRead)
+	o.run(t, "screens", w.testScreens)
+	o.run(t, "people", w.testPeople)
+	o.run(t, "pdf", w.testPDF)
 	o.run(t, "draft", w.testDraft)
 	o.run(t, "events", w.testEvents)
 	o.run(t, "co-editing", w.testCoEditing)
@@ -737,6 +742,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.review.write":         {"draft": draft, "path": path, "review": reviewOf([]string{aComment("x", "x", "x")}, nil)},
 		"wiki.signatures.request":   {"draft": draft},
 		"wiki.signatures.unrequest": {"draft": draft},
+		"wiki.image.upload":         {"name": "x.png", "type": "image/png", "size": 9},
 		"wiki.image.save":           {"draft": draft, "slug": "guides/watch", "ref": "images/x.png", "file_id": w.rita.id},
 	}
 	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",

@@ -1454,11 +1454,16 @@ func (b *schemaBuilder) updateField(t ir.TableDef, obj *graphql.Object, input *g
 }
 
 func (b *schemaBuilder) deleteField(t ir.TableDef) *graphql.Field {
+	args := graphql.FieldConfigArgument{
+		"id": &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
+	}
+	if t.File != nil {
+		args["purge"] = &graphql.ArgumentConfig{Type: graphql.Boolean,
+			Description: "Delete the stored bytes too. Without it only the row goes and the bytes stay in the storage backend."}
+	}
 	return &graphql.Field{
 		Type: graphql.NewNonNull(graphql.Boolean),
-		Args: graphql.FieldConfigArgument{
-			"id": &graphql.ArgumentConfig{Type: graphql.NewNonNull(graphql.ID)},
-		},
+		Args: args,
 		Resolve: func(p graphql.ResolveParams) (any, error) {
 			id := p.Args["id"]
 			hidden, herr := b.hiddenWriteDelete(p.Context, t, t, id)
@@ -1481,6 +1486,13 @@ func (b *schemaBuilder) deleteField(t ir.TableDef) *graphql.Field {
 			deleted := map[string]any{"id": id}
 			if r, _ := b.ds.GetByID(p.Context, t, AllColumns(t), id); r != nil {
 				deleted = r
+			}
+			// The bytes go first: while they are there the row must be too, so
+			// that a failed purge can be tried again.
+			if purge, _ := p.Args["purge"].(bool); purge && t.File != nil {
+				if err := b.purgeObject(p.Context, t, deleted); err != nil {
+					return false, err
+				}
 			}
 			if err := b.ds.Delete(p.Context, t, id); err != nil {
 				return false, err

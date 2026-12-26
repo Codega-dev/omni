@@ -20,19 +20,22 @@
 //	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?, review?, review_version?, moved_from?}], deletes: [{path | slug, base_version?}] }
 //	                                                  -> { status: saved | invalid | stale | moved, draft, ... }; invalid: the change
 //	                                                     adds new errors (a delete's inbound links count) and nothing was written;
-//	                                                     saved has reviews: {path: {version, review}} for the pages that sent one,
+//	                                                     saved has reviews: {path: {version, review, people?}} for the pages that sent one,
 //	                                                     or review_error when the pages are saved and the reviews are not
 //	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
-//	wiki.image.read     { slug, ref, draft? }          -> { path, file_id } | { path, missing: true }
-//	wiki.image.save     { slug, ref, file_id, draft? } -> { draft, path, ref, written }
-//	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang?, archived? }
-//	                                                     -> { file_id, name, pages, bytes, partial, left_out }
-//	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
+//	wiki.image.read     { slug, ref, draft? }          -> { path, file_id, url, expires_at } | { path, missing: true }
+//	wiki.image.upload   { name, type, size }           -> { upload, url, method, headers: [{name, value}], expires_at } (editors)
+//	wiki.image.save     { slug, ref, upload | file_id, draft? } -> { draft, path, ref, written }
+//	wiki.pdf            { group_id?, path | folder | guide, draft?, exclude?, lang?, archived? }
+//	                                                     -> { file_id, url, expires_at, name, pages, bytes, partial, left_out }
+//	                                                     url reads it for 5 minutes, with no grant on Files; the PDF is in the .wiki-pdf
+//	                                                     folder of the group, by default the caller's; exclude needs a guide with partial: true
 //	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
-//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
+//	                                                     creator_name, assignee_name: the display name, else what creator, assignee hold;
 //	                                                     signatures: {needed, waiting, people, any_of?}; review: {comments_open, suggestions, unreadable?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
 //	                                                     caller's own and assigned drafts
@@ -51,14 +54,15 @@
 //	wiki.access         {}                            -> { read, edit, publish }: the caller's own grants and the store's
 //	                                                     capabilities; advice for a client, no handler decides on it
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
-//	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
+//	wiki.draft.comments { draft }                     -> { comments: [{at, author, author_name, text, datetime, comment}] }; on the draft's details
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
-//	wiki.review.read    { draft, path }               -> { version, review }: a page's comments and pending suggestions (glimmer's
-//	                                                     editors.Review), on the details branch, never in the page or on trunk
-//	wiki.review.comment { draft, path, review, review_version? } -> { version, review }; merges the comments of review; suggestions may not change
-//	wiki.review.write   { draft, path, review, review_version?, moved_from? } -> { version, review } (editors): suggestions too
-//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, last_title, minor_correction,
+//	wiki.review.read    { draft, path }               -> { version, review, people? }: a page's comments and pending suggestions (glimmer's
+//	                                                     editors.Review), on the details branch, never in the page or on trunk;
+//	                                                     people: {user id: display name} of who is in it (names.go)
+//	wiki.review.comment { draft, path, review, review_version? } -> { version, review, people? }; merges the comments of review; suggestions may not change
+//	wiki.review.write   { draft, path, review, review_version?, moved_from? } -> { version, review, people? } (editors): suggestions too
+//	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, cannot_sign?, last_title, minor_correction,
 //	                                                     pages: [{path, change, requirement, signers, any_of?, fingerprint, signed, missing,
 //	                                                     missing_any_of?, stale, ...}] }; one of any_of has to sign when a draft
 //	                                                     drops a published page's signers or deletes it
@@ -77,9 +81,9 @@
 // what it answers has changed (events.go).
 //
 // Card and page views (drafts, history, signatures) are <kind>.glimmer.go files
-// beside the plugin (pages/) — real glimmer files garnish designs and
-// parses — loaded directly by garnish's folder loader and served over
-// wiki.views.describe elsewhere.
+// (pages/) — real glimmer files garnish designs and parses — loaded directly by
+// garnish's folder loader and served over wiki.views.describe elsewhere. They are
+// built into the binary, which is all the package installs.
 //
 // What a handler can do is what the store declares (backend.Capability,
 // logged at startup). Saves and drafts need the git backend's; on the server
@@ -139,6 +143,15 @@ import (
 //go:embed wiki.dsl
 var vocabulary string
 
+// The plugin's manifest, built in because its package installs the program alone:
+// what it asks to be granted, and the roles a tenant gets.
+var (
+	//go:embed permissions.txt
+	permissionsTxt []byte
+	//go:embed roles.txt
+	rolesTxt []byte
+)
+
 func main() {
 	// A render child draws one document and reads no configuration.
 	if len(os.Args) == 2 && os.Args[1] == pdf.ChildCommand {
@@ -164,23 +177,13 @@ func main() {
 		log.Fatalf("wiki plugin: %v", err)
 	}
 	p.Name = "wiki"
-	// Declared manifest (permissions.txt beside the binary or module root):
-	// what this plugin needs beyond its own fragment tables. Announced at
-	// registration and recorded on the Plugins row; an operator approves
-	// it through an AccessRequests ticket.
-	if grants, err := plugin.PermissionsFromDir(""); err != nil {
-		log.Printf("wiki plugin: permissions: %v", err)
-	} else {
-		p.Permissions = grants
-	}
-	// Role templates (roles.txt beside the binary or module root): the
-	// tenant roles instantiated per group when the operator enables the
-	// module for it. Announced at registration and recorded as
-	// declared_roles; never instantiated at root.
-	if roles, err := plugin.RolesFromDir(""); err != nil {
-		log.Printf("wiki plugin: roles: %v", err)
-	} else {
-		p.SetRoles(roles)
+	// Announced at registration and recorded on the Plugins row: permissions.txt
+	// is what this plugin needs beyond its own fragment tables, granted when an
+	// operator approves the AccessRequests ticket the server files for it.
+	// roles.txt holds the tenant roles, instantiated per group when the operator
+	// enables the module for it; never at root.
+	if err := p.AnnounceManifest(permissionsTxt, rolesTxt); err != nil {
+		log.Fatalf("wiki plugin: %v", err)
 	}
 	p.HandlerMode = plugin.ModeExclusive
 	p.Schema = vocabulary
@@ -343,6 +346,7 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.validate", s.validate},
 		{"wiki.inbound", s.inbound},
 		{"wiki.image.read", s.imageRead},
+		{"wiki.image.upload", s.imageUpload},
 		{"wiki.image.save", s.imageSave},
 		{"wiki.pdf", s.pdf},
 		{"wiki.pdf.outline", s.pdfOutline},

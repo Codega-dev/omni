@@ -274,6 +274,7 @@ func (d *oidcDriver) identityFromClaims(tokenSubject string, claims map[string]a
 	// A missing or non-numeric auth_time stays 0: reported as unknown, never
 	// guessed. Sign-in does not need it.
 	authTime, _ := claims["auth_time"].(float64)
+	text := func(claim string) string { s, _ := claims[claim].(string); return s }
 	return VerifiedIdentity{
 		AuthTime:      int64(authTime),
 		Provider:      d.name,
@@ -281,6 +282,9 @@ func (d *oidcDriver) identityFromClaims(tokenSubject string, claims map[string]a
 		Email:         email,
 		EmailVerified: true,
 		LinkByEmail:   d.spec.LinkByEmail,
+		Name:          text("name"),
+		GivenName:     text("given_name"),
+		FamilyName:    text("family_name"),
 	}, nil
 }
 

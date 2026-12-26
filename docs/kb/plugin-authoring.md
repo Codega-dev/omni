@@ -38,12 +38,10 @@ apply to it:
 - `main.go` — credential bootstrap, the `Plugin` value, handler and
   subscription wiring, and `Run`. The next section walks it line by line.
 - `permissions.txt` — the declared manifest: one grant per line,
-  `<action> <resource>` (`#` comments allowed), read by
-  `LoadPermissions` / `PermissionsFromDir`. Data, not Go, so the checker
-  can rewrite it.
+  `<action> <resource>` (`#` comments allowed). Data, not Go, so the checker
+  can rewrite it. Built into the program with `go:embed`, like the next three.
 - `roles.txt` — the tenant role templates: one `[name]` section per
-  role, read by `LoadRoles` / `RolesFromDir`. Empty when the plugin
-  ships no tenant-facing pages.
+  role. Absent when the plugin ships no tenant-facing pages.
 - `<name>.dsl` (optional) — the plugin's proposed vocabulary fragment,
   set on `Schema` and announced at registration. Absent when the plugin
   owns no tables (a capability such as transcription has none).
@@ -113,23 +111,41 @@ plugins page shows nothing, and `RunUnconfigured` has nowhere to report
 to. Set it before `Run`.
 
 ```go
-p.Permissions, err = plugin.PermissionsFromDir("")
+//go:embed permissions.txt
+var permissionsTxt []byte
+
+//go:embed roles.txt
+var rolesTxt []byte
+
+if err := p.AnnounceManifest(permissionsTxt, rolesTxt); err != nil {
+    log.Fatalf("wiki plugin: %v", err)
+}
 ```
 
-`PermissionsFromDir` reads `permissions.txt` beside the binary or
-module root into `Permissions`, the declared manifest announced at
-registration. It exists so the manifest stays a data file the checker
-can rewrite, never a literal in Go. (`LoadPermissions` reads one named
-file; `PermissionsFromDir` is the startup form.)
-
-```go
-p.SetRoles(roles) // from plugin.RolesFromDir("")
-```
-
-`RolesFromDir` reads `roles.txt` the same way, and `SetRoles` announces
-the templates as `declared_roles`. Templates are never instantiated at
-root: an operator enables the module per group with
+`AnnounceManifest` sets what is announced at registration: `permissions.txt`
+as the declared manifest (`declared_permissions`) and `roles.txt` as the role
+templates (`declared_roles`); pass nil for a file the plugin does not have. The
+files stay data the checker can rewrite, never literals in Go. Templates are never
+instantiated at root: an operator enables the module per group with
 `POST /plugins/enable`, which creates the `GroupRoles` rows there.
+
+Build the files in: the RPM installs the program alone, and a file that is read
+from disk and is not there is an empty manifest, without an error. Which copy counts:
+
+- The program runs from its source (the working directory, or the program's own
+  folder, holds the `go.mod` of its module): the files there, so that an edit
+  needs a restart and no rebuild. One that does not parse is logged as an error,
+  and the built-in copy is announced.
+- Anywhere else: the built-in copies. A `permissions.txt` that happens to be in
+  the folder a service works in is not the plugin's, and is not read.
+
+A built-in file that does not parse is an error, and the plugin must not run: to
+announce no manifest erases the one the server has recorded. `omni dev` rebuilds a
+plugin when either file changes. `plugintest.Manifest` is the test that an installed
+plugin announces what its source declares.
+
+(`PermissionsFromDir` and `RolesFromDir` read the files from a folder at run
+time. They are for a plugin whose files are installed with it.)
 
 ```go
 p.Schema = relayVocabulary // go:embed-ed from the <name>.dsl file
@@ -244,8 +260,11 @@ is the worked example. The file rules (see
 - Layout in `Build()` with catalog constructors; data wires in the
   same file alongside it.
 - One describe handler named `<name>.views.describe` (for example
-  `git.views.describe`), built with `ServeViewsDescribe` over files
-  loaded with `LoadViewsFromDir` and answered fresh per call.
+  `git.views.describe`): `ServeShippedViews(name, files)`, where `files`
+  is an `embed.FS` of `cards/*.glimmer.go` and `pages/*.glimmer.go`. An
+  installed plugin serves the built-in files. One that runs from its source
+  reads them there on every call, by the rule for the manifests above.
+  `plugintest.Views` is the test that all of them are valid and served.
   `roles.txt` grants it like any handler (`invoke git.views.describe`),
   and tenant templates wildcard it with the handler prefix
   (`invoke git.*`).
@@ -301,10 +320,10 @@ Every item traces to a section above:
 - Handler prefix: every `Handle` name follows `<name>.<verb>`, and
   `roles.txt` wildcards and the `<name>.views.describe` handler follow
   it.
-- Manifest: `permissions.txt` parses (`LoadPermissions`), names only
+- Manifest: `permissions.txt` parses (`ParsePermissions`), names only
   grants beyond the plugin's own fragment tables, and matches what the
   handlers' GraphQL documents need (`mci perms check`).
-- Roles: `roles.txt` parses (`LoadRoles`), each section names tenant
+- Roles: `roles.txt` parses (`ParseRoles`), each section names tenant
   grants, and invoke lines name announced handlers.
 - Fragment: the `<name>.dsl` proposal (when present) converges with
    the core files, references toward core only, and is applied via

@@ -90,7 +90,7 @@ plugin for storage, with the server authenticating the hop.
   comments and suggestions under the rules of `wiki.review.write`, and
   `moved_from`, the page this one was until now, which must be among `deletes`
   and whose review comes along. `saved` then has `reviews: { <path>: { version,
-  review } }`, or `review_error` when the pages are saved and their reviews are
+  review, people? } }`, or `review_error` when the pages are saved and their reviews are
   not (see [Reviews in a save](#reviews-in-a-save)).
 - `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
   — the single-file form, answering `{ draft, version, commit }`. Send exactly
@@ -185,8 +185,8 @@ plugin for storage, with the server authenticating the hop.
   written, leaving out links from pages in `paths`.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
-- `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, assignee,
-  created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
+- `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, creator_name,
+  assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
   for: it comes from the same check (scope `draft`) the gate runs, cached per
   draft by its `(head, trunk)` pair, so the list and the gate cannot disagree
@@ -194,7 +194,9 @@ plugin for storage, with the server authenticating the hop.
   row, so the first list after a publish validates every draft once. A draft
   that cannot be read or checked still has its row, with the reason in
   `error` and `errors` is `null` (not 0, which means checked and clean); one
-  broken draft never fails the list. `pushed` is false while the
+  broken draft never fails the list. `creator_name` and `assignee_name` are what
+  to show: the [display name](#the-names-of-people), else what `creator` and
+  `assignee` hold. `pushed` is false while the
   draft's newest commit is not yet on origin. `mine` keeps drafts whose
   creator or assignee is the caller (email, else user id; case-insensitive).
   Readers can list. `review` is `{ comments_open, suggestions, unreadable? }`: the
@@ -208,8 +210,8 @@ plugin for storage, with the server authenticating the hop.
   draft's request by the version of its details. Who has signed is read every time,
   in one query for all the drafts listed.
 - `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
-  author, text}]`, oldest first), `comments_text` (the thread as one text
-  block, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
+  author, author_name, text}]`, oldest first), `comments_text` (the thread as one text
+  block with those names, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
   `diagnostics` (the files of the scope-`draft` check, as `wiki.validate`
   answers them). The check runs fresh, never from the cache. When the draft
   cannot be read or checked, `errors` is `null` and `error` says why.
@@ -224,13 +226,13 @@ plugin for storage, with the server authenticating the hop.
   the thread and one more line on it. Comments live on the draft's **details
   branch** (`comments.jsonl`), never in the draft, so they cannot reach trunk;
   a comment is an append made under the git plugin's lock, so two people
-  commenting at once both land. Each comment answers `at`, `author` and `text`
+  commenting at once both land. Each comment answers `at`, `author`, `author_name` and `text`
   (and `datetime` and `comment`, the names older clients read).
-- `wiki.review.read { draft, path }` — `{ version, review }`: the comments on a
+- `wiki.review.read { draft, path }` — `{ version, review, people? }`: the comments on a
   page's text and its pending suggested edits, `version: ""` and an empty review
-  when there are none. See [Comments and suggested edits](#comments-and-suggested-edits).
+  when there are none. `people` has [the names](#the-names-of-people) of those in it. See [Comments and suggested edits](#comments-and-suggested-edits).
 - `wiki.review.comment { draft, path, review, review_version? }` — `{ version,
-  review }`, the merged result: change the comments, and nothing of a suggestion.
+  review, people? }`, the merged result: change the comments, and nothing of a suggestion.
 - `wiki.review.write { draft, path, review, review_version?, moved_from? }` —
   editors: the same for comments and suggestions.
 - **Legacy comments.** Comments written before details existed are a file in
@@ -275,6 +277,20 @@ plugin for storage, with the server authenticating the hop.
   or one with no recorded creator, is `NOT_ALLOWED`. Asking for confirmation is
   the client's job.
 - `wiki.draft.discard_any { draft }` — publishers only: discard anyone's draft.
+- `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
+  — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
+  page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no
+  sign-in and no grant on Files, under the same rules as
+  [the links to images](#images-without-a-grant-on-files). The file is kept in
+  `.wiki-pdf` of `group_id`, which the caller must be in, by default of the group
+  their images go to (their billing group, else the first of their groups). The
+  same document is drawn once. A caller in no group gets an error, for there is
+  nowhere to keep it. `exclude` needs a guide with `partial: true`.
+  A published page whose text has a PDF in the archive is answered with that file,
+  and `archived` names one from the page's `wiki.history`. `file_id` is for
+  clients whose people have `read files`.
+- `wiki.pdf.outline { folder | guide, draft?, lang? }` — `{ title,
+  partial_allowed, entries: [{level, title, path}] }`: what would be printed.
 - `wiki.can_publish {}` — publishers only: `{ publisher: true }`. The caller's
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard
@@ -291,7 +307,7 @@ plugin for storage, with the server authenticating the hop.
   an error, never a guess. It is advice for the client only: every handler
   keeps its own grant.
 - `wiki.signatures.state { draft }` — `{ available, message?, draft, head,
-  requested, requested_by?, requested_at?, satisfied, can_sign, last_title,
+  requested, requested_by?, requested_at?, satisfied, can_sign, cannot_sign?, last_title,
   pages, minor_correction, status_text, signers_text, signed_text,
   waiting_text }` (the `*_text` fields are for
   [the signatures view](#the-signatures-view)). Each page is `{ path, change (A | M | D | image), requirement (required |
@@ -303,7 +319,11 @@ plugin for storage, with the server authenticating the hop.
   until one has; nobody is in both lists. `signed` are the signatures that count and `stale` the
   ones that no longer do, each `{ id, email, name, title, meaning, at,
   fingerprint, reason? }` with `reason` one of `page_changed`, `withdrawn` or
-  `no_longer_required`. `can_sign` is about the caller; `last_title` is the title
+  `no_longer_required`. `can_sign` is about the caller. `cannot_sign`, `{ reason:
+  "no_name", message, pages }`, is there when the caller's account has no name, which
+  a signature needs: `can_sign` is then false everywhere, and `pages` are the paths
+  it would be true for. Test `reason`, and say so before the person signs in again.
+  `last_title` is the title
   they last signed with, to prefill the next one. `minor_correction`, for the
   draft and for each page short of signatures, is `{ possible, why?, reasons?:
   [{ code, message }] }`: whether `wiki.draft.publish { minor_correction: true }`
@@ -323,6 +343,9 @@ plugin for storage, with the server authenticating the hop.
   marks a row left by a failure part way through a batch; it never counted.
 - `wiki.sign { draft, title, pages: [{ path, fingerprint }] }` — the caller
   approves those pages, or the deletion of those the draft deletes. Needs a [fresh sign-in](../../auth-and-identity.md#fresh-sign-in-the-signing-proof).
+  An account without a name is `NOT_ALLOWED`. A call without a proof is told so
+  instead of `FRESH_SIGN_IN_REQUIRED`, so no proof is spent on it; with a proof it
+  is too late, because omni uses a proof up before the plugin sees the call.
   `{ status: "signed", draft, head, moved?, pages: [{ path, fingerprint, id, at,
   already?, counts }] }`, or with nothing recorded `{ status, draft, head, pages:
   [{ path, fingerprint, reason, message }] }` listing the pages that failed.
@@ -331,50 +354,92 @@ plugin for storage, with the server authenticating the hop.
   else the first page's reason.
 - `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
   page, already? }`: the caller takes back their own signature.
-- `wiki.image.read { slug, ref, draft? }` -> `{ path, file_id }` or
-  `{ path, missing: true }` — answer a Files id for a page image, from the
-  default branch or the draft named by `draft`. The page's file path is its
+- `wiki.image.read { slug, ref, draft? }` — `{ path, file_id, url, expires_at }` or
+  `{ path, missing: true }`: a short link to a page image, from the default branch
+  or the draft named by `draft`. A GET of `url`, with no credential, answers the
+  bytes until `expires_at`. The page's file path is its
   slug plus `.md`, so no page lookup is needed and a page that exists only in
   a draft still resolves its images. `ref` is the markdown image reference
   (`images/x.png` resolves beside the page, e.g. `dept/images/x.png` for
   `dept/page`; `/images/x.png` resolves under `static/images/`) and only
   references `images.ResolveRef` accepts are exported, so no other repository
-  file is served. The file is copied into Files storage through the git
-  plugin's `git.export`, which picks the caller's billing group when it has
-  one and otherwise the first of its groups in sorted order, so the caller can
-  download it and repeated reads reuse the same export. No image byte crosses
-  the plugin channel: the caller reads the bytes with `filesDownloadURL(file_id)`
-  as the user. A path that does not exist answers `{ path, missing: true }`.
-  Requires the git backend. Readers may call it: `wiki_reader` holds
-  `invoke wiki.image.read`.
-- `wiki.image.save { slug, ref, file_id, draft? }` ->
-  `{ draft, path, ref, written }` — commit an uploaded image into the draft,
-  numbering the name on a clash. The caller uploads the bytes to Files
-  storage first (`requestUploadFiles`, PUT, `confirmUploadFiles`) and sends
-  the upload's `file_id` here; no image byte crosses the plugin channel,
-  because the git plugin pulls them from the blob store itself. `ref` is the
-  markdown reference the page will use and must name a file directly under
-  `images/` or `/images/`: `images/x.png` lands beside the page (e.g.
+  file is served. No image byte crosses the plugin channel: the git plugin's
+  `git.export` copies the file into Files storage. `file_id` is that copy, for
+  clients from before `url`, whose people read it with a `read files` grant of
+  their own. For them it goes to the caller's billing group when it has one, else
+  the first of its groups in sorted order; repeated reads reuse it. See
+  [Images without a grant on Files](#images-without-a-grant-on-files). Requires the
+  git backend. Every wiki role may call it.
+- `wiki.image.upload { name, type, size }` — editors: `{ upload, url, method,
+  headers: [{ name, value }], expires_at }`, a link to upload one image to. `name` is
+  a plain file name, `type` its media type and `size` its exact size in bytes. Send
+  the bytes to `url` with `method` (`PUT`) and `headers` before `expires_at`, then
+  call `wiki.image.save` with `upload` within the hour. PNG, JPEG, GIF, WebP and
+  BMP, up to 25 MiB, each under its own type and extension; anything else is
+  `NOT_ALLOWED` and nothing is made. [SVG is left out](#images-without-a-grant-on-files).
+- `wiki.image.save { slug, ref, upload | file_id, draft? }` —
+  `{ draft, path, ref, written }`: commit an uploaded image into the draft,
+  numbering the name on a clash. Send exactly one of `upload`, the text
+  `wiki.image.upload` answered this caller, and `file_id`, a confirmed Files upload
+  the caller may read with their own grants (older clients). No image byte
+  crosses the plugin channel, because the git plugin pulls them from the blob store
+  itself. `ref` is the markdown reference the page will use and must name a file
+  directly under `images/` or `/images/`: `images/x.png` lands beside the page (e.g.
   `dept/images/x.png` for `dept/page`), `/images/x.png` lands in the shared
-  `static/images/`. PNG, JPEG, GIF and the other image formats `images.Check`
-  accepts are allowed, up to 25 MiB. The upload must be confirmed, belong to
-  one of the caller's groups (the plugin's own key reaches every group, so
-  the handler checks the user's memberships itself), and be within the size
-  limit before anything is fetched. A name already holding the same bytes is
-  reused, not written again (`written` false); a name holding other bytes is
-  saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
-   request's prefix plus the name that landed, so the page links to the file
-   actually saved. Each image is its own commit (`Add image <path>`). The
-   answer's `draft` is the worktree the image landed in, forked off the
-   default branch when the request had none; the page save rides it. Images
-   are not pages, so nothing reloads. Requires the git backend, and only
-   `wiki_editor` (`invoke wiki.*`) may call it.
-   The upload itself goes into the caller's `.wiki-images/uploads` group
-   folder, and the save copies the bytes into git and leaves the upload in
-   place. An hourly sweep, which also runs once at startup, then deletes
-   staging rows older than 1 day, so the staging folder holds an upload for
-   1 day. The sweep needs the `delete files` grant.
+  `static/images/`. The bytes are checked here, whatever was declared: at most
+  25 MiB, and an image of the type `ref`'s extension names. The page must exist in
+  `draft`, or in the default branch without one (`NOT_FOUND`), so a page that is
+  only in the draft can have images. An upload that is somebody else's, too old or
+  not there yet is `NOT_ALLOWED`: upload the image again. A name already holding the
+  same bytes is reused, not written again (`written` false); a name holding other
+  bytes is saved as `<stem>_1<ext>`, then `_2`, …, and the answer's `ref` is the
+  request's prefix plus the name that landed, so the page links to the file
+  actually saved. Each image is its own commit (`Add image <path>`). The
+  answer's `draft` is the worktree the image landed in, forked off the
+  default branch when the request had none; the page save rides it. Images
+  are not pages, so nothing reloads. Requires the git backend.
 - `wiki.refresh {}` — rebuild from the backend now.
+
+## Images without a grant on Files
+
+No wiki role has a grant on `files`, and none is needed. The plugin makes the Files
+rows with its own key and hands out links.
+
+| Who | Reaches | By |
+|---|---|---|
+| Everyone who may read pages | the images that references name, published and in drafts | a link that reads one file for 5 minutes |
+| Editors and publishers | one new object per request | a link that writes it for 5 minutes and reads nothing |
+| Editors and publishers | committing what they uploaded, for an hour | `upload`, which is sealed for them |
+| Somebody with `read files` of their own | committing a file they can read | `file_id`, looked up as them |
+
+- **A link is a bearer link.** It works for whoever holds it, signed in or not,
+  until it expires. That is why it is short. It names no person and holds no
+  credential. Do not store, log or share one: ask again. The plugins keep links
+  out of their logs and errors.
+- **invariant:** the plugin's key reads every file of every group, so
+  `wiki.image.save` uses it only for an `upload` it sealed for this caller
+  (`uploadSeal`). A file id proves nothing; omni is asked, as the caller, whether
+  they may read it. Being in the file's group is not enough.
+- **invariant:** what is committed is what was checked. An upload link still works
+  while the save looks at the bytes, so `git.write` is told their sha256.
+- **An upload belongs to nobody's account.** Its row is owned by the plugin's, in
+  `.wiki-images/uploads` of the caller's billing group, else the first of their
+  groups in sorted order: a group's bytes stay in the group. People with `read files`
+  there can see it, as they could see the uploads of older clients.
+- **The key that seals uploads ends with the process.** After a restart of the
+  plugin an upload not saved yet is `NOT_ALLOWED`, and the client uploads again.
+- **SVG cannot be uploaded.** It can hold script, which runs when its link is
+  opened rather than shown, and garnish draws no SVG in a page. SVG files already
+  in the repository are still answered, and somebody with their own grant can still
+  save one by `file_id`.
+- **Cleaning up.** An hourly sweep, which also runs at startup, deletes what is
+  older than a day in `.wiki-images/uploads`, saved, abandoned or never sent, with
+  its bytes. The copies made for reading are the git plugin's, which deletes them
+  the same way after 7 days.
+- **Storage.** The links are omni's own presigned links
+  ([Files & storage](../../files-and-storage.md)), on the local adapter too. An
+  adapter that takes no `PUT` (Cloudinary, the reference adapters) cannot take
+  uploads, and Google Drive's download links need an omni credential as well.
 
 ## Missing pages
 
@@ -472,7 +537,7 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.history` | `versions` |
 | `wiki.validate`, `wiki.inbound` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
-| `wiki.image.read`, `wiki.image.save` | `blobs` |
+| `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
@@ -574,6 +639,25 @@ listing of the draft's files or changes. It goes when the draft does.
 **`version`** is the blob id of the page's review file: it changes only when this
 page's review does. Send it back as `review_version` with a review that was read at
 it.
+
+### The names of people
+
+A review holds user ids, and no wiki role may read `users`. So the plugin answers
+the names with the review: `people` is `{ <user id>: <display name> }` of those who
+wrote a comment or a reply in it, or whose suggestion is in it.
+
+- `""` is an account **without a name**. The client says so in its own words. An id
+  that is **not there** has no account (any more).
+- There is no `people` when the review names nobody, and when the lookup failed: the
+  review is answered all the same. Keep the names already known.
+- **invariant:** an answer names only people who are in it, and tells nothing else
+  of them: never an email address. A name that is an address counts as none.
+- Drafts hold addresses (`creator`, `assignee`, a comment's `author`). `creator_name`,
+  `assignee_name` and `author_name` are the name of the account with that address,
+  else the address, which the answer holds anyway.
+- Each answer takes one lookup, with the plugin's own `read users`.
+- An editor can put any user id on a suggestion and assign a draft to any address, so
+  an editor who knows either can learn the display name on that account.
 
 ### Changing a review
 
@@ -757,7 +841,7 @@ there: name two signers, and replace a person before their account goes.
 
 ### The signatures view
 
-`pages/signatures.glimmer.go` is served by `wiki.views.describe` as kind
+`pages/signatures.glimmer.go` is built into the plugin and served by `wiki.views.describe` as kind
 `signatures`. It is one push-only row: the host pushes the whole
 `wiki.signatures.state` answer for a draft, or the `wiki.signatures.history`
 answer for a page, with `id` set to the draft or the path. Both answers carry
@@ -908,16 +992,20 @@ with `-v`.
    group's roles `wiki_reader`, `wiki_editor` and `wiki_publisher`. Never enable the git
    module for people who are to go through the wiki.
 5. `POST /access/add-people {"group_id": …, "role_id": …, "entries": ["…"]}` for each role.
-6. **Pictures** need more than a wiki role: the client moves their bytes through Files.
-   Give readers a role with `read files` in the group, and editors one with `write files`
-   too. Without it pages show no pictures and none can be added.
-7. **Signers** need a name on their account (`updateUsers`, `name`). Signing in does not
-   set one, and `wiki.sign` refuses an account without, after using up the signing proof.
+6. **Pictures** need nothing more: the wiki roles read and add them. A role with
+   `read files` or `write files` that was made for this can go, once every client in
+   use reads `url` and calls `wiki.image.upload`.
+7. **Signers** need a name on their account. Signing in through an identity provider
+   that sends one fills it in ([Auth & identity](../../auth-and-identity.md#the-accounts-name)).
+   For everybody else, such as people who sign in with an email code, an operator
+   sets it: `mutation { updateUsers(id: …, input: {name: "…"}) { id } }`.
 
-To upgrade, install the new plugin, repeat step 2 for it if it reports
+To upgrade, upgrade omni first, then the git plugin, then the wiki: image links and
+the sweeps use arguments an older omni refuses. Install the new plugin, repeat step 2 for it if it reports
 `needs-schema` or `needs-permissions`, and repeat step 4 for every group. Until then
 readers and editors keep what they had, and saving goes on working. Step 4 ends the web
-sessions of the group's members; API keys stay.
+sessions of the group's members; API keys stay. People without a name who hold an API
+key get one the next time they sign in.
 
 ## Who can publish
 
@@ -932,7 +1020,7 @@ syncs the group's roles to the current file (memberships are never touched).
   may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
   text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that
   name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
-- `wiki_editor` saves drafts, creates and assigns them, suggests edits and settles
+- `wiki_editor` saves drafts, uploads images, creates and assigns drafts, suggests edits and settles
   suggestions (`wiki.review.write`), asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
@@ -969,7 +1057,8 @@ version being upgraded from:
 | `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments`, `wiki.review.read`, `wiki.draft.publish` |
 | `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
 | `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
-| `read users` | `wiki.sign` (the signer's name and address come from their account), and saving a suggestion made by someone else |
+| `read users` | `wiki.sign` (the signer's name and address come from their account), saving a suggestion made by someone else, and [the names](#the-names-of-people) in answers |
+| `read files`, `write files`, `read folders`, `write folders` | the images of pages and `wiki.pdf` |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
 | `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
@@ -995,7 +1084,9 @@ approve its request straight away.
 
 What this plugin may touch is declared in
 [`plugins/wiki/permissions.txt`](../../../../plugins/wiki/permissions.txt):
-one `<action> <resource>` grant per line, announced at registration and recorded as `declared_permissions`, materialised when an operator approves the AccessRequests ticket the server files (see [Plugins](../../plugins.md) (Permissions)).
+one `<action> <resource>` grant per line. It is built into the program, as are
+`roles.txt`, `wiki.dsl` and the screens in `pages/`, so the package installs the
+program alone. It is announced at registration and recorded as `declared_permissions`, materialised when an operator approves the AccessRequests ticket the server files (see [Plugins](../../plugins.md) (Permissions)).
 
 ## See also
 

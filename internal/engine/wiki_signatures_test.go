@@ -93,7 +93,10 @@ func TestWikiSignatureDocuments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := &stubSource{rows: map[string][]map[string]any{"WikiSignatures": {}}}
+	const ana, ben = "7b7f0a39-64f4-4a0b-8f0b-0d7a3f7f0003", "7b7f0a39-64f4-4a0b-8f0b-0d7a3f7f0004"
+	src := &stubSource{rows: map[string][]map[string]any{"WikiSignatures": {}, "Users": {
+		{"id": ana, "email": "ana@example.com", "name": "Ana"}, {"id": ben, "email": "ben@example.com", "name": "Ben"},
+	}}}
 	sch, err := BuildGraphQLSchema(s, src, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +132,25 @@ func TestWikiSignatureDocuments(t *testing.T) {
 		out := wikiDo(t, sch, docs[doc], map[string]any{"filter": filter, "limit": 10, "offset": 0})
 		if strings.Count(out, `"fingerprint":"v1:x"`) != 2 {
 			t.Errorf("%s answered %s", doc, out)
+		}
+	}
+	// Who is in an answer: by id, by address, by both, and nobody for nothing.
+	for _, c := range []struct {
+		ids, emails []any
+		want        string
+	}{
+		{[]any{ana}, []any{}, "Ana"}, {[]any{}, []any{"ben@example.com"}, "Ben"},
+		{[]any{ana}, []any{"ben@example.com"}, "Ana Ben"}, {[]any{}, []any{}, ""},
+	} {
+		out := wikiDo(t, sch, docs["signPeopleDoc"], map[string]any{"ids": c.ids, "emails": c.emails})
+		var got []string
+		for _, n := range []string{"Ana", "Ben"} {
+			if strings.Contains(out, `"name":"`+n+`"`) {
+				got = append(got, n)
+			}
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("people %v %v: %s", c.ids, c.emails, out)
 		}
 	}
 }

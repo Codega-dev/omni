@@ -78,9 +78,9 @@ type devSpec struct {
 }
 
 // goDefaultWatch is what a manifest-less Go plugin rebuilds on: its
-// sources plus its module files. Anything else in the directory (docs,
-// fixtures) never triggers a rebuild.
-var goDefaultWatch = []string{"**/*.go", "go.mod", "go.sum"}
+// sources, its module files, and the manifests built into it. Anything else in
+// the directory (docs, fixtures) never triggers a rebuild.
+var goDefaultWatch = []string{"**/*.go", "go.mod", "go.sum", "permissions.txt", "roles.txt"}
 
 // pluginManifestFile is the optional plugins/<name>/plugin.json dev
 // manifest: only the dev section matters to the supervisor; other keys

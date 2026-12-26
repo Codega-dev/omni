@@ -121,6 +121,35 @@ func TestLocalStorage_MaxSize(t *testing.T) {
 	}
 }
 
+// The declared size bounds the PUT when it is under the block's own limit, as it
+// does on S3, and no stored file runs as a page on omni's own origin.
+func TestLocalStorage_DeclaredSizeAndInertBytes(t *testing.T) {
+	s, _ := newTestLocal(t)
+	up, err := s.PresignedUpload(context.Background(), "g/x", UploadOptions{MimeType: "image/png", MaxSizeBytes: 100, ExpectedSize: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := "<script>alert(1)</script>"
+	for body, want := range map[string]int{page + "!": http.StatusInternalServerError, page: http.StatusOK} {
+		req := httptest.NewRequest(http.MethodPut, up.URL, strings.NewReader(body))
+		req.Header.Set("Content-Type", "image/png")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%d bytes against a declared 25: %d, want %d", len(body), rec.Code, want)
+		}
+	}
+	down, err := s.PresignedDownload(context.Background(), "g/x", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, down.URL, nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'none'") {
+		t.Errorf("GET: %d %v", rec.Code, rec.Header())
+	}
+}
+
 func TestLocalStorage_ExpiredRejected(t *testing.T) {
 	s, _ := newTestLocal(t)
 	up, _ := s.PresignedUpload(context.Background(), "x/file", UploadOptions{

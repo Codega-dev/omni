@@ -2,7 +2,6 @@ package gitrepo
 
 import (
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -28,11 +27,9 @@ const maxShowBytes = 32 << 10
 func (r *Repo) Log(worktree, path string, limit int) ([]CommitEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dir := r.dirFor(worktree)
-	if worktree != "" && worktree != r.defaultBranch {
-		if _, err := os.Stat(dir); err != nil {
-			return nil, fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-		}
+	dir, err := r.checkWorktree(worktree)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := safeJoin(dir, path); err != nil {
 		return nil, err
@@ -76,11 +73,9 @@ func (r *Repo) Log(worktree, path string, limit int) ([]CommitEntry, error) {
 func (r *Repo) Show(worktree, sha, path string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dir := r.dirFor(worktree)
-	if worktree != "" && worktree != r.defaultBranch {
-		if _, err := os.Stat(dir); err != nil {
-			return "", fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-		}
+	dir, err := r.checkWorktree(worktree)
+	if err != nil {
+		return "", err
 	}
 	if _, err := safeJoin(dir, path); err != nil {
 		return "", err

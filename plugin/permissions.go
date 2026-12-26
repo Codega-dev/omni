@@ -73,7 +73,8 @@ func ParsePermissions(raw []byte) ([]Grant, error) {
 
 // PermissionsFromDir reads dir/permissions.txt, falling back to the
 // binary's directory and the current working directory when dir is empty.
-// Absent files yield an empty manifest, never an error.
+// Absent files yield an empty manifest, never an error: a plugin whose package
+// installs the program alone uses AnnounceManifest.
 func PermissionsFromDir(dir string) ([]Grant, error) {
 	candidates := []string{}
 	if dir != "" {

@@ -17,8 +17,8 @@ import (
 
 // Drafts is the wiki plugin's draft dialog: heading plus a push-only
 // detail scope (the host pushes the draft's details: the wiki.draft.details
-// answer, or a wiki.drafts.list row) with its creator, assignee, times,
-// pages, error count and comments, and publish / discard.
+// answer, or a wiki.drafts.list row) with the names of its creator and
+// assignee, times, pages, error count and comments, and publish / discard.
 type Drafts struct{}
 
 // Build lays out this widget's initial child tree. Garnish reads and
@@ -102,8 +102,8 @@ const DraftsBindings = `{
       "Table": "",
       "Fields": [
         {"Target": "wiki-drafts-name", "Column": "name"},
-        {"Target": "wiki-drafts-creator", "Column": "creator"},
-        {"Target": "wiki-drafts-assignee", "Column": "assignee"},
+        {"Target": "wiki-drafts-creator", "Column": "creator_name"},
+        {"Target": "wiki-drafts-assignee", "Column": "assignee_name"},
         {"Target": "wiki-drafts-created", "Column": "created"},
         {"Target": "wiki-drafts-updated", "Column": "updated"},
         {"Target": "wiki-drafts-pages", "Column": "pages"},

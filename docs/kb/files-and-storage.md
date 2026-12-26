@@ -50,10 +50,20 @@ For each `file` block the engine emits four GraphQL fields (`internal/engine/fil
 
 | Field | Kind | Purpose |
 |---|---|---|
-| `requestUpload<Name>(input)` | mutation | reserve a row, get a presigned upload URL |
-| `requestUpdate<Name>(id, input)` | mutation | reserve a new version row superseding `id`, get a presigned upload URL |
+| `requestUpload<Name>(input, expiresIn)` | mutation | reserve a row, get a presigned upload URL |
+| `requestUpdate<Name>(id, input, expiresIn)` | mutation | reserve a new version row superseding `id`, get a presigned upload URL |
 | `confirmUpload<Name>(id)` | mutation | verify the bytes landed, mark the row confirmed |
-| `<name>DownloadURL(id)` | query | get a presigned download URL |
+| `<name>DownloadURL(id, expiresIn)` | query | get a presigned download URL |
+
+A presigned URL works for whoever holds it, signed in or not, until it expires.
+`expiresIn` is that time in seconds, 1 to 3600; without it a URL works for an hour.
+Ask for less when the URL is handed on, as the
+[wiki plugin](plugins/wiki/wiki.md#images-without-a-grant-on-files) does. It can only
+shorten: more than an hour is refused.
+
+A file table's `delete<Name>(id, purge)` deletes the row and, with `purge: true`, the
+stored bytes first; if they cannot be deleted the row stays and the call fails.
+Without `purge` the bytes stay in the backend.
 
 (For `Files`: `requestUploadFiles`, `requestUpdateFiles`, `confirmUploadFiles`, `filesDownloadURL`.)
 
@@ -92,8 +102,8 @@ Three steps, and the server never sees a byte:
 
 **1 — `requestUploadFiles`.** The resolver validates `mimeType` against
 `@mimetypes` and `sizeBytes` against `@maxsize`, generates a `storage_key`, inserts
-the metadata row with `confirmed_at = NULL`, and mints a presigned URL (default TTL
-**1 hour**). It returns an `UploadResponse`:
+the metadata row with `confirmed_at = NULL`, and mints a presigned URL (**1 hour**,
+or `expiresIn`). It returns an `UploadResponse`:
 
 ```graphql
 type UploadResponse {
@@ -136,7 +146,7 @@ table's by-id read: the caller must hold `read` on the table and the row
 must be in their group scope. A row the caller may not read, and an id
 that does not exist, both answer the same "not found" — the field never
 confirms that an id exists. It then picks the right adapter from the
-stored `kind` and returns a presigned **GET** URL (TTL 1 hour). The client
+stored `kind` and returns a presigned **GET** URL (1 hour, or `expiresIn`). The client
 GETs it directly from the backend. Again, no bytes through the server.
 
 Bytes never transiting omni is the load-bearing property of this whole subsystem:
@@ -173,7 +183,7 @@ startup loudly rather than at first upload.
 |---|---|---|
 | Backblaze B2 | `backblaze` | the production default; B2 over the S3-compatible API, presigned PUT |
 | Amazon S3 | `s3` | S3-style presigned PUT; signs `Content-Length` to the reserved exact size |
-| Local disk | `local` | **dev only**; HMAC-signed URLs served by a small in-process handler |
+| Local disk | `local` | **dev only**; HMAC-signed URLs served by a small in-process handler, which refuses more bytes than were declared and lets no stored file run script on omni's origin |
 | Cloudinary | `cloudinary` | POST-based upload; the policy goes in `formParams`, `method = "POST"` |
 | Google Drive (bytes) | `drive` with `mode=bytes` | **byte-storage**: omni owns the files in one SA-owned folder via the Drive v3 API; uploads via resumable sessions, downloads federated through omni (see below) |
 | Google Drive (reference) | `drive` (default) | **reference** adapter (picker flow; omni holds only the file ID) |
@@ -237,9 +247,8 @@ mutation { requestUpdateFiles(id: "<v1 id>", input: { ... }) { id presignedURL .
 * Quota discipline: the engine writes no `StorageDelta` rows. Whoever
   calls update writes `+size` at child confirm and `−size` for the
   retired parent object (see [Quotas & rate limits](quotas-and-rate-limits.md)).
-* Known gaps this does not fix: deleting a confirmed row via generic
-  `delete<Name>` drops the row but leaves the backend object (only the
-  orphan sweeper deletes objects, and only for unconfirmed rows).
+* Deleting a confirmed row via generic `delete<Name>` drops the row and
+  leaves the backend object, unless the call says `purge: true`.
 
 ### Backends that assign their own IDs
 

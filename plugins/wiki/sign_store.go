@@ -99,6 +99,9 @@ type account struct {
 type accounts interface {
 	// Account is the account with this id. **On none:** errNoAccount.
 	Account(ctx context.Context, userID string) (account, error)
+	// People are the accounts with these ids or these email addresses, looked up
+	// at once. One that nobody has is left out.
+	People(ctx context.Context, ids, emails []string) ([]account, error)
 }
 
 // mailer sends one plain-text email to one person.
@@ -157,6 +160,8 @@ const (
 	signInsertDoc = `mutation($input: [WikiSignaturesCreateInput!]!) { createWikiSignaturesBulk(input: $input) { id kind repo draft requestId pagePath userId email seq name title meaning fingerprint pageVersion draftCommit trunkCommit authMethod authTime batchId batchSize refersTo reason createdAt } }`
 
 	signAccountDoc = `query($id: ID!) { usersByID(id: $id) { id email name kind } }`
+
+	signPeopleDoc = `query($ids: [UUID!]!, $emails: [String!]!) { users(filter: {_or: [{id: {_in: $ids}}, {email: {_in: $emails}}]}) { id email name } }`
 )
 
 // signPageRows is how many rows one read asks for.

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni/plugin"
@@ -31,19 +33,52 @@ func sha256Hex(data []byte) string {
 	return fmt.Sprintf("%x", sum)
 }
 
-// fakeFiles is an in-memory fileStore recording what was fetched.
+// fakeFiles is an in-memory fileStore recording what was fetched. Like omni it
+// answers the plugin's key about every file, and a caller's token only about the
+// files readers gives it.
 type fakeFiles struct {
 	metas   map[string]fileMeta
 	data    map[string][]byte
+	readers map[string][]string // token to file ids
 	fetched []string
+	staged  []string // "group filename mime size ttl"
+	linked  []string // "id ttl"
 }
 
-func (f *fakeFiles) meta(_ context.Context, id string) (fileMeta, error) {
+// omniKeys tells the plugin's key from a caller's token, as a request does.
+var omniKeys, _ = plugin.NewClient(plugin.Credentials{Endpoint: "http://127.0.0.1:1/query", APIKey: "plugin-key"})
+
+func (f *fakeFiles) meta(ctx context.Context, id string) (fileMeta, error) {
 	m, ok := f.metas[id]
-	if !ok {
+	if who := omniKeys.Bearer(ctx); !ok || who != "plugin-key" && !slices.Contains(f.readers[who], id) {
 		return fileMeta{}, fmt.Errorf("no file %s", id)
 	}
 	return m, nil
+}
+
+func (f *fakeFiles) link(_ context.Context, id string, ttl time.Duration) (string, error) {
+	f.linked = append(f.linked, fmt.Sprint(id, " ", ttl))
+	return "https://storage.test/" + id + "?sig=s", nil
+}
+
+func (f *fakeFiles) stage(_ context.Context, group, filename, mime string, size int64, ttl time.Duration) (stagedUpload, error) {
+	id := fmt.Sprintf("staged-%d", len(f.staged)+1)
+	f.staged = append(f.staged, fmt.Sprint(group, " ", filename, " ", mime, " ", size, " ", ttl))
+	if f.metas == nil {
+		f.metas, f.data = map[string]fileMeta{}, map[string][]byte{}
+	}
+	f.metas[id] = fileMeta{groupID: group, size: size}
+	return stagedUpload{ID: id, URL: "https://storage.test/" + id + "?sig=put", Method: "PUT", Headers: []uploadHeader{{"Content-Type", mime}}}, nil
+}
+
+func (f *fakeFiles) confirm(_ context.Context, id string) error {
+	m, ok := f.metas[id]
+	if d, sent := f.data[id]; !ok || !sent || int64(len(d)) != m.size {
+		return errors.New("stat /srv/storage/" + id + ": no such file")
+	}
+	m.confirmed = true
+	f.metas[id] = m
+	return nil
 }
 
 func (f *fakeFiles) fetch(_ context.Context, id string, size int64) ([]byte, error) {
@@ -60,7 +95,7 @@ func (f *fakeFiles) fetch(_ context.Context, id string, size int64) ([]byte, err
 
 // fakeImageWrite records one WriteFile call.
 type fakeImageWrite struct {
-	worktree, path, fileID, message string
+	worktree, path, fileID, sha256, message string
 }
 
 // fakeImageExport records one Export call.
@@ -88,7 +123,7 @@ func (noBlobs) Assets(context.Context) ([]backend.FileMeta, error) {
 func (noBlobs) Stat(context.Context, string, string) (bool, string, error) {
 	return false, "", errors.New("fake: no stat")
 }
-func (noBlobs) WriteFile(context.Context, string, string, string, string) (string, error) {
+func (noBlobs) WriteFile(context.Context, string, string, string, string, string) (string, error) {
 	return "", errors.New("fake: no write_file")
 }
 func (noBlobs) Export(context.Context, string, string, string) (string, bool, error) {
@@ -135,11 +170,11 @@ func (f *fakeImageGit) Stat(_ context.Context, _, path string) (bool, string, er
 	return true, sha256Hex(d), nil
 }
 
-func (f *fakeImageGit) WriteFile(_ context.Context, worktree, path, fileID, message string) (string, error) {
+func (f *fakeImageGit) WriteFile(_ context.Context, worktree, path, fileID, sha256, message string) (string, error) {
 	if f.files == nil {
 		f.files = map[string][]byte{}
 	}
-	f.writes = append(f.writes, fakeImageWrite{worktree, path, fileID, message})
+	f.writes = append(f.writes, fakeImageWrite{worktree, path, fileID, sha256, message})
 	f.files[path] = []byte("written:" + fileID)
 	if worktree == "" {
 		return "wt-fork", nil
@@ -161,13 +196,18 @@ func imageServer(t *testing.T, files fileStore, git *fakeImageGit) *server {
 	return s
 }
 
-// asCaller wraps a handler so the test calls it as a human in group g1, the
-// way the server attaches identity, while reusing callHandler and
+// asCaller wraps a handler so the test calls it as the person u-1 in group g1,
+// the way the server attaches identity and token, while reusing callHandler and
 // callHandlerErr.
 func asCaller(fn func(context.Context, []byte) ([]byte, error)) func(context.Context, []byte) ([]byte, error) {
+	return asPerson("u-1", fn)
+}
+
+// asPerson is asCaller for another person of the group.
+func asPerson(user string, fn func(context.Context, []byte) ([]byte, error)) func(context.Context, []byte) ([]byte, error) {
 	return func(ctx context.Context, body []byte) ([]byte, error) {
-		return fn(plugin.WithIdentity(ctx, plugin.Identity{
-			UserID: "u-1", GroupIDs: []string{"g1"},
+		return fn(plugin.WithIdentity(plugin.WithCallerToken(ctx, "token-"+user), plugin.Identity{
+			UserID: user, GroupIDs: []string{"g1"},
 		}), body)
 	}
 }
@@ -183,9 +223,11 @@ func callImage(t *testing.T, s *server, req any) map[string]any {
 	return resp
 }
 
-// uploadFiles is a fakeFiles holding one confirmed upload in g1.
+// uploadFiles is a fakeFiles holding one confirmed upload in g1, which u-1 may
+// read.
 func uploadFiles(data []byte) *fakeFiles {
 	return &fakeFiles{
+		readers: map[string][]string{"token-u-1": {"f1"}},
 		metas: map[string]fileMeta{"f1": {groupID: "g1", size: int64(len(data)), confirmed: true}},
 		data:  map[string][]byte{"f1": data},
 	}
@@ -205,14 +247,14 @@ func TestImageSave_WritesIntoDraft(t *testing.T) {
 		t.Fatalf("writes = %+v, want one", git.writes)
 	}
 	w := git.writes[0]
-	if w.path != "dept/images/x.png" || w.fileID != "f1" || w.message != "Add image dept/images/x.png" {
+	if w.path != "dept/images/x.png" || w.fileID != "f1" || w.sha256 != sha256Hex(png) || w.message != "Add image dept/images/x.png" {
 		t.Errorf("write = %+v", w)
 	}
 }
 
 func TestImageSave_RidesGivenDraft(t *testing.T) {
 	png := png1x1(t)
-	git := &fakeImageGit{}
+	git := &fakeImageGit{files: map[string][]byte{"dept/page.md": []byte("x")}}
 	s := imageServer(t, uploadFiles(png), git)
 
 	resp := callImage(t, s, map[string]any{"slug": "dept/page", "ref": "images/x.png", "file_id": "f1", "draft": "wt-d"})
@@ -240,7 +282,7 @@ func TestImageSave_SharedGoesToStatic(t *testing.T) {
 
 func TestImageSave_SameBytesReused(t *testing.T) {
 	png := png1x1(t)
-	git := &fakeImageGit{files: map[string][]byte{"dept/images/x.png": png}}
+	git := &fakeImageGit{files: map[string][]byte{"dept/images/x.png": png, "dept/page.md": []byte("x")}}
 	s := imageServer(t, uploadFiles(png), git)
 
 	resp := callImage(t, s, map[string]any{"slug": "dept/page", "ref": "images/x.png", "file_id": "f1", "draft": "wt-d"})
@@ -303,10 +345,12 @@ func TestImageSave_RejectsBadInput(t *testing.T) {
 		{"non-image extension", "images/x.txt", uploadFiles(png)},
 		{"outside images", "pics/x.png", uploadFiles(png)},
 		{"unconfirmed upload", "images/x.png", &fakeFiles{
+			readers: map[string][]string{"token-u-1": {"f1"}},
 			metas: map[string]fileMeta{"f1": {groupID: "g1", size: int64(len(png))}},
 			data:  map[string][]byte{"f1": png},
 		}},
 		{"over the size limit", "images/x.png", &fakeFiles{
+			readers: map[string][]string{"token-u-1": {"f1"}},
 			metas: map[string]fileMeta{"f1": {groupID: "g1", size: 25<<20 + 1, confirmed: true}},
 			data:  map[string][]byte{"f1": png},
 		}},
@@ -364,7 +408,7 @@ func TestImageRead_AnswersFileID(t *testing.T) {
 
 	resp := callRead(t, s, plugin.Identity{UserID: "u-1", GroupIDs: []string{"g1"}},
 		map[string]any{"slug": "dept/page", "ref": "images/x.png"})
-	if resp["path"] != "dept/images/x.png" || resp["file_id"] != "f-read" {
+	if resp["path"] != "dept/images/x.png" || resp["file_id"] != "f-read" || resp["url"] != "https://storage.test/f-read?sig=s" {
 		t.Errorf("answer = %v", resp)
 	}
 	if len(git.exports) != 1 {

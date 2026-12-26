@@ -4,7 +4,6 @@ import (
 	"crypto/sha1" //nolint:gosec // git object ids are SHA-1; this is not a security use
 	"encoding/hex"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -74,16 +73,16 @@ type LsResult struct {
 	Files []LsFile `json:"files"`
 }
 
-// checkWorktree resolves a worktree id to its directory and rejects an id
-// that has no checkout. The caller holds r.mu.
+// checkWorktree resolves a worktree id to its directory: "" and the default
+// branch's name are the main checkout, anything else a draft (draftDirLocked).
+// The caller holds r.mu.
+//
+// **invariant:** every read of a worktree a caller names goes through here.
 func (r *Repo) checkWorktree(worktree string) (string, error) {
-	dir := r.dirFor(worktree)
-	if worktree != "" && worktree != r.defaultBranch {
-		if _, err := os.Stat(dir); err != nil {
-			return "", fmt.Errorf("gitrepo: unknown worktree %q", worktree)
-		}
+	if worktree == "" || worktree == r.defaultBranch {
+		return r.mainDir, nil
 	}
-	return dir, nil
+	return r.draftDirLocked(worktree)
 }
 
 // Ls lists every tracked file at the worktree's HEAD (`git ls-tree -r -l`),

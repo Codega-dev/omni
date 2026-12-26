@@ -6,9 +6,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"maps"
 	"os"
-	"path/filepath"
-	"sort"
+	"path"
+	"slices"
 	"strings"
 )
 
@@ -122,75 +124,44 @@ func ValidateGoSource(filename string, src []byte) []string {
 // carrying its Source. It reads the directory root plus its cards/ and
 // pages/ subfolders (later wins on duplicate kinds). Invalid files never
 // register. The plugin itself stays headless: this uses stdlib go/parser
-// only, never glimmer or garnish imports.
+// only, never glimmer or garnish imports. A plugin serves its own views
+// with ServeShippedViews, which needs no folder at run time.
 func LoadViewsFromDir(dir string) (views []View, rejected map[string][]string) {
-	rejected = map[string][]string{}
 	if _, err := os.Stat(dir); err != nil {
 		return nil, map[string][]string{"": {"unreadable dir: " + err.Error()}}
 	}
-	ordered := []string{"", "cards", "pages"}
-	seen := map[string]bool{}
-	names := []string{}
-	bases := map[string]string{}
-	push := func(sub string) {
-		base := dir
-		if sub != "" {
-			base = filepath.Join(dir, sub)
-		}
-		entries, err := os.ReadDir(base)
+	return loadViews(os.DirFS(dir))
+}
+
+// loadViews is LoadViewsFromDir over any file system, a missing folder being
+// one without views.
+func loadViews(files fs.FS) (views []View, rejected map[string][]string) {
+	rejected = map[string][]string{}
+	merged := map[string]View{}
+	for _, dir := range []string{".", "cards", "pages"} {
+		entries, err := fs.ReadDir(files, dir)
 		if err != nil {
-			return
+			continue
 		}
-		var files []string
 		for _, e := range entries {
-			if e.IsDir() {
+			kind, ok := ViewFileKind(e.Name())
+			if !ok || e.IsDir() {
 				continue
 			}
-			if _, ok := ViewFileKind(e.Name()); !ok {
+			raw, err := fs.ReadFile(files, path.Join(dir, e.Name()))
+			if err != nil {
+				rejected[kind] = append(rejected[kind], "unreadable file: "+err.Error())
 				continue
 			}
-			files = append(files, e.Name())
-		}
-		sort.Strings(files)
-		for _, file := range files {
-			key := base + "\x00" + file
-			if seen[key] {
+			if reasons := ValidateGoSource(e.Name(), raw); len(reasons) > 0 {
+				rejected[kind] = append(rejected[kind], reasons...)
 				continue
 			}
-			seen[key] = true
-			names = append(names, key)
-			bases[key] = base
+			merged[kind] = View{Kind: kind, Source: string(raw)}
 		}
 	}
-	for _, sub := range ordered {
-		push(sub)
-	}
-	merged := map[string]*View{}
-	order := []string{}
-	for _, key := range names {
-		base := bases[key]
-		name := key[len(base)+1:]
-		kind, _ := ViewFileKind(name)
-		raw, err := os.ReadFile(filepath.Join(base, name))
-		if err != nil {
-			rejected[kind] = append(rejected[kind], "unreadable file: "+err.Error())
-			continue
-		}
-		if reasons := ValidateGoSource(name, raw); len(reasons) > 0 {
-			rejected[kind] = append(rejected[kind], reasons...)
-			continue
-		}
-		v := merged[kind]
-		if v == nil {
-			v = &View{Kind: kind}
-			merged[kind] = v
-			order = append(order, kind)
-		}
-		v.Source = string(raw)
-	}
-	sort.Strings(order)
-	for _, kind := range order {
-		views = append(views, *merged[kind])
+	for _, kind := range slices.Sorted(maps.Keys(merged)) {
+		views = append(views, merged[kind])
 	}
 	return views, rejected
 }

@@ -74,6 +74,10 @@ var emptyReview = json.RawMessage(`{"v":1,"comments":[],"suggestions":[],"remove
 type reviewState struct {
 	Version string          `json:"version"`
 	Review  json.RawMessage `json:"review"`
+	// People are the display names of who wrote what is in Review, by user id, ""
+	// for an account without a name. An id that is not there has no account. Left
+	// out when Review names nobody, or when nobody could be looked up.
+	People map[string]string `json:"people,omitempty"`
 }
 
 func stateOf(raw []byte) reviewState {
@@ -413,8 +417,8 @@ func (a *reviewArgs) check() (err error) {
 
 // reviewRead is wiki.review.read: a page's comments and pending suggestions.
 //
-// Request: { draft, path }. Answer: { version, review }, with version "" and an
-// empty review when the page has none. A page the draft deleted answers what was
+// Request: { draft, path }. Answer: { version, review, people? }, with version ""
+// and an empty review when the page has none; people is reviewState.People. A page the draft deleted answers what was
 // left behind, if its review could not be removed with it.
 //
 // **On a page the draft does not have:** NOT_FOUND.
@@ -450,13 +454,13 @@ func (s *server) reviewRead(ctx context.Context, body []byte) ([]byte, error) {
 	if _, err := review.Parse(raw); err != nil {
 		return nil, reviewError(req.Path, err)
 	}
-	return json.Marshal(stateOf(raw))
+	return json.Marshal(s.named(ctx, stateOf(raw)))
 }
 
 // reviewComment is wiki.review.comment: readers and editors comment on a page.
 //
-// Request: { draft, path, review, review_version? }. Answer: { version, review },
-// the merged result. It is reviewWrite for someone who may not change
+// Request: { draft, path, review, review_version? }. Answer: { version, review,
+// people? }, the merged result. It is reviewWrite for someone who may not change
 // suggestions, nor other people's comments: a request that does is refused, and
 // suggestions sent back as they are stored, or as they were at review_version,
 // are not a change.
@@ -468,7 +472,7 @@ func (s *server) reviewComment(ctx context.Context, body []byte) ([]byte, error)
 // suggestions.
 //
 // Request: { draft, path, review, review_version?, moved_from? }. Answer: {
-// version, review }, the merged result.
+// version, review, people? }, the merged result.
 //
 // review is merged into the stored one, so an item it leaves out is kept: the
 // sender may not know it. What is gone is listed in its removed. review_version
@@ -529,7 +533,8 @@ func (s *server) changeReview(ctx context.Context, body []byte, editor bool) ([]
 	if c.base, err = s.readBase(ctx, c.path, strings.TrimSpace(req.ReviewVersion)); err != nil {
 		return nil, err
 	}
-	defer s.lockReview(req.Draft)()
+	unlock := sync.OnceFunc(s.lockReview(req.Draft))
+	defer unlock()
 	if err := s.checkReviewable(ctx, req.Draft, c, editor); err != nil {
 		return nil, err
 	}
@@ -540,7 +545,8 @@ func (s *server) changeReview(ctx context.Context, body []byte, editor bool) ([]
 	if wrote {
 		s.announce(req.Draft, "", reviewPaths([]reviewChange{c}))
 	}
-	return json.Marshal(states[c.path])
+	unlock()
+	return json.Marshal(s.named(ctx, states[c.path]))
 }
 
 // checkReviewable refuses a write to a page the draft does not have. An editor
@@ -712,8 +718,10 @@ func (s *server) saveReviews(ctx context.Context, draft string, r savedReviews, 
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewSaveTime)
 	defer cancel()
-	defer s.lockReview(draft)()
+	unlock := sync.OnceFunc(s.lockReview(draft))
+	defer unlock()
 	states, _, err := s.writeReviews(ctx, draft, r.changes, r.who)
+	unlock()
 	if err != nil {
 		log.Printf("wiki: draft %s is saved, but not its reviews: %v", draft, err)
 		out.ReviewError = err.Error()
@@ -725,6 +733,7 @@ func (s *server) saveReviews(ctx context.Context, draft string, r savedReviews, 
 		}
 		out.Reviews[p] = states[p]
 	}
+	s.namePeople(ctx, out.Reviews)
 }
 
 // --- the drafts list and the publish gate ------------------------------------
