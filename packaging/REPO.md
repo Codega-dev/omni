@@ -53,7 +53,9 @@ releases: the publish workflow copies it to that fixed address after it has
 checked every RPM's signature. The package defines the omni, PGDG, TimescaleDB
 and Doppler repositories and requires `epel-release`; `omni` requires everything
 else a server needs. `omni provision` converges the plugins from the open repo
-(`dnf install -y <pkg>`). A routine update is `dnf upgrade --refresh 'omni*'`.
+(`dnf install -y <pkg>`). Servers
+update themselves every hour (`omni-update.timer`, see "Automatic updates" in
+`docs/kb/deployment.md`); by hand it is `dnf upgrade --refresh 'omni*'`.
 
 ## Rotation
 

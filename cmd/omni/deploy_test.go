@@ -826,8 +826,8 @@ func TestDeployFirewallAndUpdates(t *testing.T) {
 	if conf := string(b.files["/etc/dnf/automatic.conf"]); !strings.Contains(conf, "upgrade_type = security") || !strings.Contains(conf, "apply_updates = yes") {
 		t.Errorf("automatic.conf = %q", conf)
 	}
-	if !b.has("run: systemctl enable --now dnf-automatic-install.timer") {
-		t.Errorf("security update timer not enabled: %v", b.ev)
+	if !b.has("run: systemctl enable --now dnf-automatic-install.timer omni-update.timer") {
+		t.Errorf("update timers not enabled: %v", b.ev)
 	}
 }
 

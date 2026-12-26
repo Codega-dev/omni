@@ -1,0 +1,11 @@
+[Unit]
+Description=Install the newest published omni packages every hour
+
+[Timer]
+OnCalendar=hourly
+# Servers do not all ask, or restart, in the same minute.
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

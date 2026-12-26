@@ -47,8 +47,11 @@ func openWebPorts(ctx context.Context, d deployDeps) error {
 	return nil
 }
 
-// enableSecurityUpdates turns on automatic security updates: the
-// dnf-automatic config at d.paths.automatic and its install timer.
+// enableSecurityUpdates turns on automatic updates: security updates of the
+// distribution (the dnf-automatic config at d.paths.automatic and its install
+// timer), and every new release of omni itself (omni-update.timer, hourly).
+// The omni packages need their own timer because dnf-automatic takes only what
+// a repository marks as a security fix, which the omni repository never does.
 func enableSecurityUpdates(ctx context.Context, d deployDeps) error {
 	cur, err := d.readFile(d.paths.automatic)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -59,5 +62,5 @@ func enableSecurityUpdates(ctx context.Context, d deployDeps) error {
 			return err
 		}
 	}
-	return d.run(ctx, "systemctl", "enable", "--now", "dnf-automatic-install.timer")
+	return d.run(ctx, "systemctl", "enable", "--now", "dnf-automatic-install.timer", "omni-update.timer")
 }

@@ -70,7 +70,8 @@ progress line per step, in this order:
    that name that points anywhere else stops the deploy, because it may be a
    live server that shares the backup folder.
 8. Enables firewalld with `http` and `https` allowed (ssh stays as it is) and
-   keeps automatic security updates on.
+   keeps automatic updates on: the distribution's security updates, and
+   every new omni release (see "Automatic updates" below).
 9. Adds swap when the box has none: a 2 GB `/swapfile` (see below). A box that
    already has any active swap is left alone.
 10. Enables `omni.target` and restarts `omni-provision.service`, waiting until
@@ -102,6 +103,31 @@ machine: `omni.slice` has `MemoryHigh=65%` and `MemoryMax=75%` for the whole
 stack, and `omni.service` has `MemoryHigh=45%`, `MemoryMax=60%` and
 `GOMEMLIMIT=640MiB` (a measured peak of the server was 609 MB). The plugin
 units keep their own fixed limits.
+
+### Automatic updates
+
+`omni-update.timer` runs `dnf -y --refresh upgrade 'omni*'` every hour, so a
+published release is live on every server within about 70 minutes. A running
+service restarts when its package is upgraded, which takes the server away for a
+few seconds. `omni deploy` turns the timer on. On a server deployed before the
+timer existed:
+
+```sh
+systemctl enable --now omni-update.timer
+```
+
+Publishing a release is therefore what puts it live; merging to main is not.
+There is no automatic way back: withdraw a bad release (see
+[the package repository](../../packaging/REPO.md)) and publish a fixed one with
+a higher number.
+
+- Update now: `systemctl start omni-update.service`
+- See what it did: `journalctl -u omni-update`, `dnf history`
+- Stay on this version: `systemctl disable --now omni-update.timer`
+
+`dnf-automatic` still installs the distribution's security updates each morning.
+It never picks up omni releases, because it takes only what a repository marks
+as a security fix.
 
 ### Distro-specific code
 

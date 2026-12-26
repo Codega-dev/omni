@@ -1,0 +1,12 @@
+[Unit]
+Description=Install the newest published omni packages
+Documentation=https://codega-dev.github.io/omni-rpms/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Every package of the stack, whatever each one is for: they are released
+# together. dnf checks the signatures (gpgcheck=1 in omni.repo) and the packages
+# restart their own running services. With nothing new this changes nothing.
+ExecStart=/usr/bin/dnf -y --refresh upgrade 'omni*'

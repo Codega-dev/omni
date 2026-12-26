@@ -2,7 +2,7 @@
 # Build all twelve omni RPMs with rpmbuild (eleven x86_64 packages and the noarch omni-release).
 #
 # Prerequisites:
-#   dnf install rpm-build go gcc git
+#   dnf install rpm-build gcc git, and the Go that go.mod names (dnf or go.dev)
 #
 # Usage:
 #   ./build-rpm.sh              # 0.1.0-<git commit count>
@@ -18,6 +18,17 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 cd "$(dirname "$0")"
+
+# The specs name golang as a build requirement, which rpmbuild looks up in the
+# RPM database: a Go installed from go.dev is not there, and an older golang
+# package beside it is not the one that builds. So the Go on PATH is checked
+# here against go.mod, and rpmbuild runs with --nodeps.
+GO_NEED=$(awk '$1 == "go" { print $2; exit }' go.mod)
+GO_HAVE=$(go env GOVERSION | sed 's/^go//; s/ .*//')
+if [ "$(printf '%s\n' "${GO_NEED}" "${GO_HAVE}" | sort -V | head -1)" != "${GO_NEED}" ]; then
+    echo "error: omni needs Go ${GO_NEED}; the go on PATH is ${GO_HAVE}" >&2
+    exit 1
+fi
 
 VERSION=${1:-0.1.0}
 RELEASE=${2:-$(git rev-list --count HEAD)}
@@ -86,7 +97,7 @@ cp "build/models/${ORT_SO}"            ~/rpmbuild/SOURCES/
 # The omni repo is open (no credentials); see packaging/REPO.md.
 echo "==> omni-release ${VERSION}-${RELEASE}"
 cp packaging/omni-release.spec ~/rpmbuild/SPECS/
-rpmbuild -bb \
+rpmbuild -bb --nodeps \
     --define "version ${VERSION}" \
     --define "release ${RELEASE}" \
     --define "dist %{nil}" \
@@ -97,7 +108,7 @@ echo "    -> dist/omni-release-${VERSION}-${RELEASE}.noarch.rpm"
 for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-warehouse-plugin omni-backup; do
     echo "==> ${pkg} ${VERSION}-${RELEASE}"
     cp "packaging/${pkg}.spec" ~/rpmbuild/SPECS/
-    rpmbuild -bb \
+    rpmbuild -bb --nodeps \
         --define "version ${VERSION}" \
         --define "release ${RELEASE}" \
         --define "dist %{nil}" \

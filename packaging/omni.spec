@@ -103,6 +103,12 @@ install -D -m 0644 packaging/omni-converge.service \
     %{buildroot}%{_unitdir}/omni-converge.service
 install -D -m 0644 packaging/omni-converge.path \
     %{buildroot}%{_unitdir}/omni-converge.path
+# Automatic updates: the timer upgrades the omni packages every hour. `omni
+# deploy` enables it; installing the package alone does not.
+install -D -m 0644 packaging/omni-update.service \
+    %{buildroot}%{_unitdir}/omni-update.service
+install -D -m 0644 packaging/omni-update.timer \
+    %{buildroot}%{_unitdir}/omni-update.timer
 
 # sysusers / tmpfiles
 install -D -m 0644 packaging/sysusers.d/omni.conf \
@@ -185,7 +191,7 @@ esac
 %preun
 case "${1:-0}" in
 0)
-    systemctl disable --now omni.target omni-provision.service omni.service omni-converge.path omni-converge.service omni-metadata-guard.service >/dev/null 2>&1 || :
+    systemctl disable --now omni.target omni-provision.service omni.service omni-converge.path omni-converge.service omni-update.timer omni-metadata-guard.service >/dev/null 2>&1 || :
     ;;
 esac
 
@@ -213,6 +219,8 @@ systemctl --no-block try-restart omni.service >/dev/null 2>&1 || :
 %{_datadir}/omni/metadata-guard.nft
 %{_unitdir}/omni-converge.service
 %{_unitdir}/omni-converge.path
+%{_unitdir}/omni-update.service
+%{_unitdir}/omni-update.timer
 %{_sysusersdir}/omni.conf
 %{_tmpfilesdir}/omni.conf
 %dir %{_sysconfdir}/omni
