@@ -20,7 +20,7 @@
 //	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?, review?, review_version?, moved_from?}], deletes: [{path | slug, base_version?}] }
 //	                                                  -> { status: saved | invalid | stale | moved, draft, ... }; invalid: the change
 //	                                                     adds new errors (a delete's inbound links count) and nothing was written;
-//	                                                     saved has reviews: {path: {version, review}} for the pages that sent one,
+//	                                                     saved has reviews: {path: {version, review, people?}} for the pages that sent one,
 //	                                                     or review_error when the pages are saved and the reviews are not
 //	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
@@ -33,7 +33,8 @@
 //	                                                     -> { file_id, name, pages, bytes, partial, left_out }
 //	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
 //	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
-//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, assignee, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
+//	                                                     creator_name, assignee_name: the display name, else what creator, assignee hold;
 //	                                                     signatures: {needed, waiting, people, any_of?}; review: {comments_open, suggestions, unreadable?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
 //	                                                     caller's own and assigned drafts
@@ -52,13 +53,14 @@
 //	wiki.access         {}                            -> { read, edit, publish }: the caller's own grants and the store's
 //	                                                     capabilities; advice for a client, no handler decides on it
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
-//	wiki.draft.comments { draft }                     -> { comments: [{at, author, text, datetime, comment}] }; on the draft's details
+//	wiki.draft.comments { draft }                     -> { comments: [{at, author, author_name, text, datetime, comment}] }; on the draft's details
 //	                                                     branch (never trunk); a legacy comments file in the draft is merged in
 //	wiki.draft.comment  { draft, comment }            -> { ok: true }; appended to the details branch
-//	wiki.review.read    { draft, path }               -> { version, review }: a page's comments and pending suggestions (glimmer's
-//	                                                     editors.Review), on the details branch, never in the page or on trunk
-//	wiki.review.comment { draft, path, review, review_version? } -> { version, review }; merges the comments of review; suggestions may not change
-//	wiki.review.write   { draft, path, review, review_version?, moved_from? } -> { version, review } (editors): suggestions too
+//	wiki.review.read    { draft, path }               -> { version, review, people? }: a page's comments and pending suggestions (glimmer's
+//	                                                     editors.Review), on the details branch, never in the page or on trunk;
+//	                                                     people: {user id: display name} of who is in it (names.go)
+//	wiki.review.comment { draft, path, review, review_version? } -> { version, review, people? }; merges the comments of review; suggestions may not change
+//	wiki.review.write   { draft, path, review, review_version?, moved_from? } -> { version, review, people? } (editors): suggestions too
 //	wiki.signatures.state { draft }                   -> { available, head, requested, satisfied, can_sign, cannot_sign?, last_title, minor_correction,
 //	                                                     pages: [{path, change, requirement, signers, any_of?, fingerprint, signed, missing,
 //	                                                     missing_any_of?, stale, ...}] }; one of any_of has to sign when a draft

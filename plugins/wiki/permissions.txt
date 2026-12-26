@@ -25,7 +25,8 @@ invoke handler:search.repo.register
 invoke handler:search.index
 invoke handler:search.delete
 # Signatures: the signer's name and address come from their account, and the
-# people asked to sign are emailed.
+# people asked to sign are emailed. Reviews and drafts: answers name the people in
+# them (names.go), so that no wiki role needs a grant on users.
 read users
 invoke handler:comms.send
 # Staging sweep: deletes image uploads after a day, saved or not, once at

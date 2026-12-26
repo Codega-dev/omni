@@ -21,8 +21,9 @@ import (
 
 // revOut is a review handler's answer, decoded.
 type revOut struct {
-	Version string         `json:"version"`
-	Review  editors.Review `json:"review"`
+	Version string            `json:"version"`
+	Review  editors.Review    `json:"review"`
+	People  map[string]string `json:"people"`
 }
 
 func (o revOut) ids() string {

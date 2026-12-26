@@ -71,11 +71,18 @@ type commentLine struct {
 	Text   string `json:"text"`
 }
 
+// namedComment is a comment with what to call its author: their display name, else
+// what Author holds.
+type namedComment struct {
+	commentLine
+	AuthorName string `json:"author_name"`
+}
+
 // commentOut is a comment as wiki.draft.comments answers it: the new field
 // names, plus the legacy names (datetime, comment) clients that predate the
 // details branch still read.
 type commentOut struct {
-	commentLine
+	namedComment
 	Datetime string `json:"datetime"`
 	Comment  string `json:"comment"`
 }
@@ -89,17 +96,21 @@ type commentOut struct {
 // null, so an unchecked draft never looks clean) and Error says why: one
 // broken draft never fails the list.
 type draftRow struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Creator  string   `json:"creator"`
-	Assignee string   `json:"assignee"`
-	Created  string   `json:"created"`
-	Updated  string   `json:"updated"`
-	Head     string   `json:"head"`
-	Pages    []string `json:"pages"`
-	Errors   *int     `json:"errors"`
-	Pushed   bool     `json:"pushed"`
-	Error    string   `json:"error,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Creator  string `json:"creator"`
+	Assignee string `json:"assignee"`
+	// CreatorName and AssigneeName are what to call them: the display name of
+	// their account, else what Creator and Assignee hold.
+	CreatorName  string   `json:"creator_name"`
+	AssigneeName string   `json:"assignee_name"`
+	Created      string   `json:"created"`
+	Updated      string   `json:"updated"`
+	Head         string   `json:"head"`
+	Pages        []string `json:"pages"`
+	Errors       *int     `json:"errors"`
+	Pushed       bool     `json:"pushed"`
+	Error        string   `json:"error,omitempty"`
 	// Signatures says whether the draft waits to be signed. Nil (JSON null)
 	// when that could not be read, so an unread draft never looks signed.
 	Signatures *rowSigns `json:"signatures"`
@@ -194,6 +205,7 @@ func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 	for i := range rows {
 		rows[i].Review = s.reviewOf(ctx, listed[i])
 	}
+	s.nameRows(ctx, rows)
 	s.pruneChecks(live)
 	return json.Marshal(struct {
 		Drafts []draftRow `json:"drafts"`
@@ -413,7 +425,7 @@ type changeOut struct {
 // line), for views that show it in a single label.
 type draftDetailsOut struct {
 	draftRow
-	Comments     []commentLine         `json:"comments"`
+	Comments     []namedComment        `json:"comments"`
 	CommentsText string                `json:"comments_text"`
 	Changes      []changeOut           `json:"changes"`
 	Diagnostics  []validate.FileResult `json:"diagnostics"`
@@ -479,18 +491,35 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 		}
 	}
 	out.Review = s.reviewOf(ctx, *info)
-	if out.Comments, err = s.readComments(ctx, draft); err != nil {
+	lines, err := s.readComments(ctx, draft)
+	if err != nil {
 		return nil, err
 	}
+	who := []string{out.Creator, out.Assignee}
+	for _, c := range lines {
+		who = append(who, c.Author)
+	}
+	names := s.peopleNamed(ctx, who)
+	out.name(names)
+	out.Comments = namedComments(names, lines)
 	out.CommentsText = commentsText(out.Comments)
 	return json.Marshal(out)
 }
 
+// namedComments is a thread with what to call each author.
+func namedComments(names map[string]string, lines []commentLine) []namedComment {
+	out := make([]namedComment, 0, len(lines))
+	for _, c := range lines {
+		out = append(out, namedComment{commentLine: c, AuthorName: nameOr(names, c.Author)})
+	}
+	return out
+}
+
 // commentsText renders a thread as one line per comment.
-func commentsText(cs []commentLine) string {
+func commentsText(cs []namedComment) string {
 	var b strings.Builder
 	for _, c := range cs {
-		fmt.Fprintf(&b, "%s (%s): %s\n", c.Author, c.At, c.Text)
+		fmt.Fprintf(&b, "%s (%s): %s\n", c.AuthorName, c.At, c.Text)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -631,8 +660,8 @@ func (s *server) draftPages(ctx context.Context, body []byte) ([]byte, error) {
 
 // draftComments is wiki.draft.comments.
 //
-// Request: { draft }. Answer: { comments: [{at, author, text, datetime,
-// comment}] } oldest first (datetime and comment repeat at and text, for
+// Request: { draft }. Answer: { comments: [{at, author, author_name, text,
+// datetime, comment}] } oldest first (datetime and comment repeat at and text, for
 // clients that predate the details branch). The thread is the details
 // branch's comments.jsonl plus any comment still in a legacy file in the
 // draft, each shown once.
@@ -652,9 +681,13 @@ func (s *server) draftComments(ctx context.Context, body []byte) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]commentOut, 0, len(comments))
+	who := make([]string, 0, len(comments))
 	for _, c := range comments {
-		out = append(out, commentOut{commentLine: c, Datetime: c.At, Comment: c.Text})
+		who = append(who, c.Author)
+	}
+	out := make([]commentOut, 0, len(comments))
+	for _, c := range namedComments(s.peopleNamed(ctx, who), comments) {
+		out = append(out, commentOut{namedComment: c, Datetime: c.At, Comment: c.Text})
 	}
 	return json.Marshal(struct {
 		Comments []commentOut `json:"comments"`

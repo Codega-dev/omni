@@ -127,7 +127,7 @@ func TestShippedDraftsView_BindsTheDetailsFields(t *testing.T) {
 	}
 	src := string(raw)
 	for column, target := range map[string]string{
-		"name": "wiki-drafts-name", "creator": "wiki-drafts-creator", "assignee": "wiki-drafts-assignee",
+		"name": "wiki-drafts-name", "creator_name": "wiki-drafts-creator", "assignee_name": "wiki-drafts-assignee",
 		"created": "wiki-drafts-created", "updated": "wiki-drafts-updated", "pages": "wiki-drafts-pages",
 		"errors": "wiki-drafts-errors", "error": "wiki-drafts-check-error", "comments_text": "wiki-drafts-comments",
 	} {

@@ -90,7 +90,7 @@ plugin for storage, with the server authenticating the hop.
   comments and suggestions under the rules of `wiki.review.write`, and
   `moved_from`, the page this one was until now, which must be among `deletes`
   and whose review comes along. `saved` then has `reviews: { <path>: { version,
-  review } }`, or `review_error` when the pages are saved and their reviews are
+  review, people? } }`, or `review_error` when the pages are saved and their reviews are
   not (see [Reviews in a save](#reviews-in-a-save)).
 - `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
   — the single-file form, answering `{ draft, version, commit }`. Send exactly
@@ -185,8 +185,8 @@ plugin for storage, with the server authenticating the hop.
   written, leaving out links from pages in `paths`.
 - `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
   draft when `draft` is set.
-- `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, assignee,
-  created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
+- `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, creator_name,
+  assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
   for: it comes from the same check (scope `draft`) the gate runs, cached per
   draft by its `(head, trunk)` pair, so the list and the gate cannot disagree
@@ -194,7 +194,9 @@ plugin for storage, with the server authenticating the hop.
   row, so the first list after a publish validates every draft once. A draft
   that cannot be read or checked still has its row, with the reason in
   `error` and `errors` is `null` (not 0, which means checked and clean); one
-  broken draft never fails the list. `pushed` is false while the
+  broken draft never fails the list. `creator_name` and `assignee_name` are what
+  to show: the [display name](#the-names-of-people), else what `creator` and
+  `assignee` hold. `pushed` is false while the
   draft's newest commit is not yet on origin. `mine` keeps drafts whose
   creator or assignee is the caller (email, else user id; case-insensitive).
   Readers can list. `review` is `{ comments_open, suggestions, unreadable? }`: the
@@ -208,8 +210,8 @@ plugin for storage, with the server authenticating the hop.
   draft's request by the version of its details. Who has signed is read every time,
   in one query for all the drafts listed.
 - `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
-  author, text}]`, oldest first), `comments_text` (the thread as one text
-  block, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
+  author, author_name, text}]`, oldest first), `comments_text` (the thread as one text
+  block with those names, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
   `diagnostics` (the files of the scope-`draft` check, as `wiki.validate`
   answers them). The check runs fresh, never from the cache. When the draft
   cannot be read or checked, `errors` is `null` and `error` says why.
@@ -224,13 +226,13 @@ plugin for storage, with the server authenticating the hop.
   the thread and one more line on it. Comments live on the draft's **details
   branch** (`comments.jsonl`), never in the draft, so they cannot reach trunk;
   a comment is an append made under the git plugin's lock, so two people
-  commenting at once both land. Each comment answers `at`, `author` and `text`
+  commenting at once both land. Each comment answers `at`, `author`, `author_name` and `text`
   (and `datetime` and `comment`, the names older clients read).
-- `wiki.review.read { draft, path }` — `{ version, review }`: the comments on a
+- `wiki.review.read { draft, path }` — `{ version, review, people? }`: the comments on a
   page's text and its pending suggested edits, `version: ""` and an empty review
-  when there are none. See [Comments and suggested edits](#comments-and-suggested-edits).
+  when there are none. `people` has [the names](#the-names-of-people) of those in it. See [Comments and suggested edits](#comments-and-suggested-edits).
 - `wiki.review.comment { draft, path, review, review_version? }` — `{ version,
-  review }`, the merged result: change the comments, and nothing of a suggestion.
+  review, people? }`, the merged result: change the comments, and nothing of a suggestion.
 - `wiki.review.write { draft, path, review, review_version?, moved_from? }` —
   editors: the same for comments and suggestions.
 - **Legacy comments.** Comments written before details existed are a file in
@@ -623,6 +625,25 @@ listing of the draft's files or changes. It goes when the draft does.
 **`version`** is the blob id of the page's review file: it changes only when this
 page's review does. Send it back as `review_version` with a review that was read at
 it.
+
+### The names of people
+
+A review holds user ids, and no wiki role may read `users`. So the plugin answers
+the names with the review: `people` is `{ <user id>: <display name> }` of those who
+wrote a comment or a reply in it, or whose suggestion is in it.
+
+- `""` is an account **without a name**. The client says so in its own words. An id
+  that is **not there** has no account (any more).
+- There is no `people` when the review names nobody, and when the lookup failed: the
+  review is answered all the same. Keep the names already known.
+- **invariant:** an answer names only people who are in it, and tells nothing else
+  of them: never an email address. A name that is an address counts as none.
+- Drafts hold addresses (`creator`, `assignee`, a comment's `author`). `creator_name`,
+  `assignee_name` and `author_name` are the name of the account with that address,
+  else the address, which the answer holds anyway.
+- Each answer takes one lookup, with the plugin's own `read users`.
+- An editor can put any user id on a suggestion and assign a draft to any address, so
+  an editor who knows either can learn the display name on that account.
 
 ### Changing a review
 
@@ -1022,7 +1043,8 @@ version being upgraded from:
 | `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments`, `wiki.review.read`, `wiki.draft.publish` |
 | `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
 | `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
-| `read users` | `wiki.sign` (the signer's name and address come from their account), and saving a suggestion made by someone else |
+| `read users` | `wiki.sign` (the signer's name and address come from their account), saving a suggestion made by someone else, and [the names](#the-names-of-people) in answers |
+| `read files`, `write files`, `read folders`, `write folders` | the images of pages and `wiki.pdf` |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
 | `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
