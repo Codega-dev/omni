@@ -82,7 +82,7 @@ func TestDraftTree_ReadsOnlyWhatDiffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := g.countReads()
-	got, err := g.s.buildWorktreePages(t.Context(), "sop")
+	got, _, err := g.s.buildWorktreePages(t.Context(), "sop")
 	if err != nil {
 		t.Fatal(err)
 	}

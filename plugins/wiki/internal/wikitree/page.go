@@ -8,6 +8,7 @@
 package wikitree
 
 import (
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -49,6 +50,13 @@ type PageNode struct {
 	// ShadowedPage is the path of the folder's index.md when it has _index.md
 	// too: the folder page is _index.md, and index.md is in no node.
 	ShadowedPage string `json:"shadowed_page,omitempty"`
+	// Guide is the path of the guide file ("crew.manifest") a node of the menu's first
+	// level was made from. The nodes in it are the guide's sections and pages: a section
+	// has no Folder, and a page may be in several guides.
+	Guide string `json:"guide,omitempty"`
+	// Unlisted marks the node that holds, in their folders, the pages no guide has. It
+	// is no folder itself.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 // ParsePage parses raw markdown file content into a Page.
@@ -64,6 +72,22 @@ func ParsePage(path string, raw []byte) (*Page, error) {
 		Meta: meta,
 		Body: body,
 	}, nil
+}
+
+// DisplayTitle is the page's name in a menu: its title, else its first heading, else its
+// file's name.
+func (p *Page) DisplayTitle() string {
+	if p.Meta.Title != "" {
+		return p.Meta.Title
+	}
+	if h := extractH1(p.Body); h != "" {
+		return h
+	}
+	name := path.Base(p.Slug)
+	if dir := path.Dir(p.Slug); dir != "." && (name == "_index" || name == "index") {
+		name = path.Base(dir)
+	}
+	return Titleize(name)
 }
 
 // At is the page as the file at path has it when that file has the same bytes:

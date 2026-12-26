@@ -104,6 +104,8 @@ type menuOf struct {
 
 // menu is wiki.tree's answer for pages.
 //
+// Where there are guide files the menu is theirs (guideMenu), else the folders'.
+//
 // In a wiki with languages it is one language's: what is in its folder, without the
 // folder itself, and beside it the pages outside the language folders that are not
 // another language's. Slugs and paths stay whole ("de/tides"). A page nobody has
@@ -112,15 +114,34 @@ type menuOf struct {
 //
 // **Ensures:** with files, or in a wiki with one language, the nodes are the folders
 // as they are.
-func (s *server) menu(pages map[string]*wikitree.Page, want menuOf) treeResponse {
+func (s *server) menu(pages map[string]*wikitree.Page, guides map[string]guideFile, want menuOf) treeResponse {
 	l := languagesOf(s.scope)
-	if len(l.Codes) == 0 {
-		return treeResponse{Nodes: wikitree.BuildTreeFor(pages, want.hidden), Root: wikitree.RootPage(pages, want.hidden)}
-	}
 	out := treeResponse{Lang: pickLanguage(l, want.lang), Languages: wikiLanguages(l)}
 	if want.files {
 		out.Nodes, out.Root = wikitree.BuildTreeFor(pages, want.hidden), wikitree.RootPage(pages, want.hidden)
 		return out
+	}
+	dirs := []string{""}
+	if len(l.Codes) > 0 {
+		dirs = []string{path.Join(l.Dir, out.Lang), path.Join(l.Dir, l.Codes[0]), ""}
+	}
+	for _, dir := range dirs {
+		if out.Root = wikitree.FolderPage(pages, dir, want.hidden); out.Root != nil {
+			break
+		}
+	}
+	if len(guides) > 0 {
+		out.Nodes = guideMenu(l, out.Lang, pages, guides, want.hidden)
+	} else {
+		out.Nodes = folderMenu(l, out.Lang, pages, want.hidden)
+	}
+	return out
+}
+
+// folderMenu is the menu that the folders make.
+func folderMenu(l validate.Languages, lang string, pages map[string]*wikitree.Page, hidden bool) []*wikitree.PageNode {
+	if len(l.Codes) == 0 {
+		return wikitree.BuildTreeFor(pages, hidden)
 	}
 	has := hasPage(pages)
 	outside := map[string]*wikitree.Page{}
@@ -128,18 +149,11 @@ func (s *server) menu(pages map[string]*wikitree.Page, want menuOf) treeResponse
 		if folder, _ := l.Folder(p.Path); folder != "" {
 			continue
 		}
-		if code := l.Of(has, p.Path); code == "" || strings.EqualFold(code, out.Lang) {
+		if code := l.Of(has, p.Path); code == "" || strings.EqualFold(code, lang) {
 			outside[slug] = p
 		}
 	}
-	dir := path.Join(l.Dir, out.Lang)
-	out.Nodes = wikitree.Merge(wikitree.BuildFolder(pages, dir, want.hidden), wikitree.BuildTreeFor(outside, want.hidden))
-	for _, dir := range []string{dir, path.Join(l.Dir, l.Codes[0]), ""} {
-		if out.Root = wikitree.FolderPage(pages, dir, want.hidden); out.Root != nil {
-			break
-		}
-	}
-	return out
+	return wikitree.Merge(wikitree.BuildFolder(pages, path.Join(l.Dir, lang), hidden), wikitree.BuildTreeFor(outside, hidden))
 }
 
 // hasPage reports whether pages holds the page of a path.

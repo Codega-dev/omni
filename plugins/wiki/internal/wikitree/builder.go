@@ -63,7 +63,7 @@ func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*Page
 		}
 		title := page.Meta.Title
 		if title == "" && len(parts) >= 2 {
-			title = titleize(parts[len(parts)-2])
+			title = Titleize(parts[len(parts)-2])
 		}
 		dirs[parentPath] = &dirMeta{
 			title:    title,
@@ -100,19 +100,12 @@ func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*Page
 		}
 
 		parent := strings.Join(parts[:len(parts)-1], "/")
-		title := page.Meta.Title
-		if title == "" {
-			title = extractH1(page.Body)
-		}
-		if title == "" {
-			title = titleize(last)
-		}
 		if page.Meta.Hidden && !includeHidden {
 			continue
 		}
 		node := &PageNode{
 			Slug:   slug,
-			Title:  title,
+			Title:  page.DisplayTitle(),
 			Weight: page.Meta.Weight,
 			Hidden: page.Meta.Hidden,
 		}
@@ -143,7 +136,7 @@ func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*Page
 				continue
 			}
 			if title == "" {
-				title = titleize(parts[len(parts)-1])
+				title = Titleize(parts[len(parts)-1])
 			}
 
 			children := build(subDir)
@@ -256,9 +249,9 @@ func extractH1(body []byte) string {
 	return ""
 }
 
-// titleize converts a slug segment into a readable title:
+// Titleize converts a slug segment into a readable title:
 // "getting-started" → "Getting Started".
-func titleize(s string) string {
+func Titleize(s string) string {
 	s = strings.NewReplacer("-", " ", "_", " ").Replace(s)
 	words := strings.Fields(s)
 	for i, w := range words {

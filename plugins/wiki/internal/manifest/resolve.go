@@ -22,9 +22,10 @@ import (
 //
 // A path that does not end in .md (compared without case) is skipped with kind
 // not_markdown. A path that cannot be found is skipped with kind not_found.
-// Both problems carry the line and the path. Section entries get their level;
-// page entries sit one level below their section, or at level 1 outside a
-// section. An intro is resolved the same way and set on its section.
+// Both problems carry the line and the path. Section entries get their depth, whatever
+// their number of '#'; page entries sit one level below their section, or at level 1
+// outside a section. An intro is resolved the same way and set on its section. The line
+// of another guide gives nothing: see Inline.
 func (m Manifest) Resolve(lang string, files []string) ([]pdf.Entry, []Problem) {
 	sorted := append([]string(nil), files...)
 	sort.Strings(sorted)
@@ -34,9 +35,8 @@ func (m Manifest) Resolve(lang string, files []string) ([]pdf.Entry, []Problem) 
 	}
 
 	var (
-		entries      []pdf.Entry
-		problems     []Problem
-		sectionLevel int
+		entries  []pdf.Entry
+		problems []Problem
 	)
 	resolve := func(p string, line int) (string, bool) {
 		if !isMarkdown(p) {
@@ -86,17 +86,12 @@ func (m Manifest) Resolve(lang string, files []string) ([]pdf.Entry, []Problem) 
 				}
 			}
 			entries = append(entries, e)
-			sectionLevel = it.level
 		case kindPage:
 			place, ok := resolve(it.text, it.line)
 			if !ok {
 				continue
 			}
-			level := 1
-			if sectionLevel > 0 {
-				level = sectionLevel + 1
-			}
-			entries = append(entries, pdf.Entry{Level: level, Place: place})
+			entries = append(entries, pdf.Entry{Level: it.level, Place: place})
 		}
 	}
 	return entries, problems

@@ -632,7 +632,7 @@ func (s *server) draftPages(ctx context.Context, body []byte) ([]byte, error) {
 	if strings.TrimSpace(req.Draft) == "" {
 		return nil, fmt.Errorf("wiki: draft is required")
 	}
-	worktree, err := s.buildWorktreePages(ctx, strings.TrimSpace(req.Draft))
+	worktree, _, err := s.buildWorktreePages(ctx, strings.TrimSpace(req.Draft))
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,11 @@
 // out a folder in sidebar order.
 package manifest
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 // Problem is one thing wrong with a guide or one of the files it names.
 type Problem struct {
@@ -17,8 +21,10 @@ type itemKind int
 const (
 	kindSection itemKind = iota
 	kindPage
+	kindGuide
 )
 
+// item is a line that means something. level is its depth in the guide, from 1.
 type item struct {
 	kind      itemKind
 	line      int
@@ -35,79 +41,107 @@ type Manifest struct {
 	items []item
 }
 
-// Parse reads a guide from src. Each line is a section (one to six '#' then a
-// space and its name), a path to a markdown file relative to the language
-// folder, a '$' followed by the path of the intro page of the section above
-// it, or empty. Trailing spaces and tabs are trimmed.
+// Ext is the ending of a guide file. A page (.md) can be a guide too, by its text.
+const Ext = ".manifest"
+
+// Parse reads a guide from src. Each line is one of these; spaces around it do not
+// count:
 //
-// Problems are reported as section_without_name, orphan_section (a section
-// deeper than level 1 with no section of the level above it before it) and
-// intro_without_section (a '$' line with no section above it).
+//   - a section: one to six '#', a space and its name. It is in the section before it
+//     that has fewer '#';
+//   - a path to a markdown file relative to the language folder: a page of the section
+//     above it;
+//   - '$' and such a path: the section's own page. The first one counts;
+//   - a path that ends in .manifest, relative to this guide's folder: another guide,
+//     whose items Inline puts here;
+//   - empty, or a comment that starts with "//".
+//
+// Problems are reported as section_without_name (the section is left out),
+// orphan_section (a section deeper than level 1 with none above it, which is then one of
+// the first level), intro_without_section (a '$' line with no section above it) and
+// second_intro.
 func Parse(src []byte) (Manifest, []Problem) {
 	var (
-		m                 Manifest
-		problems          []Problem
-		levels            []int
-		sections          []int
-		skippedSectionAgo bool
+		m        Manifest
+		problems []Problem
+		marks    []int // of the sections we are in: their number of '#'
+		sections []int // and their items
+		unnamed  bool  // the last section had no name
 	)
-	lines := strings.Split(string(src), "\n")
-	for i, raw := range lines {
-		lineNo := i + 1
-		line := strings.TrimRight(raw, " \t\r")
-		if line == "" {
+	problem := func(line int, kind, message string) {
+		problems = append(problems, Problem{Line: line, Kind: kind, Message: message})
+	}
+	for i, raw := range strings.Split(string(src), "\n") {
+		lineNo, line := i+1, strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "//") {
 			continue
 		}
-
-		if level, name, ok := sectionLine(line); ok {
-			if name == "" {
-				problems = append(problems, Problem{
-					Line:    lineNo,
-					Kind:    "section_without_name",
-					Message: "section has no name",
-				})
-				skippedSectionAgo = true
+		if n, name, ok := sectionLine(line); ok {
+			if unnamed = name == ""; unnamed {
+				problem(lineNo, "section_without_name", "section has no name")
 				continue
 			}
-			for len(levels) > 0 && levels[len(levels)-1] >= level {
-				levels = levels[:len(levels)-1]
-				sections = sections[:len(sections)-1]
+			for len(marks) > 0 && marks[len(marks)-1] >= n {
+				marks, sections = marks[:len(marks)-1], sections[:len(sections)-1]
 			}
-			if level > 1 && (len(levels) == 0 || levels[len(levels)-1] != level-1) {
-				problems = append(problems, Problem{
-					Line:    lineNo,
-					Kind:    "orphan_section",
-					Message: "section has no section of the level above it",
-				})
-				skippedSectionAgo = true
-				continue
+			if n > 1 && len(marks) == 0 {
+				problem(lineNo, "orphan_section", "section has no section above it")
 			}
-			levels = append(levels, level)
-			sections = append(sections, len(m.items))
-			skippedSectionAgo = false
-			m.items = append(m.items, item{kind: kindSection, line: lineNo, level: level, text: name})
+			marks, sections = append(marks, n), append(sections, len(m.items))
+			m.items = append(m.items, item{kind: kindSection, line: lineNo, level: len(marks), text: name})
 			continue
 		}
-
-		if strings.HasPrefix(line, "$") {
-			if len(sections) == 0 || skippedSectionAgo {
-				problems = append(problems, Problem{
-					Line:    lineNo,
-					Kind:    "intro_without_section",
-					Message: "intro page has no section above it",
-				})
+		if page, ok := strings.CutPrefix(line, "$"); ok {
+			if len(sections) == 0 || unnamed {
+				problem(lineNo, "intro_without_section", "intro page has no section above it")
 				continue
 			}
-			idx := sections[len(sections)-1]
-			m.items[idx].intro = strings.TrimSpace(line[1:])
-			m.items[idx].introLine = lineNo
-			m.items[idx].hasIntro = true
+			section := &m.items[sections[len(sections)-1]]
+			if section.hasIntro {
+				problem(lineNo, "second_intro", "section has an intro page already")
+				continue
+			}
+			section.intro, section.introLine, section.hasIntro = strings.TrimSpace(page), lineNo, true
 			continue
 		}
-
-		m.items = append(m.items, item{kind: kindPage, line: lineNo, text: line})
+		kind := kindPage
+		if strings.HasSuffix(line, Ext) {
+			kind = kindGuide
+		}
+		m.items = append(m.items, item{kind: kind, line: lineNo, level: len(marks) + 1, text: line})
 	}
 	return m, problems
+}
+
+// Inline is m, the guide at file, with the items of the guides it names in place of
+// their lines. They are chapters beside its own: wherever in a chapter the line is, they
+// come after that whole chapter. read gives a guide file's text; a guide that does not
+// exist, or that is being put in already, is left out.
+func (m Manifest) Inline(file string, read func(file string) ([]byte, bool)) Manifest {
+	return m.inline(file, read, []string{file})
+}
+
+func (m Manifest) inline(file string, read func(string) ([]byte, bool), in []string) Manifest {
+	var out Manifest
+	var later []item
+	for _, it := range m.items {
+		if it.level == 1 {
+			out.items, later = append(out.items, later...), nil
+		}
+		if it.kind != kindGuide {
+			out.items = append(out.items, it)
+			continue
+		}
+		at := path.Join(path.Dir(file), it.text)
+		src, ok := read(at)
+		if !ok || slices.Contains(in, at) {
+			continue
+		}
+		guide, _ := Parse(src)
+		later = append(later, guide.inline(at, read, append(slices.Clone(in), at)).items...)
+	}
+	out.items = append(out.items, later...)
+	return out
 }
 
 // sectionLine reads a section heading line. ok is false when the line is not

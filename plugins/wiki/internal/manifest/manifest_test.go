@@ -44,9 +44,10 @@ routes/night.md
 		},
 		{
 			name:        "orphan_section",
-			src:         "# Harbour\n### Deep\n",
-			wantEntries: []pdf.Entry{{Level: 1, Section: "Harbour"}},
-			wantParse:   []string{"2:orphan_section:"},
+			src:         "## Quays\nquay.md\n# Harbour\n### Deep\n### Deeper\nquay.md\n",
+			files:       []string{"quay.md"},
+			wantEntries: []pdf.Entry{{Level: 1, Section: "Quays"}, {Level: 2, Place: "quay.md"}, {Level: 1, Section: "Harbour"}, {Level: 2, Section: "Deep"}, {Level: 2, Section: "Deeper"}, {Level: 3, Place: "quay.md"}},
+			wantParse:   []string{"1:orphan_section:"},
 		},
 		{
 			name:        "intro_without_section",
@@ -56,17 +57,17 @@ routes/night.md
 			wantParse:   []string{"1:intro_without_section:"},
 		},
 		{
-			name:  "intro after a skipped section has no section",
-			src:   "# Harbour\n$ harbour.md\n### Deep\n$ deep.md\n",
+			name:  "the first intro counts, and one after a section without a name has none",
+			src:   "# Harbour\n$ harbour.md\n$deep.md\n##\n$ deep.md\n",
 			files: []string{"harbour.md", "deep.md"},
 			wantEntries: []pdf.Entry{
 				{Level: 1, Section: "Harbour", Intro: "harbour.md"},
 			},
-			wantParse: []string{"3:orphan_section:", "4:intro_without_section:"},
+			wantParse: []string{"3:second_intro:", "4:section_without_name:", "5:intro_without_section:"},
 		},
 		{
-			name:  "trailing spaces and tabs are trimmed",
-			src:   "# Timetable \t \n\ntimetable.md \t\n",
+			name:  "comments and the spaces around a line do not count",
+			src:   "// spring\n # Timetable \t \n\n\t// not yet: summer.md\n   timetable.md \t\n",
 			files: []string{"timetable.md"},
 			wantEntries: []pdf.Entry{
 				{Level: 1, Section: "Timetable"},
@@ -167,4 +168,23 @@ func problemKeys(problems []Problem) []string {
 		keys = append(keys, fmt.Sprintf("%d:%s:%s", p.Line, p.Kind, p.Path))
 	}
 	return keys
+}
+
+func TestInline(t *testing.T) {
+	files := map[string]string{
+		"books/crew.manifest":          "# Harbour\nshared/safety.manifest\nquay.md\n## Night\nnight.md\n# Boats\ndory.md\n",
+		"books/shared/safety.manifest": "# Safety\nfire.md\n../crew.manifest\ngone.manifest\nlast.manifest\n",
+		"books/shared/last.manifest":   "vest.md\n",
+	}
+	read := func(f string) ([]byte, bool) { s, ok := files[f]; return []byte(s), ok }
+	m, _ := Parse([]byte(files["books/crew.manifest"]))
+	got, _ := m.Inline("books/crew.manifest", read).Resolve("", []string{"quay.md", "night.md", "dory.md", "fire.md", "vest.md"})
+	want := []pdf.Entry{
+		{Level: 1, Section: "Harbour"}, {Level: 2, Place: "quay.md"}, {Level: 2, Section: "Night"}, {Level: 3, Place: "night.md"},
+		{Level: 1, Section: "Safety"}, {Level: 2, Place: "fire.md"}, {Level: 1, Place: "vest.md"},
+		{Level: 1, Section: "Boats"}, {Level: 2, Place: "dory.md"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
 }

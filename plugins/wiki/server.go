@@ -108,7 +108,8 @@ type server struct {
 
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
-	hashes map[string]string // slug → sha256(Body)
+	guides map[string]guideFile // of the same listing as pages, by path
+	hashes map[string]string    // slug → sha256(Body)
 	// loaded reports whether any reload has ever succeeded. Until it is
 	// true, tree and page report the waiting error instead of an empty
 	// result that looks like a wiki with no pages.
@@ -153,7 +154,7 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 		}
 	}
 
-	files, err := s.src.List(ctx)
+	files, others, err := listAll(ctx, s.src)
 	if err != nil {
 		err = fmt.Errorf("wiki: list: %w", err)
 		s.mu.Lock()
@@ -165,7 +166,7 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 	}
 
 	s.mu.RLock()
-	prev, first := s.pages, !s.loaded
+	prev, guides, first := s.pages, s.guides, !s.loaded
 	s.mu.RUnlock()
 	newPages, err := loadPages(ctx, s.src, files, prev, func(f backend.FileMeta, raw []byte) {
 		// A file replaced since the listing is not the version listed.
@@ -177,7 +178,7 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 		return "", nil, false, err
 	}
 
-	s.swap(newPages)
+	s.swap(newPages, loadGuides(ctx, s.src, others, guides))
 	if !first {
 		paths = changedPaths(prev, newPages)
 	}
@@ -186,7 +187,7 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 	return head, paths, changed, nil
 }
 
-// buildWorktreePages parses every page of a draft. The draft's listing says
+// buildWorktreePages parses every page and guide file of a draft. The draft's listing says
 // which there are; the text of those that are the same file as a served page,
 // under whatever path, comes from memory, so the cost is one listing and a read
 // per page that differs from what is published. Nothing is kept: drafts are few
@@ -194,36 +195,36 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 //
 // **Ensures:** the draft's own pages and no others: one published since the
 // draft began, or removed in it, is not among them.
-func (s *server) buildWorktreePages(ctx context.Context, worktree string) (map[string]*wikitree.Page, error) {
+func (s *server) buildWorktreePages(ctx context.Context, worktree string) (map[string]*wikitree.Page, map[string]guideFile, error) {
 	src, err := s.draftSource(worktree)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	files, err := src.List(ctx)
+	files, others, err := listAll(ctx, src)
 	if err != nil {
-		return nil, fmt.Errorf("wiki: list draft %s: %w", worktree, err)
+		return nil, nil, fmt.Errorf("wiki: list draft %s: %w", worktree, err)
 	}
 	s.mu.RLock()
-	served := s.pages
+	served, guides := s.pages, s.guides
 	s.mu.RUnlock()
 	pages, err := loadPages(ctx, src, files, served, nil)
 	if err != nil {
-		return nil, fmt.Errorf("wiki: read draft %s: %w", worktree, err)
+		return nil, nil, fmt.Errorf("wiki: read draft %s: %w", worktree, err)
 	}
-	return pages, nil
+	return pages, loadGuides(ctx, src, others, guides), nil
 }
 
 // swap replaces the served page set atomically and kicks off search
 // indexing for the delta. Shared by reload (default branch) after any
 // write that lands there.
-func (s *server) swap(newPages map[string]*wikitree.Page) {
+func (s *server) swap(newPages map[string]*wikitree.Page, guides map[string]guideFile) {
 	newHashes := computeHashes(newPages)
 
 	s.mu.Lock()
 	// Snapshots for syncSearch, cloned inside the lock: the goroutine ranges
 	// them unlocked while failed writes mutate s.hashes under mu.
 	oldSnap, newSnap := maps.Clone(s.hashes), maps.Clone(newHashes)
-	s.pages = newPages
+	s.pages, s.guides = newPages, guides
 	s.hashes = newHashes
 	// Any successful reload counts as the first success — including an
 	// event-driven one that lands while the startup retry loop is waiting.
@@ -319,20 +320,21 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	draft := strings.TrimSpace(req.Draft)
 	var pages map[string]*wikitree.Page
+	var guides map[string]guideFile
 	if draft == "" {
 		if !s.isLoaded() {
 			return nil, s.waitingErr()
 		}
 		s.mu.RLock()
-		pages = s.pages
+		pages, guides = s.pages, s.guides
 		s.mu.RUnlock()
 	} else {
 		var err error
-		if pages, err = s.buildWorktreePages(ctx, draft); err != nil {
+		if pages, guides, err = s.buildWorktreePages(ctx, draft); err != nil {
 			return nil, err
 		}
 	}
-	return json.Marshal(s.menu(pages, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""}))
+	return json.Marshal(s.menu(pages, guides, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""}))
 }
 
 // treeResponse is wiki.tree's answer. Root is the root folder page, beside the

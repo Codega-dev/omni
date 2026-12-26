@@ -35,9 +35,10 @@ plugin for storage, with the server authenticating the hop.
   read with a real YAML parse; when the block is not valid YAML a line reader
   takes the same keys from plain `key: value` lines. Reading never changes the
   file: front matter is written back byte for byte. A node is `{ slug, title,
-  weight?, hidden?, collapsed?, children?, folder?, page?, shadowed_page? }`.
-  `folder` is the path of a folder node (`guides`) and `page` that of its own page (`guides/_index.md`), absent on a folder
-  without one and on other pages. A folder's page is its `_index.md`, else its
+  weight?, hidden?, collapsed?, children?, folder?, page?, shadowed_page?, guide?,
+  unlisted? }`. `folder` is the path of a folder node (`guides`) and `page` that of its
+  own page (`guides/_index.md`), absent on a folder without one and on other pages. The
+  last two are for [guide files](#guide-files), which make the menu where there are any. A folder's page is its `_index.md`, else its
   `index.md`; with both, `index.md` is in no node and the folder's node says so
   in `shadowed_page` (it stays readable through `wiki.page`). `root` is the same
   shape for the root folder page, with no children. It is beside `nodes`, never
@@ -303,7 +304,9 @@ plugin for storage, with the server authenticating the hop.
   `.wiki-pdf` of `group_id`, which the caller must be in, by default of the group
   their images go to (their billing group, else the first of their groups). The
   same document is drawn once. A caller in no group gets an error, for there is
-  nowhere to keep it. `exclude` needs a guide with `partial: true`.
+  nowhere to keep it. `guide` is a page whose text is a guide, or a
+  [guide file](#guide-files), then of the language `lang`. `exclude` needs a guide with
+  `partial: true`.
   A published page whose text has a PDF in the archive is answered with that file,
   and `archived` names one from the page's `wiki.history`. `file_id` is for
   clients whose people have `read files`.
@@ -633,15 +636,58 @@ language and the rest of this section does not apply.
   finds its own language's first. A link that ends in `.md` means that very file
   before any other.
 - **Images** have no language: their addresses mean what they do everywhere.
-- **Guides** find their pages in the language folder they are in, with or without a
-  `/` in front and with or without the ending. A guide outside the language folders
-  serves every language: its pages are those of the `lang` asked for, by default the
-  default language's.
+- **Guides** ([guide files](#guide-files), and pages that are one) find their pages in
+  the language folder they are in, with or without a `/` in front and with or without
+  the ending. A guide outside the language folders serves every language: its pages are
+  those of the `lang` asked for, by default the default language's.
 - **Signatures** are for the default language only
   ([Electronic signatures](#electronic-signatures)).
 
 `validate.Languages` is the rule; `broken_link`, `wiki.page {link}` and
 `wiki.get_page` all use it.
+
+## Guide files
+
+A file that ends in `.manifest` is a guide: a menu, and a document to print. As soon as
+a wiki has one, `wiki.tree` answers the guides instead of the folders. Each line is one
+of these, and spaces around it do not count:
+
+```
+// a comment
+# On board
+$ deck/board.md
+deck/ropes.md
+## Night
+deck/watch.md
+safety.manifest
+```
+
+- **`#` and a name** is a section, in the one before it that has fewer `#`.
+- **A path that ends in `.md`** is a page of the section above it. It is written from the
+  language folder (without languages, from the wiki's root), with or without a `/` in
+  front and without the language's ending; case counts only where two names differ by it.
+- **`$` and a path** is the section's own page: it opens with the section, and names it.
+- **A path that ends in `.manifest`**, written from this guide's folder, puts that
+  guide's sections here. They are chapters of their own, after the one the line is in.
+
+The guide's own page, its title in the menu and on the cover of the PDF, has the guide's
+name: for `books/crew.manifest` it is `crew.md` in the language folder, else beside the
+guide. `partial: true` there lets a print leave parts out. Guides stand in the order of
+their pages' `weight`, then title.
+
+- **invariant:** a guide outside the language folders serves every language, and one in a
+  language folder is of that language.
+- Pages and sections that a language does not have are left out, and so are hidden ones,
+  except for an editor (`include_hidden`, or a draft).
+- An editor also gets a last node, `unlisted: true`, with the pages no guide has in their
+  folders. Readers find those by search, links and addresses.
+- A guide's node has `guide`, its file. The nodes in it are sections (with `page` when
+  they have one) and pages; none has a `folder`, and a page may be in several guides.
+- `wiki.tree { files: true }` is the folders all the same.
+- Moving or deleting a page does not change the guides that name it, and nothing checks
+  their lines yet. A guide is changed in git.
+
+A store that lists only pages (the `server` backend) has no guide files.
 
 ## Model tools
 

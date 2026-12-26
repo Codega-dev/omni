@@ -148,6 +148,11 @@ func (s imageSrc) Capabilities() []backend.Capability {
 	return append(s.fakeSource.Capabilities(), backend.CapBlobs)
 }
 
+func (s imageSrc) Listing(ctx context.Context) (backend.Listing, error) {
+	pages, err := s.List(ctx)
+	return backend.Listing{Pages: pages}, err
+}
+
 func (f *fakeImageGit) Export(_ context.Context, worktree, path, groupID string) (string, bool, error) {
 	f.exports = append(f.exports, fakeImageExport{worktree, path, groupID})
 	if f.exportErr != nil {

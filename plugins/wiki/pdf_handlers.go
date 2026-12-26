@@ -434,7 +434,7 @@ type pdfSelection struct {
 	// source says what was asked for, for the stored file's name.
 	source string
 	// head is the document's own page: the page, the guide or the folder's
-	// page. A folder may have none.
+	// page. A folder may have none, and a guide file has its front page or none.
 	head string
 	// root is the folder the places in entries are relative to.
 	root  string
@@ -468,6 +468,8 @@ func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdf
 	switch {
 	case folder != "":
 		err = s.pdfFolder(ctx, snap, sel, folder)
+	case strings.HasSuffix(guide, manifest.Ext):
+		err = s.pdfGuideFile(ctx, snap, sel, guide, t.Lang)
 	default:
 		file := page + guide // only one of them is set
 		if _, err := resolvePagePath("", file); err != nil {
@@ -496,7 +498,7 @@ func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdf
 	// The slash lets a folder that is itself a language folder count.
 	_, at, _ := strings.Cut(sel.source, ":")
 	_, pathLang := s.languageFolder(at + "/")
-	for _, lang := range []string{strings.TrimSpace(t.Lang), pathLang, s.scope.DefaultLanguage, "en"} {
+	for _, lang := range []string{sel.lang, strings.TrimSpace(t.Lang), pathLang, s.scope.DefaultLanguage, "en"} {
 		if lang != "" {
 			sel.lang = lang
 			break
@@ -572,6 +574,74 @@ func (s *server) pdfGuide(ctx context.Context, snap *pdfSnapshot, sel *pdfSelect
 	// Problems are wiki.validate's to report: printing leaves those pages out.
 	guide, _ := manifest.Parse(g.Body)
 	sel.entries, _ = guide.Resolve(lang, files)
+	return snap.fill(ctx, sel)
+}
+
+// pdfGuideFile reads a guide that is a file of its own (guides.go) in a language: the
+// text of its front page, if it has any, then the pages it names.
+func (s *server) pdfGuideFile(ctx context.Context, snap *pdfSnapshot, sel *pdfSelection, file, lang string) error {
+	if _, ok := snap.versions[file]; !ok || checkRelPath(file) != nil {
+		return errPDFNotFound
+	}
+	var all []string
+	for f := range snap.versions {
+		if strings.HasSuffix(f, ".md") {
+			all = append(all, f)
+		}
+	}
+	slices.Sort(all)
+	read := func(f string) ([]byte, bool) {
+		if _, ok := snap.versions[f]; !ok {
+			return nil, false
+		}
+		raw, err := snap.read(ctx, f)
+		if err != nil {
+			log.Printf("wiki: pdf: read %s: %v", f, err)
+		}
+		return raw, err == nil
+	}
+	l := languagesOf(s.scope)
+	g := guideAt(l, file, pickLanguage(l, lang), all, read)
+	sel.source, sel.root, sel.lang = "guide:"+file, g.root, g.lang
+	sel.entries, _ = g.Resolve(g.lang, g.files)
+	if own := g.frontPage(file, all); own != "" {
+		p, err := snap.page(ctx, own)
+		if err != nil {
+			return pdfFailed("read "+own, err)
+		}
+		raw, err := snap.read(ctx, own)
+		if err != nil {
+			return pdfFailed("read "+own, err)
+		}
+		sel.head, sel.title = own, p.DisplayTitle()
+		sel.partialAllowed, _ = pdfFrontMatter(raw)
+		sel.entries = slices.Insert(sel.entries, 0, pdf.Entry{Level: 1, Place: placeFrom(g.root, own)})
+	} else {
+		at := func(f string) *wikitree.Page {
+			p, err := snap.page(ctx, f)
+			if err != nil {
+				return &wikitree.Page{Slug: strings.TrimSuffix(f, ".md")}
+			}
+			return p
+		}
+		sel.title = guideTitle(l, file, all, at, read)
+	}
+	return snap.fill(ctx, sel)
+}
+
+// placeFrom is file as a path relative to the folder root.
+func placeFrom(root, file string) string {
+	if root == "" {
+		return file
+	}
+	if rel, ok := strings.CutPrefix(file, root+"/"); ok {
+		return rel
+	}
+	return strings.Repeat("../", strings.Count(root, "/")+1) + file
+}
+
+// fill puts the titles and texts of their pages into sel's entries.
+func (snap *pdfSnapshot) fill(ctx context.Context, sel *pdfSelection) error {
 	for i := range sel.entries {
 		e := &sel.entries[i]
 		place := e.Place
@@ -581,7 +651,7 @@ func (s *server) pdfGuide(ctx context.Context, snap *pdfSnapshot, sel *pdfSelect
 		if place == "" {
 			continue
 		}
-		p, err := snap.page(ctx, path.Join(root, place))
+		p, err := snap.page(ctx, path.Join(sel.root, place))
 		if err != nil {
 			return pdfFailed("read "+place, err)
 		}
