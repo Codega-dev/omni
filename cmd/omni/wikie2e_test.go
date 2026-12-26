@@ -243,6 +243,7 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "images", w.testImages)
 	o.run(t, "restart", w.testRestart)
 	o.run(t, "signing", w.testSigning)
+	o.run(t, "languages and guides", w.testLanguages) // the last: the wiki is another one after it
 }
 
 func (w *world) testAccess(t *testing.T) {
@@ -269,8 +270,8 @@ func (w *world) testRead(t *testing.T) {
 	)
 	tree := func(hidden string) string {
 		return `{"nodes":[` +
-			`{"slug":"guides/_index","title":"Guides","weight":1,"collapsed":true,"children":[{"slug":"guides/watch","title":"Night watch"},{"slug":"guides/setup","title":"Setup"}` + hidden + `],"page":"guides/_index.md"},` +
-			`{"slug":"policies/_index","title":"Policies","weight":2,"collapsed":true,"children":[{"slug":"policies/fuel","title":"Fuel"}],"page":"policies/_index.md"},` +
+			`{"slug":"guides/_index","title":"Guides","weight":1,"collapsed":true,"children":[{"slug":"guides/watch","title":"Night watch"},{"slug":"guides/setup","title":"Setup"}` + hidden + `],"folder":"guides","page":"guides/_index.md"},` +
+			`{"slug":"policies/_index","title":"Policies","weight":2,"collapsed":true,"children":[{"slug":"policies/fuel","title":"Fuel"}],"folder":"policies","page":"policies/_index.md"},` +
 			`{"slug":"old","title":"Old rules"}],` + root + `}`
 	}
 	for name, tc := range map[string]struct {

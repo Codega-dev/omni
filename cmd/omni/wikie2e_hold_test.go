@@ -157,6 +157,7 @@ func (w *world) nameOf(p *person) string {
 //	POST /signin?who=eli       a new key for that person, from a new sign-in
 //	POST /chat?who=eli         install the chat plugin, with a scripted model, for them
 //	POST /push?path=a.md       commit the body to the published branch past omni
+//	POST /languages?folders=en,de  the wiki plugin again, with these language folders
 //	POST /app?dir=/built       publish a folder as the web app the server has at "/"
 //	GET  /published?path=a.md  a file of the published branch, from the repository
 //	GET  /log?draft=id         the last commits of a draft, or of the published
@@ -231,6 +232,13 @@ func (w *world) holdControl(secret string, jobs chan<- func()) http.Handler {
 	})
 	handle("POST /push", func(r *http.Request, body string) (string, error) {
 		w.pushPast(r.URL.Query().Get("path"), body)
+		return "", nil
+	})
+	handle("POST /languages", func(r *http.Request, _ string) (string, error) {
+		if err := w.speak(r.URL.Query().Get("folders")); err != nil {
+			return "", err
+		}
+		w.answers(w.t, w.rita)
 		return "", nil
 	})
 	handle("POST /app", func(r *http.Request, _ string) (string, error) {

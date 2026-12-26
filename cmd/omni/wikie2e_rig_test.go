@@ -519,6 +519,22 @@ func (in *install) sql(t *testing.T, stmt string, args ...any) {
 	}
 }
 
+// speak has the wiki plugin start again with language folders (WIKI_LANGUAGE_FOLDERS).
+func (in *install) speak(languages string) error {
+	in.t.Helper()
+	conf := filepath.Join(in.dir, "configs", "wiki-plugin.local.ini")
+	raw, err := os.ReadFile(conf)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(conf, append(raw, "WIKI_LANGUAGE_FOLDERS = "+languages+"\n"...), 0o600); err != nil {
+		return err
+	}
+	in.stop("wiki", syscall.SIGTERM)
+	_, err = in.launch("wiki")
+	return err
+}
+
 // pushPast commits text at path to the published branch without omni, as somebody
 // working in the repository does.
 func (in *install) pushPast(path, text string) {
