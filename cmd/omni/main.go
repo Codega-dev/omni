@@ -1122,6 +1122,9 @@ func main() {
 	// TestCallerRoutesMountBehindAuthenticator pins this wiring.
 	rootLive := &liveApps{}
 	appStore := eng.FileStorage("WebAppFiles", "backblaze")
+	if appStore == nil {
+		appStore = eng.FileStorage("WebAppFiles", "local") // a development schema's
+	}
 	// The app host table: every published group app's host routes to its
 	// handler (see apphost.go). OMNI_APPS_DOMAIN empty: nothing is ever
 	// registered and every request goes to the main mux.
