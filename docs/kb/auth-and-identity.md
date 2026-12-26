@@ -411,7 +411,7 @@ By an OIDC connection of the auth plugin:
 3. The provider returns to the connection's usual `/auth/{provider}/callback`. omni checks the
    state, the identity and the ID token's `auth_time`, and redirects to `redirect` with
    `signing_proof` or `signing_error`: in the query for a loopback address, in the fragment for any
-   other, like a sign-in token.
+   other and for a page of this server, like a sign-in token.
 
 **Using one.** Send it in the `X-Omni-Signing-Proof` header of the `POST /plugin/<handler>` call,
 beside the usual bearer. omni verifies it, uses it up, and tells the plugin when and how the person

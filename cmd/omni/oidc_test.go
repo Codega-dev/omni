@@ -292,16 +292,23 @@ func TestFindOrLinkExactAddressRule(t *testing.T) {
 
 func TestAppendToken(t *testing.T) {
 	t.Parallel()
-	if got := appendToken("http://127.0.0.1:9000/cb", "tok en/+"); got != "http://127.0.0.1:9000/cb?token=tok+en%2F%2B" {
+	if got := appendToken("https://omni.example", "http://127.0.0.1:9000/cb", "tok en/+"); got != "http://127.0.0.1:9000/cb?token=tok+en%2F%2B" {
 		t.Errorf("appendToken (no query) = %q", got)
 	}
-	if got := appendToken("http://127.0.0.1:9000/cb?x=1", "t"); got != "http://127.0.0.1:9000/cb?x=1&token=t" {
+	if got := appendToken("https://omni.example", "http://127.0.0.1:9000/cb?x=1", "t"); got != "http://127.0.0.1:9000/cb?x=1&token=t" {
 		t.Errorf("appendToken (existing query) = %q", got)
 	}
 	// Non-loopback (browser) targets get the token in the URL fragment so it
 	// stays out of access logs and Referer headers.
-	if got := appendToken("https://app.codega.io/", "tok en/+"); got != "https://app.codega.io/#token=tok+en%2F%2B" {
+	if got := appendToken("https://omni.example", "https://app.codega.io/", "tok en/+"); got != "https://app.codega.io/#token=tok+en%2F%2B" {
 		t.Errorf("appendToken (browser → fragment) = %q", got)
+	}
+	// A page of the server itself is a browser target on loopback too.
+	if got := appendToken("http://127.0.0.1:8080", "http://127.0.0.1:8080/", "t"); got != "http://127.0.0.1:8080/#token=t" {
+		t.Errorf("appendToken (own page on loopback) = %q", got)
+	}
+	if got := appendToken("http://127.0.0.1:8080", "http://127.0.0.1:9000/cb", "t"); got != "http://127.0.0.1:9000/cb?token=t" {
+		t.Errorf("appendToken (native app beside a loopback server) = %q", got)
 	}
 }
 

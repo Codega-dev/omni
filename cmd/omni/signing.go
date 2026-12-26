@@ -379,7 +379,7 @@ func (s *signingHandler) oidcBegin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Warn("signing: auth.oidc.begin failed", "connection", t.Connection, "err", err)
 		s.refuseMint(r, t.UserID, "human", "provider cannot be asked for a fresh sign-in")
-		redirectSigning(w, r, t.Redirect, "signing_error", codeSignUnavailable)
+		s.oidc.redirectSigning(w, r, t.Redirect, "signing_error", codeSignUnavailable)
 		return
 	}
 	s.oidc.setSignInCookie(w, s.oidc.sealState(st), int(signFlowTTL.Seconds()))
@@ -407,7 +407,7 @@ func asksForFreshSignIn(rawURL string) bool {
 func (s *signingHandler) oidcCallback(w http.ResponseWriter, r *http.Request, name string, st oauthState) {
 	refuse := func(code, reason string) {
 		s.refuseMint(r, st.UserID, "human", reason)
-		redirectSigning(w, r, st.Redirect, "signing_error", code)
+		s.oidc.redirectSigning(w, r, st.Redirect, "signing_error", code)
 	}
 	ctx := r.Context()
 	if r.URL.Query().Get("error") != "" {
@@ -455,7 +455,7 @@ func (s *signingHandler) oidcCallback(w http.ResponseWriter, r *http.Request, na
 		s.log.Error("signing: mint failed", "err", err)
 		refuse(codeSignFailed, "proof not minted")
 	default:
-		redirectSigning(w, r, st.Redirect, "signing_proof", token)
+		s.oidc.redirectSigning(w, r, st.Redirect, "signing_proof", token)
 	}
 }
 
@@ -472,10 +472,10 @@ func (h *oidcHandler) signState(r *http.Request) (oauthState, bool) {
 
 // redirectSigning returns the browser to a flow's redirect target with one
 // result, carried as appendResult carries a sign-in token.
-func redirectSigning(w http.ResponseWriter, r *http.Request, redirect, key, value string) {
+func (h *oidcHandler) redirectSigning(w http.ResponseWriter, r *http.Request, redirect, key, value string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(w, r, appendResult(redirect, key, value), http.StatusFound)
+	http.Redirect(w, r, appendResult(h.redirectBase, redirect, key, value), http.StatusFound)
 }
 
 func signJSON(w http.ResponseWriter, status int, body map[string]any) {

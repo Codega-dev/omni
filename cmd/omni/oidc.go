@@ -335,7 +335,7 @@ func (h *oidcHandler) finishLogin(w http.ResponseWriter, r *http.Request, st oau
 		setOAuthSession(w, token, h.redirectBase)
 		http.Redirect(w, r, oauthContinuePath, http.StatusFound)
 	case st.Redirect != "":
-		http.Redirect(w, r, appendToken(st.Redirect, token), http.StatusFound)
+		http.Redirect(w, r, appendToken(h.redirectBase, st.Redirect, token), http.StatusFound)
 	default:
 		h.renderToken(w, token)
 	}
@@ -938,7 +938,6 @@ func (h *oidcHandler) renderToken(w http.ResponseWriter, token string) {
 	_ = tokenPage.Execute(w, token)
 }
 
-// appendToken adds the minted JWT to the redirect target as a query parameter.
 // appendToken attaches the minted credential to the post-login redirect.
 //
 // For a loopback target (the RFC 8252 native-app listener) it goes in the query
@@ -949,11 +948,16 @@ func (h *oidcHandler) renderToken(w http.ResponseWriter, token string) {
 // logs and Referer headers; the page's JS reads it from location.hash and
 // clears it immediately. This is the security-relevant difference — a token in
 // the query string would be logged by every hop that sees the redirected GET.
-func appendToken(redirect, token string) string { return appendResult(redirect, "token", token) }
+// A page of this server is such a target on loopback too, where a developer or
+// a test runs it: no native app listens on the server's own address. base is
+// the server's public origin.
+func appendToken(base, redirect, token string) string {
+	return appendResult(base, redirect, "token", token)
+}
 
 // appendResult is appendToken for a result named key.
-func appendResult(redirect, key, value string) string {
-	if isLoopbackRedirect(redirect) {
+func appendResult(base, redirect, key, value string) string {
+	if isLoopbackRedirect(redirect) && !sameOrigin(base, redirect) {
 		sep := "?"
 		if strings.Contains(redirect, "?") {
 			sep = "&"
@@ -961,6 +965,13 @@ func appendResult(redirect, key, value string) string {
 		return redirect + sep + key + "=" + url.QueryEscape(value)
 	}
 	return redirect + "#" + key + "=" + url.QueryEscape(value)
+}
+
+// sameOrigin reports whether two absolute URLs have one scheme and host.
+func sameOrigin(a, b string) bool {
+	x, errX := url.Parse(a)
+	y, errY := url.Parse(b)
+	return errX == nil && errY == nil && x.Host != "" && strings.EqualFold(x.Scheme, y.Scheme) && strings.EqualFold(x.Host, y.Host)
 }
 
 // isLoopbackRedirect reports whether redirect targets a loopback host.
