@@ -44,7 +44,7 @@ func filesStoreServer(t *testing.T) *httptest.Server {
 }
 
 // omniClient is the plugin's client to the server at url, holding key.
-func omniClient(t *testing.T, url, key string) *plugin.Client {
+func omniClient(t testing.TB, url, key string) *plugin.Client {
 	t.Helper()
 	c, err := plugin.NewClient(plugin.Credentials{Endpoint: url + "/query", APIKey: key})
 	if err != nil {

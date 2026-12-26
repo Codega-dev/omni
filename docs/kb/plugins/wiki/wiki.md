@@ -8,7 +8,10 @@ content on demand.
 
 Pages are kept in memory: fully built on startup, then reloaded incrementally
 on backend change events (and on `wiki.refresh`), re-downloading only the files
-that actually changed. The plugin owns one table, `WikiSignatures`, for
+that actually changed. A draft's pages (`wiki.tree` and `wiki.draft.pages` with a
+draft) are its own listing with the text of every file that is the same as a
+published one taken from memory, so they cost one listing and a read per page
+that differs, at most eight at a time. The plugin owns one table, `WikiSignatures`, for
 [electronic signatures](#electronic-signatures); until an operator applies it,
 signing is unavailable and everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin

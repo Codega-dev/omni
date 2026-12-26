@@ -56,11 +56,25 @@ func ParsePage(path string, raw []byte) (*Page, error) {
 	if err != nil {
 		return nil, err
 	}
-	slug := filepath.ToSlash(strings.TrimSuffix(path, ".md"))
 	return &Page{
-		Slug: slug,
+		Slug: slugOf(path),
 		Path: path,
 		Meta: meta,
 		Body: body,
 	}, nil
+}
+
+// At is the page as the file at path has it when that file has the same bytes:
+// p itself when path is its own.
+func (p *Page) At(path string) *Page {
+	if path == p.Path {
+		return p
+	}
+	q := *p
+	q.Path, q.Slug = path, slugOf(path)
+	return &q
+}
+
+func slugOf(path string) string {
+	return filepath.ToSlash(strings.TrimSuffix(path, ".md"))
 }

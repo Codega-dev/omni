@@ -286,7 +286,7 @@ func waitHashState(t *testing.T, s *server, slug string, present bool) {
 // an unchanged version is reused from the previous load, a bumped version
 // re-reads exactly that file, and a removed file drops without any read.
 func TestReload_Incremental(t *testing.T) {
-	fs := newFakeSource(map[string]string{"a.md": "1", "b.md": "1"})
+	fs := newFakeSource(map[string]string{"a.md": "1", "b.md": "1b"})
 	s := &server{src: fs}
 	reload := func(step string) {
 		if err := s.reload(); err != nil {
@@ -316,7 +316,7 @@ func TestReload_Incremental(t *testing.T) {
 	}
 
 	fs.reads = 0
-	fs.files["c.md"] = fakeFile{content: "---\ntitle: c.md\n---\n# body\n", version: "1"} // c added
+	fs.files["c.md"] = fakeFile{content: "---\ntitle: c.md\n---\n# body\n", version: "3"} // c added
 	reload("add")
 	if fs.reads != 1 {
 		t.Errorf("add reload downloaded %d files, want 1", fs.reads)

@@ -97,7 +97,7 @@ type gitRig struct {
 	fail func(handler string, done bool) bool
 }
 
-func (g *gitRig) run(t *testing.T, dir string, args ...string) string {
+func (g *gitRig) run(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	out, err := g.tryRun(dir, args...)
 	if err != nil {
@@ -135,7 +135,7 @@ func (g *gitRig) failOnce(handler string, nth int, after bool) {
 	})
 }
 
-func newGitRig(t *testing.T, files map[string]string) *gitRig {
+func newGitRig(t testing.TB, files map[string]string) *gitRig {
 	t.Helper()
 	for _, tool := range []string{"git", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -213,7 +213,7 @@ func newGitRig(t *testing.T, files map[string]string) *gitRig {
 }
 
 // push commits files to origin's main from outside the wiki; "" content deletes.
-func (g *gitRig) push(t *testing.T, message string, files map[string]string) {
+func (g *gitRig) push(t testing.TB, message string, files map[string]string) {
 	t.Helper()
 	if _, err := g.tryRun(g.seed, "rev-parse", "origin/main"); err == nil {
 		g.run(t, g.seed, "fetch", "-q", "origin")
@@ -253,7 +253,7 @@ func (g *gitRig) show(ref, path string) string {
 const sopBranch = "garnish-draft/sop"
 
 // draft saves files to the draft "sop" through wiki.save_many, as Cam.
-func (g *gitRig) draft(t *testing.T, files map[string]string) {
+func (g *gitRig) draft(t testing.TB, files map[string]string) {
 	t.Helper()
 	req := map[string]any{"message": "Work on it", "draft_name": "sop"}
 	if g.show(sopBranch, "home.md") != "" {
@@ -271,7 +271,7 @@ func (g *gitRig) draft(t *testing.T, files map[string]string) {
 }
 
 // version is a page's version in the draft, or on main without one.
-func (g *gitRig) version(t *testing.T, path string) string {
+func (g *gitRig) version(t testing.TB, path string) string {
 	t.Helper()
 	ref := "main"
 	if g.show(sopBranch, "home.md") != "" {

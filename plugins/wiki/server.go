@@ -119,9 +119,9 @@ type server struct {
 }
 
 // reload rebuilds the in-memory page set from the content source, rebuilds the
-// tree, and swaps the state in atomically. It is incremental: a file whose
-// List version matches the version of the already-loaded page is reused
-// without re-downloading its bytes, so a reload only fetches new or changed
+// tree, and swaps the state in atomically. It is incremental (loadPages): a file
+// whose List version is that of an already-loaded page is reused without
+// re-downloading its bytes, so a reload only fetches new or changed
 // files (the startup reload, with nothing cached, fetches everything). After
 // the swap it kicks off async search indexing for changed or removed pages;
 // a failed index or delete un-records that page's hash so the next reload
@@ -164,40 +164,17 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 		return "", nil, false, err
 	}
 
-	// Index the currently-loaded pages by path so unchanged files can be
-	// reused. A blank version (backends that report none) never matches, so
-	// those files always re-read.
 	s.mu.RLock()
 	prev, first := s.pages, !s.loaded
 	s.mu.RUnlock()
-	prevByPath := make(map[string]*wikitree.Page, len(prev))
-	for _, p := range prev {
-		prevByPath[p.Path] = p
-	}
-
-	newPages := make(map[string]*wikitree.Page, len(files))
-	for _, f := range files {
-		if f.Version != "" {
-			if cached, ok := prevByPath[f.Path]; ok && cached.Version == f.Version {
-				newPages[cached.Slug] = cached
-				continue
-			}
-		}
-		raw, err := s.src.Read(ctx, f.Path)
-		if err != nil {
-			log.Printf("wiki: read %s: %v", f.Path, err)
-			continue
-		}
-		p, err := wikitree.ParsePage(f.Path, raw)
-		if err != nil {
-			log.Printf("wiki: parse %s: %v", f.Path, err)
-			continue
-		}
-		p.Version = f.Version
-		if s.val != nil {
+	newPages, err := loadPages(ctx, s.src, files, prev, func(f backend.FileMeta, raw []byte) {
+		// A file replaced since the listing is not the version listed.
+		if s.val != nil && backend.BlobVersion(raw) == f.Version {
 			s.val.Prime(f.Version, raw)
 		}
-		newPages[p.Slug] = p
+	})
+	if err != nil {
+		return "", nil, false, err
 	}
 
 	s.swap(newPages)
@@ -209,10 +186,14 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 	return head, paths, changed, nil
 }
 
-// buildWorktreePages loads and parses every page visible in a draft
-// worktree. Draft reads are on demand and uncached — drafts are few and
-// short-lived, and caching would need invalidation against git.changed
-// events the worktree never emits.
+// buildWorktreePages parses every page of a draft. The draft's listing says
+// which there are; the text of those that are the same file as a served page,
+// under whatever path, comes from memory, so the cost is one listing and a read
+// per page that differs from what is published. Nothing is kept: drafts are few
+// and short-lived.
+//
+// **Ensures:** the draft's own pages and no others: one published since the
+// draft began, or removed in it, is not among them.
 func (s *server) buildWorktreePages(ctx context.Context, worktree string) (map[string]*wikitree.Page, error) {
 	src, err := s.draftSource(worktree)
 	if err != nil {
@@ -222,19 +203,12 @@ func (s *server) buildWorktreePages(ctx context.Context, worktree string) (map[s
 	if err != nil {
 		return nil, fmt.Errorf("wiki: list draft %s: %w", worktree, err)
 	}
-	pages := make(map[string]*wikitree.Page, len(files))
-	for _, f := range files {
-		raw, err := src.Read(ctx, f.Path)
-		if err != nil {
-			log.Printf("wiki: read draft %s %s: %v", worktree, f.Path, err)
-			continue
-		}
-		p, err := wikitree.ParsePage(f.Path, raw)
-		if err != nil {
-			log.Printf("wiki: parse draft %s %s: %v", worktree, f.Path, err)
-			continue
-		}
-		pages[p.Slug] = p
+	s.mu.RLock()
+	served := s.pages
+	s.mu.RUnlock()
+	pages, err := loadPages(ctx, src, files, served, nil)
+	if err != nil {
+		return nil, fmt.Errorf("wiki: read draft %s: %w", worktree, err)
 	}
 	return pages, nil
 }

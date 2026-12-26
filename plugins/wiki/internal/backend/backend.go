@@ -17,11 +17,12 @@ import (
 type FileMeta struct {
 	Path    string
 	ModTime time.Time
-	// Version is an opaque token that changes iff the file's content changes,
-	// obtainable without downloading the bytes (the omni file id on the server
-	// backend, which is immutable per uploaded version). Empty when the backend
-	// reports none — callers must then always re-read. Lets reload skip the
-	// download for files whose version is unchanged since the last List.
+	// Version is an opaque token for the file's content, obtainable without
+	// downloading the bytes (the omni file id on the server backend, which is
+	// immutable per uploaded version). It changes iff the content changes, and
+	// two files with one version have the same bytes. Empty when the backend
+	// reports none — callers must then always re-read. Lets a page set reuse
+	// what is already loaded.
 	Version string
 }
 
