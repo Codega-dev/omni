@@ -1,0 +1,77 @@
+//go:build e2e
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// chatModelAnswer is what the scripted model says once a tool has answered it.
+const chatModelAnswer = "The harbour's pages say so: see [Setup](/guides/setup)."
+
+// chatModel is a model server for the chat plugin that always does the same: it looks
+// for a page with wiki_find_pages, and answers with chatModelAnswer when it has seen
+// what the tool found.
+func chatModel(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Role string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasSuffix(r.URL.Path, "/chat/completions") || len(req.Messages) == 0 {
+			http.Error(w, "no", http.StatusNotFound)
+			return
+		}
+		delta, reason := obj{"content": chatModelAnswer}, "stop"
+		if req.Messages[len(req.Messages)-1].Role != "tool" {
+			delta, reason = obj{"tool_calls": []obj{{"index": 0, "id": "call-1", "type": "function",
+				"function": obj{"name": "wiki_find_pages", "arguments": `{"query":"setup"}`}}}}, "tool_calls"
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, choice := range []obj{{"index": 0, "delta": delta}, {"index": 0, "delta": obj{}, "finish_reason": reason}} {
+			raw, _ := json.Marshal(obj{"choices": []obj{choice}})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// addChat installs the chat plugin on the running server, with chatModel behind it, and
+// lets p use it, as an operator would later in the life of a server.
+func (w *world) addChat(p *person) error {
+	w.t.Helper()
+	build := exec.Command("go", "build", "-o", filepath.Join(w.e2eEnv.dir, "build", "chat"), ".")
+	build.Dir = filepath.Join(w.repo, "plugins", "chat")
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build plugins/chat: %w\n%s", err, out)
+	}
+	copyFile(w.t, filepath.Join(w.repo, "configs", "chat-plugin.ini"), filepath.Join(w.dir, "configs", "chat-plugin.ini"), 0o600)
+	copyFile(w.t, filepath.Join(w.repo, "packaging", "plugins.d", "chat.json"), filepath.Join(w.dir, "plugins.d", "chat.json"), 0o600)
+	writeFiles(w.t, filepath.Join(w.dir, "configs"), map[string]string{"chat-plugin.local.ini": "OMNI_ENDPOINT = " + w.base + "/query\n" +
+		"CHAT_ENDPOINT = " + chatModel(w.t).URL + "\nCHAT_MODEL = scripted\nCHAT_MODELS = scripted=Scripted\n"})
+	w.installPlugin("chat")
+	// omni reads its plugins.d as it starts.
+	w.stop("omni", syscall.SIGTERM)
+	w.startServer()
+	w.answers(w.t, w.rita)
+	w.start("chat")
+	w.approve(w.op, "chat")
+	if err := w.op.post("/plugins/enable", obj{"id": w.plugin(w.op, "chat").ID, "group_id": w.group}, nil, nil); err != nil {
+		return err
+	}
+	var out struct{ GroupRoles []struct{ ID string } }
+	w.graph(`query($g: UUID!) { groupRoles(filter: {groupId: {_eq: $g}, name: {_eq: "chat_user"}}) { id } }`, obj{"g": w.group}, &out)
+	if len(out.GroupRoles) != 1 {
+		return fmt.Errorf("chat_user of the group: %+v", out.GroupRoles)
+	}
+	return w.op.post("/access/add-people", obj{"group_id": w.group, "role_id": out.GroupRoles[0].ID, "entries": []string{p.email}}, nil, nil)
+}

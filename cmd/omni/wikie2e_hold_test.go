@@ -155,6 +155,7 @@ func (w *world) nameOf(p *person) string {
 //	POST /omni/stop            stop omni, as a restart or a crash does
 //	POST /omni/start           start it, and wait until the wiki answers
 //	POST /signin?who=eli       a new key for that person, from a new sign-in
+//	POST /chat?who=eli         install the chat plugin, with a scripted model, for them
 //	POST /push?path=a.md       commit the body to the published branch past omni
 //	POST /app?dir=/built       publish a folder as the web app the server has at "/"
 //	GET  /published?path=a.md  a file of the published branch, from the repository
@@ -219,6 +220,14 @@ func (w *world) holdControl(secret string, jobs chan<- func()) http.Handler {
 			}
 		}
 		return "", fmt.Errorf("nobody is called %q", who)
+	})
+	handle("POST /chat", func(r *http.Request, _ string) (string, error) {
+		for _, p := range w.staff() {
+			if strings.HasPrefix(p.email, r.URL.Query().Get("who")+"@") {
+				return "", w.addChat(p)
+			}
+		}
+		return "", fmt.Errorf("nobody is called %q", r.URL.Query().Get("who"))
 	})
 	handle("POST /push", func(r *http.Request, body string) (string, error) {
 		w.pushPast(r.URL.Query().Get("path"), body)
