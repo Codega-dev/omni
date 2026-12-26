@@ -552,8 +552,9 @@ check sees them. The [`roles.txt`](../../../../plugins/chat/roles.txt)
 template `[chat_user]` carries `invoke chat.models`,
 `invoke chat.turn.start`, `invoke chat.turn.stop`,
 `invoke transcribe`, read, write,
-delete and subscribe on `chatsessions` and `chatmessages`, and
-`subscribe channel:chat.*` for the stream deltas.
+delete and subscribe on `chatsessions` and `chatmessages`,
+`subscribe channel:chat.*` for the stream deltas, and
+`read workflowstates`, by which a client lists the person's conversations.
 
 ## Operator steps
 

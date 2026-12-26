@@ -12,6 +12,9 @@
 # written only by the chat plugin under its own key, and a person
 # holding the grant could mark their own comment as an assistant reply
 # or rewrite cost and model.
+#
+# A client lists the person's conversations by their state (all but the archived),
+# so [chat_user] reads the workflow states too.
 
 [chat_user]
 invoke chat.models
@@ -34,6 +37,7 @@ write chatmessages
 delete chatmessages
 subscribe chatmessages
 read tickets
+read workflowstates
 read conversations
 write conversations
 subscribe conversations

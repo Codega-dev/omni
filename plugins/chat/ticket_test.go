@@ -1199,7 +1199,7 @@ func TestChatUserRoleGrants(t *testing.T) {
 	}
 	want := [][2]string{
 		{"invoke", "handler:chat.conversation.create"},
-		{"read", "tickets"},
+		{"read", "tickets"}, {"read", "workflowstates"},
 		{"read", "conversations"}, {"write", "conversations"}, {"subscribe", "conversations"},
 		{"transition", "conversations"},
 		{"read", "ticketcomments"}, {"write", "ticketcomments"}, {"subscribe", "ticketcomments"},
