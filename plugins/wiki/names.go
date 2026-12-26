@@ -71,9 +71,13 @@ func (s *server) peopleNamed(ctx context.Context, who []string) map[string]strin
 }
 
 // nameIn is the name in names of who, a user id or an email address, and whether
-// they have an account.
+// they have an account. An empty who is nobody, also when names holds an account
+// without an address.
 func nameIn(names map[string]string, who string) (string, bool) {
 	who = strings.TrimSpace(who)
+	if who == "" {
+		return "", false
+	}
 	if n, ok := names[who]; ok {
 		return n, true
 	}

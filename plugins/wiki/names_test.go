@@ -165,6 +165,25 @@ func TestNames_AddressesThatDifferInCase(t *testing.T) {
 	}
 }
 
+// TestNames_NobodyIsNobody: an account without an address is not who a draft
+// without an assignee belongs to, nor who wrote a comment without an author.
+func TestNames_NobodyIsNobody(t *testing.T) {
+	s := &server{}
+	s.signs.people = fakePeople{anaID: {ID: anaID, Name: "Ana"}}
+	names := s.peopleNamed(context.Background(), []string{anaID, ""})
+	for _, who := range []string{"", " "} {
+		if n := nameOr(names, who); n != who {
+			t.Errorf("%q is called %q", who, n)
+		}
+		if n, ok := nameIn(names, who); ok {
+			t.Errorf("%q has an account, named %q", who, n)
+		}
+	}
+	if n := nameOr(names, anaID); n != "Ana" {
+		t.Errorf("Ana is called %q", n)
+	}
+}
+
 // TestGqlPeople proves the lookup sends lists, never null, and takes no more
 // people than it asked about.
 func TestGqlPeople(t *testing.T) {
