@@ -224,3 +224,15 @@ func TestLanguagesOfAPage_Git(t *testing.T) {
 		t.Errorf("a file that is not there changed at %v, %v", at, err)
 	}
 }
+
+func TestPickLanguage(t *testing.T) {
+	l := validate.Languages{Codes: []string{"en_US", "de", "zh-Hans", "zh-Hant"}}
+	for want, code := range map[string]string{
+		"": "en_US", "de": "de", "DE": "de", "en-us": "en_US", "en": "en_US", "de-AT": "de",
+		"zh-hant": "zh-Hant", "fr": "en_US", "fr-CA, fr ,de-CH,en": "de", "zh": "zh-Hans",
+	} {
+		if got := pickLanguage(l, want); got != code {
+			t.Errorf("%q: %q, not %q", want, got, code)
+		}
+	}
+}

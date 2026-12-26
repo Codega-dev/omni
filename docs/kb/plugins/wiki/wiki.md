@@ -614,15 +614,16 @@ language and the rest of this section does not apply.
   language has is a broken link. A page outside the language folders has the language
   its file name ends in, if any.
 - **The menu** (`wiki.tree`) is one language's: `lang`'s, by default and for a language
-  the wiki does not have the first one's. It holds what is in that language's folder,
-  without a node for the folder itself, and beside it the pages outside the language
-  folders that are not another language's. Slugs and paths stay whole (`de/tides`). A
-  page nobody has translated is not in it; a link to it opens the default language's.
-  `root` is the language's front page, else the default language's, else the wiki's
-  own. The answer says which language it is (`lang`) and which there are (`languages:
-  [{ code, name, folder }]`), each named in its own language, with its region only where
-  two would have one name. With `files: true` it is every folder as it is instead, which
-  a client needs to move or delete one.
+  the wiki does not have the first one's. `lang` may be a list, as a browser has it
+  (`de-AT,fr`), and a region the wiki does not have stands for its language. It holds
+  what is in that language's folder, without a node for the folder itself, and beside it
+  the pages outside the language folders that are not another language's. Slugs and
+  paths stay whole (`de/tides`). A page nobody has translated is not in it; a link to it
+  opens the default language's. `root` is the language's front page, else the default
+  language's, else the wiki's own. The answer says which language it is (`lang`) and
+  which there are (`languages: [{ code, name, folder }]`), each named in its own
+  language, with its region only where two would have one name. With `files: true` it is
+  every folder as it is instead, which a client needs to move or delete one.
 - **The same page in another language** (`wiki.languages`) is the one with the same
   address, without language folder and ending: `en/tides.md` is `de/tides-de.md`, and
   `en/guides/_index.md` may be `de/guides.md`.

@@ -73,13 +73,20 @@ func wikiLanguages(l validate.Languages) []wikiLanguage {
 	return out
 }
 
-// pickLanguage is the wiki's code for want, compared without case and with "-" as
-// "_"; the default language's when the wiki has no such language.
+// pickLanguage is the wiki's code for want, a language tag or several with commas
+// between them, the best first (as a browser lists them). Case does not count, and "-"
+// is as good as "_". A language the wiki does not have in that region is found in
+// another ("de-AT" is "de"). When the wiki has none, it is the default language's.
 func pickLanguage(l validate.Languages, want string) string {
 	norm := func(c string) string { return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(c), "-", "_")) }
-	for _, c := range l.Codes {
-		if norm(c) == norm(want) {
-			return c
+	base := func(c string) string { b, _, _ := strings.Cut(norm(c), "_"); return b }
+	for _, w := range strings.Split(want, ",") {
+		for _, same := range []func(string) string{norm, base} {
+			for _, c := range l.Codes {
+				if same(c) == same(w) {
+					return c
+				}
+			}
 		}
 	}
 	if len(l.Codes) == 0 {
