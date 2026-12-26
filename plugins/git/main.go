@@ -31,7 +31,7 @@
 //	git.worktrees.merge   { worktree, delete_after?, author_name?, author_email? } -> MergeResult
 //	git.publish           { worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }
 //	                      -> { status: "published"|"moved"|"trunk_moved"|"conflict", ... } (see gitrepo.PublishResult)
-//	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message}] }
+//	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message, author}] }
 //	git.show              { worktree?, sha, path }      -> { diff }
 //
 // git.commit applies several writes and removes as one commit and one push

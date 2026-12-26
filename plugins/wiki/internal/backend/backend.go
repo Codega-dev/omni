@@ -168,6 +168,7 @@ type HistoryEntry struct {
 	Sha     string
 	Date    string
 	Message string
+	Author  string // the author's name as the commit has it
 	Diff    string
 }
 

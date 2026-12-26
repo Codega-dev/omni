@@ -562,6 +562,7 @@ func (g *GitContentSource) History(ctx context.Context, worktree, path string, l
 			Sha     string `json:"sha"`
 			Date    string `json:"date"`
 			Message string `json:"message"`
+			Author  string `json:"author"`
 		} `json:"history"`
 	}
 	if err := g.call(ctx, "git.log", map[string]any{
@@ -588,7 +589,7 @@ func (g *GitContentSource) History(ctx context.Context, worktree, path string, l
 		} else {
 			diff = shown.Diff
 		}
-		out = append(out, HistoryEntry{Sha: c.Sha, Date: c.Date, Message: c.Message, Diff: diff})
+		out = append(out, HistoryEntry{Sha: c.Sha, Date: c.Date, Message: c.Message, Author: c.Author, Diff: diff})
 	}
 	return out, nil
 }

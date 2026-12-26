@@ -611,11 +611,12 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 		Sha     string `json:"sha"`
 		Date    string `json:"date"`
 		Message string `json:"message"`
+		Author  string `json:"author"`
 		Diff    string `json:"diff"`
 	}
 	rows := make([]row, 0, len(entries))
 	for _, e := range entries {
-		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Diff: e.Diff})
+		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Author: e.Author, Diff: e.Diff})
 	}
 	snap, err := s.pdfSnapshotOf(ctx, "") // the archive is the published branch's
 	if err != nil {

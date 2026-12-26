@@ -67,7 +67,7 @@ func TestGitRepo_History(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 	// Ride the forked draft: both commits land on one branch.
-	if _, err := r.Write(res.Worktree, "docs/hist.md", []byte("v2\n"), "Ada", "ada@x", "Revise hist"); err != nil {
+	if _, err := r.Write(res.Worktree, "docs/hist.md", []byte("v2\n"), "Bo Berg", "bo@x", "Revise hist"); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -88,6 +88,9 @@ func TestGitRepo_History(t *testing.T) {
 	}
 	if log[0].Message != "Revise hist" || log[1].Message != "Add hist" {
 		t.Errorf("order/messages = %+v, want newest first", log)
+	}
+	if log[0].Author != "Bo Berg" || log[1].Author != "Ada" {
+		t.Errorf("authors = %+v", log)
 	}
 	if len(log[0].Sha) != 40 || log[0].Date == "" {
 		t.Errorf("entry missing sha/date: %+v", log[0])

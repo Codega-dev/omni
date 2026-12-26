@@ -10,6 +10,7 @@ type CommitEntry struct {
 	Sha     string `json:"sha"`
 	Date    string `json:"date"`    // RFC3339 author date
 	Message string `json:"message"` // subject line
+	Author  string `json:"author"`  // the author's name as the commit has it
 }
 
 // maxLogEntries caps a single history read; history pages through repeated
@@ -39,7 +40,7 @@ func (r *Repo) Log(worktree, path string, limit int) ([]CommitEntry, error) {
 	}
 	out, err := run(dir, "log",
 		fmt.Sprintf("-n%d", limit),
-		"--pretty=format:%H%x1f%cI%x1f%s%x1e",
+		"--pretty=format:%H%x1f%cI%x1f%an%x1f%s%x1e",
 		"--", path)
 	if err != nil {
 		return nil, err
@@ -50,14 +51,15 @@ func (r *Repo) Log(worktree, path string, limit int) ([]CommitEntry, error) {
 		if rec == "" {
 			continue
 		}
-		fields := strings.SplitN(rec, "\x1f", 3)
-		if len(fields) != 3 {
+		fields := strings.SplitN(rec, "\x1f", 4)
+		if len(fields) != 4 {
 			continue
 		}
 		entries = append(entries, CommitEntry{
 			Sha:     fields[0],
 			Date:    fields[1],
-			Message: fields[2],
+			Author:  fields[2],
+			Message: fields[3],
 		})
 	}
 	if entries == nil {

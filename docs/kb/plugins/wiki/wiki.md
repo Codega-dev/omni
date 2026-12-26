@@ -186,8 +186,10 @@ plugin for storage, with the server authenticating the hop.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.
-- `wiki.history { slug | path, draft? }` — a page's log with diffs, in the
-  draft when `draft` is set.
+- `wiki.history { slug | path, draft? }` — `{ history: [{ sha, date, message, author,
+  diff }], archived }`: a page's log, newest first, in the draft when `draft` is set.
+  `author` is the name the commit has for whoever made the change (`""` from an older
+  git plugin). `archived` lists the PDFs the archive holds of the page.
 - `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, creator_name,
   assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
