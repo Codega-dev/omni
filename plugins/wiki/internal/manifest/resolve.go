@@ -5,14 +5,17 @@ import (
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/pdf"
+	"example.com/omni-plugin-wiki/internal/validate"
 )
 
 // Resolve turns the guide into pdf entries in order. lang chooses a file with
 // a -<lang> suffix when the plain name is absent, and files lists every path in
 // the language folder relative to it.
 //
-// For each path Resolve takes the first match in this order: the path exactly;
-// the path with -<lang> before .md; a file that differs from the first, then
+// A path may start with "/", which is the language folder too: paths are never
+// relative to the guide's own page. For each path Resolve takes the first match in
+// this order: the path exactly; the path with -<lang> before .md, or the same with
+// the underscores of lang as hyphens; a file that differs from the first, then
 // from the second, only by case (strings.EqualFold). If more than one file
 // matches by case, the one that sorts first wins. The entry's Place is the
 // real file name.
@@ -45,24 +48,21 @@ func (m Manifest) Resolve(lang string, files []string) ([]pdf.Entry, []Problem) 
 			})
 			return "", false
 		}
-		if have[p] {
-			return p, true
-		}
-		langPath := ""
-		if lang != "" {
-			langPath = p[:len(p)-3] + "-" + lang + p[len(p)-3:]
-			if have[langPath] {
-				return langPath, true
+		plain := strings.TrimPrefix(p, "/")
+		names := []string{plain}
+		if stem := len(plain) - len(".md"); stem >= 0 {
+			for _, ending := range validate.Endings(lang) {
+				names = append(names, plain[:stem]+ending+plain[stem:])
 			}
 		}
-		for _, f := range sorted {
-			if strings.EqualFold(f, p) {
-				return f, true
+		for _, name := range names {
+			if have[name] {
+				return name, true
 			}
 		}
-		if langPath != "" {
+		for _, name := range names {
 			for _, f := range sorted {
-				if strings.EqualFold(f, langPath) {
+				if strings.EqualFold(f, name) {
 					return f, true
 				}
 			}

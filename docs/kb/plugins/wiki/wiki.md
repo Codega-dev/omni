@@ -56,7 +56,7 @@ plugin for storage, with the server authenticating the hop.
   untouched. `groups_in_use` lists the groups for which at least one page of
   the default branch uses one of the group's keys or aliases, spelled exactly;
   the answer does not vary by draft.
-- `wiki.page { slug | path, draft?, version? }` — `title`, `path`, and three
+- `wiki.page { slug | path | link, from?, draft?, version? }` — `title`, `path`, and three
   views of the file: `body` (the page without front matter), `source` (the
   whole file exactly as stored: BOM, front matter, line endings) and
   `front_matter` (the raw block, `---` delimiters included, or `""`). It also
@@ -66,7 +66,11 @@ plugin for storage, with the server authenticating the hop.
   named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
   `draft` set the file is read from that draft, so a page that exists only in
   the draft is found. With `version` it serves that exact blob (the base of a
-  three-way merge); `path` or `slug` then only label the answer. A page that
+  three-way merge); `path` or `slug` then only label the answer. With `link` it
+  is the page that link leads to when it is written in the page `from` (a path;
+  empty for the root), by the rule `broken_link` checks, so a client can open a
+  link its own lookup does not find: another language's page, or one whose file
+  name ends in its language. The answer's `path` says which page that is. A page that
   does not exist is refused with code `NOT_FOUND` (see
   [Missing pages](#missing-pages)).
 - `wiki.save_many { draft?, draft_name?, message, expect_head?, files, deletes? }`
@@ -135,7 +139,8 @@ plugin for storage, with the server authenticating the hop.
   links and images in document order. Rules:
   - `broken_link` (error: the target names no page or file; relative,
     root-relative, slug, `_index`/`index` folder and percent-encoded forms
-    resolve; external schemes and code are skipped), `broken_anchor` (error: no
+    resolve, and in a wiki with languages the rules of
+    [Languages](#languages); external schemes and code are skipped), `broken_anchor` (error: no
     heading id on the target page, ids as goldmark's auto ids and `{#id}`
     attributes give) and `empty_link` (warning).
   - `broken_image` (error, anchor kind `image`): an image address that names no
@@ -575,7 +580,8 @@ default branch only and print page links in the form `/<slug>`.
   blank line, `Page link: [<title>](/<slug>)`, a blank line, then the page
   body as stored. A slug copied from a link is normalised (spaces, `#fragment`,
   leading `/`, trailing `/`, trailing `.md` are stripped); a folder link
-  (`setup`) reads `setup/_index`. Hidden pages are readable. An unknown slug is
+  (`setup`) reads `setup/_index`, and a page of a wiki with
+  [languages](#languages) is found without its language folder or ending. Hidden pages are readable. An unknown slug is
   an error.
 - `wiki.search { query (required), k?, mode? }` — search the wiki's indexed
   pages with the search plugin's hybrid retrieval, over the wiki repository

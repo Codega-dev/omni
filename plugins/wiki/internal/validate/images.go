@@ -151,6 +151,7 @@ type pathSet func(string) bool
 func (h pathSet) has(p string) bool           { return h(p) }
 func (h pathSet) foldMatches(string) []string { return nil }
 func (h pathSet) byName(string) []string      { return nil }
+func (h pathSet) languages() Languages        { return Languages{} }
 
 // indexComponent is the index of sub in s where it starts a path component, or
 // -1: "dm-images/x" does not hold "images/".

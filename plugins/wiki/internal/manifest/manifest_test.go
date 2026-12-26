@@ -107,6 +107,26 @@ routes/night.md
 			wantEntries: []pdf.Entry{{Level: 1, Place: "Docking.md"}},
 		},
 		{
+			name:  "a leading slash is the language folder",
+			src:   "# Harbour\n$/intro.md\n/routes/night.md\n/docking.md\n/Tides.md\n/gone.md\n",
+			lang:  "de",
+			files: []string{"intro.md", "routes/night.md", "docking-de.md", "tides.md"},
+			wantEntries: []pdf.Entry{
+				{Level: 1, Section: "Harbour", Intro: "intro.md"},
+				{Level: 2, Place: "routes/night.md"},
+				{Level: 2, Place: "docking-de.md"},
+				{Level: 2, Place: "tides.md"},
+			},
+			wantResolved: []string{"6:not_found:/gone.md"},
+		},
+		{
+			name:        "a region's ending with a hyphen",
+			src:         "docking.md\n",
+			lang:        "pt_BR",
+			files:       []string{"docking-pt-BR.md"},
+			wantEntries: []pdf.Entry{{Level: 1, Place: "docking-pt-BR.md"}},
+		},
+		{
 			name:         "not_markdown and not_found skip with line",
 			src:          "timetable.txt\nmissing.md\n",
 			wantResolved: []string{"1:not_markdown:timetable.txt", "2:not_found:missing.md"},

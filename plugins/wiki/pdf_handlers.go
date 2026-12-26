@@ -38,6 +38,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/manifest"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
+	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
@@ -538,8 +539,9 @@ func (s *server) pdfFolder(ctx context.Context, snap *pdfSnapshot, sel *pdfSelec
 	return nil
 }
 
-// pdfGuide reads the guide on page g. A page the guide names that does not
-// exist is left out.
+// pdfGuide reads the guide on page g. Its paths are relative to the language
+// folder it is in; a guide in none is read in the language asked for, else in the
+// default one. A page the guide names that does not exist is left out.
 func (s *server) pdfGuide(ctx context.Context, snap *pdfSnapshot, sel *pdfSelection, g *wikitree.Page, lang string) error {
 	raw, err := snap.read(ctx, sel.head)
 	if err != nil {
@@ -548,6 +550,13 @@ func (s *server) pdfGuide(ctx context.Context, snap *pdfSnapshot, sel *pdfSelect
 	sel.partialAllowed, _ = pdfFrontMatter(raw)
 
 	root, pathLang := s.languageFolder(sel.head)
+	if langs := languagesOf(s.scope); root == "" && len(langs.Codes) > 0 {
+		code := langs.Codes[0]
+		if lang != "" {
+			code = lang
+		}
+		root, pathLang = langs.Folder(path.Join(langs.Dir, code) + "/")
+	}
 	sel.root = root
 	if lang == "" {
 		lang = pathLang
@@ -584,22 +593,18 @@ func (s *server) pdfGuide(ctx context.Context, snap *pdfSnapshot, sel *pdfSelect
 // languageFolder is the configured language folder file is in and its
 // language code, both "" when it is in none.
 func (s *server) languageFolder(file string) (folder, lang string) {
-	dir := strings.Trim(s.scope.ContentDir, "/")
+	return languagesOf(s.scope).Folder(file)
+}
+
+// languagesOf is what the configured language folders mean for links.
+//
+// **Ensures:** the default language is the first code.
+func languagesOf(sc sign.Scope) validate.Languages {
+	dir := strings.Trim(sc.ContentDir, "/")
 	if dir == "." {
 		dir = ""
 	}
-	rest := file
-	if dir != "" {
-		var ok bool
-		if rest, ok = strings.CutPrefix(file, dir+"/"); !ok {
-			return "", ""
-		}
-	}
-	first, _, ok := strings.Cut(rest, "/")
-	if !ok || !slices.ContainsFunc(s.scope.Languages, func(l string) bool { return strings.EqualFold(l, first) }) {
-		return "", ""
-	}
-	return path.Join(dir, first), first
+	return validate.Languages{Dir: dir, Codes: sc.Languages}
 }
 
 // pdfTitle is a page's front-matter title, else its first heading, else its

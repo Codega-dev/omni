@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -148,16 +149,14 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 	requested := strings.TrimSuffix(path, ".md")
 
 	s.mu.RLock()
-	p := s.pages[requested]
+	pages := s.pages
 	s.mu.RUnlock()
-
+	p := pages[requested]
 	if p == nil {
-		folderKey := requested + "/_index"
-		s.mu.RLock()
-		p = s.pages[folderKey]
-		s.mu.RUnlock()
-		if p != nil {
-			requested = folderKey
+		// As a link from the root: a folder's page, or one named without its
+		// language.
+		if file, err := s.linkedPage(ctx, "", "", "/"+url.PathEscape(requested)); err == nil {
+			p = pages[strings.TrimSuffix(file, ".md")]
 		}
 	}
 	if p == nil {

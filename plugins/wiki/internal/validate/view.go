@@ -58,6 +58,7 @@ type Snapshot struct {
 	Worktree, Head string
 
 	schema *Schema
+	langs  Languages
 	base   map[string][]string // lowercased base name -> non-page paths
 
 	files   map[string]string // path -> blob id
@@ -72,6 +73,7 @@ func (s *Snapshot) foldMatches(p string) []string {
 	return s.fold[strings.ToLower(p)]
 }
 func (s *Snapshot) byName(name string) []string { return s.base[name] }
+func (s *Snapshot) languages() Languages        { return s.langs }
 
 // Files lists the tree's paths with their blob ids.
 func (s *Snapshot) Files() map[string]string { return s.files }
@@ -84,6 +86,7 @@ func (s *Snapshot) Files() map[string]string { return s.files }
 type Engine struct {
 	src    Source
 	schema *Schema
+	langs  Languages
 
 	mu     sync.Mutex
 	parsed map[string]*Parsed
@@ -105,6 +108,11 @@ type Option func(*Engine)
 // held to schema. Without it only the link and image rules run.
 func WithSchema(s Schema) Option {
 	return func(e *Engine) { e.schema = &s }
+}
+
+// WithLanguages has links found the way a wiki with these languages means them.
+func WithLanguages(l Languages) Option {
+	return func(e *Engine) { e.langs = l }
 }
 
 // NewEngine returns an engine reading trees from src.
@@ -220,6 +228,7 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		parsed:  map[string]*Parsed{},
 		inbound: map[string][]Ref{},
 		schema:  e.schema,
+		langs:   e.langs,
 		base:    map[string][]string{},
 	}
 	for _, f := range l.Files {
@@ -293,6 +302,25 @@ func linkedFile(fs fileSet, from, target string) (file string, named bool) {
 	}
 	return resolve(fs, from, target).File, true
 }
+
+// ResolveLink is where a link written in the page at from leads in a tree, for
+// callers outside the rules. has reports whether the tree holds a file.
+//
+// **Ensures:** named is false for a link that names no file of the wiki (another
+// site, any scheme, only a #anchor); otherwise file is what it leads to, "" when
+// the tree holds none. It is the answer the broken_link rule uses, so a link that
+// opens is a link that passes, and the other way round.
+func ResolveLink(l Languages, has func(path string) bool, from, target string) (file string, named bool) {
+	return linkedFile(langSet{has, l}, from, target)
+}
+
+// langSet is a pathSet of a wiki with languages.
+type langSet struct {
+	pathSet
+	l Languages
+}
+
+func (s langSet) languages() Languages { return s.l }
 
 // linkedImage resolves an image that names a file; see linkedFile.
 func linkedImage(fs fileSet, from, target string) (file string, named bool) {
@@ -377,6 +405,8 @@ func (v *View) has(p string) bool {
 	}
 	return !v.removed[p] && v.snap.has(p)
 }
+
+func (v *View) languages() Languages { return v.snap.langs }
 
 func (v *View) byName(name string) []string {
 	seen := map[string]bool{}

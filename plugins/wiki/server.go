@@ -378,18 +378,32 @@ func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
 // slug (`guides/setup`); with draft set it is read from that draft's worktree,
 // so a page that exists only in the draft is found. With version it serves
 // that exact blob instead (the base of a three-way merge); path or slug then
-// only label the answer.
+// only label the answer. With link it is the page that link leads to, as written
+// in the page at from, by the rule the link check uses (validate.ResolveLink);
+// path in the answer says which page that is.
 func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug    string `json:"slug"`
 		Path    string `json:"path"`
 		Draft   string `json:"draft"`
 		Version string `json:"version"`
+		Link    string `json:"link"`
+		From    string `json:"from"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
 	draft := strings.TrimSpace(req.Draft)
+	if req.Link != "" {
+		if strings.TrimSpace(req.Slug+req.Path+req.Version) != "" {
+			return nil, errors.New("wiki: a link names the page by itself: send no slug, path or version with it")
+		}
+		file, err := s.linkedPage(ctx, draft, req.From, req.Link)
+		if err != nil {
+			return nil, err
+		}
+		req.Path = file
+	}
 	named := strings.TrimSpace(req.Slug) != "" || strings.TrimSpace(req.Path) != ""
 	var path string
 	if named {
@@ -456,6 +470,51 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	return json.Marshal(resp)
+}
+
+// linkedPage is the page a link written in the page at from leads to, in the
+// published pages or a draft.
+//
+// **On a link that leads to no page:** NOT_FOUND.
+func (s *server) linkedPage(ctx context.Context, draft, from, link string) (string, error) {
+	from = strings.TrimSpace(from)
+	if from != "" {
+		if err := checkRelPath(from); err != nil {
+			return "", err
+		}
+	}
+	var has func(string) bool
+	if draft == "" {
+		if !s.isLoaded() {
+			return "", s.waitingErr()
+		}
+		s.mu.RLock()
+		pages := s.pages
+		s.mu.RUnlock()
+		has = func(p string) bool {
+			slug, ok := strings.CutSuffix(p, ".md")
+			return ok && pages[slug] != nil
+		}
+	} else {
+		store, err := s.draftSource(draft)
+		if err != nil {
+			return "", err
+		}
+		files, err := store.List(ctx)
+		if err != nil {
+			return "", fmt.Errorf("wiki: list draft %s: %w", draft, err)
+		}
+		paths := make(map[string]bool, len(files))
+		for _, f := range files {
+			paths[f.Path] = true
+		}
+		has = func(p string) bool { return paths[p] }
+	}
+	file, _ := validate.ResolveLink(languagesOf(s.scope), has, from, strings.TrimSpace(link))
+	if file == "" {
+		return "", pageNotFound("wiki: no page at %s", link)
+	}
+	return file, nil
 }
 
 func (s *server) refresh(_ context.Context, _ []byte) ([]byte, error) {

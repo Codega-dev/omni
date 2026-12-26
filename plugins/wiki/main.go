@@ -237,7 +237,7 @@ func main() {
 	srv.publish = p.Publish
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
-		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()))
+		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)))
 		mail, err := newCommsMailer(p.Client)
 		if err != nil {
 			log.Fatalf("wiki plugin: %v", err)

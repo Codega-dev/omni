@@ -37,6 +37,8 @@ type fileSet interface {
 	// byName lists the existing non-page files whose base name, lowercased,
 	// is name.
 	byName(name string) []string
+	// languages is how the wiki keeps its languages.
+	languages() Languages
 }
 
 // resolution is where a link target leads.
@@ -81,6 +83,10 @@ func candidates(p string) []string {
 
 // resolve finds the file the link target (in file from) names.
 //
+// In a wiki with languages the page's own decides where a link that starts with
+// "/" leads, and file names may end in theirs: see Languages.places and
+// Languages.files.
+//
 // **Requires:** target has a non-empty path part and is not external.
 // **Ensures:** an exact match wins; otherwise File is "" and Fixes lists the
 // unambiguous repairs: a unique case-only correction, or a leading "/" on a
@@ -99,27 +105,37 @@ func resolve(fs fileSet, from, target string) resolution {
 	if !ok {
 		return resolution{}
 	}
-	for _, c := range candidates(p) {
-		if fs.has(c) {
-			return resolution{File: c}
+	lang := fs.languages()
+	find := func(places []string) string {
+		for _, at := range places {
+			for _, c := range lang.files(from, at) {
+				if fs.has(c) {
+					return c
+				}
+			}
 		}
+		return ""
+	}
+	places := lang.places(from, p, strings.HasPrefix(decoded, "/"))
+	if file := find(places); file != "" {
+		return resolution{File: file}
 	}
 	var res resolution
 	// A relative path of several segments that resolves from the root only.
 	if !strings.HasPrefix(written, "/") && strings.Contains(strings.Trim(written, "/"), "/") {
 		if rp, ok := join("", "/"+decoded); ok {
-			for _, c := range candidates(rp) {
-				if fs.has(c) {
-					res.Fixes = append(res.Fixes, Fix{Label: "Change to /" + strings.TrimPrefix(written, "/"), Replace: "/" + written + suffix})
-					break
-				}
+			if find(lang.places(from, rp, true)) != "" {
+				res.Fixes = append(res.Fixes, Fix{Label: "Change to /" + strings.TrimPrefix(written, "/"), Replace: "/" + written + suffix})
 			}
 		}
 	}
 	// A path that differs only in letter case.
 	if len(res.Fixes) == 0 && !strings.Contains(written, "%") {
-		if fix, ok := caseFixIn(fs, p, written, suffixes); ok {
-			res.Fixes = append(res.Fixes, Fix{Label: "Change to " + fix, Replace: fix + suffix})
+		for _, at := range places {
+			if fix, ok := caseFixIn(fs, at, written, suffixes); ok {
+				res.Fixes = append(res.Fixes, Fix{Label: "Change to " + fix, Replace: fix + suffix})
+				break
+			}
 		}
 	}
 	return res
