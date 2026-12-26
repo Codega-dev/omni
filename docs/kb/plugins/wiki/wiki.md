@@ -841,7 +841,7 @@ there: name two signers, and replace a person before their account goes.
 
 ### The signatures view
 
-`pages/signatures.glimmer.go` is served by `wiki.views.describe` as kind
+`pages/signatures.glimmer.go` is built into the plugin and served by `wiki.views.describe` as kind
 `signatures`. It is one push-only row: the host pushes the whole
 `wiki.signatures.state` answer for a draft, or the `wiki.signatures.history`
 answer for a page, with `id` set to the draft or the path. Both answers carry
@@ -1084,7 +1084,9 @@ approve its request straight away.
 
 What this plugin may touch is declared in
 [`plugins/wiki/permissions.txt`](../../../../plugins/wiki/permissions.txt):
-one `<action> <resource>` grant per line, announced at registration and recorded as `declared_permissions`, materialised when an operator approves the AccessRequests ticket the server files (see [Plugins](../../plugins.md) (Permissions)).
+one `<action> <resource>` grant per line. It is built into the program, as are
+`roles.txt`, `wiki.dsl` and the screens in `pages/`, so the package installs the
+program alone. It is announced at registration and recorded as `declared_permissions`, materialised when an operator approves the AccessRequests ticket the server files (see [Plugins](../../plugins.md) (Permissions)).
 
 ## See also
 

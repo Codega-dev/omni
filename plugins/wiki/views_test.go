@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,6 +98,51 @@ func TestShippedViews_ValidateGoSource(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Error("no .glimmer.go views found to validate")
+	}
+}
+
+// TestShippedViews_ServedWithNoFiles proves an installed plugin serves its
+// screens: its package installs the binary alone, so there is no pages folder in
+// the working directory nor beside it.
+func TestShippedViews_ServedWithNoFiles(t *testing.T) {
+	want := map[string]string{}
+	files, err := filepath.Glob(filepath.Join("pages", "*.glimmer.go"))
+	if err != nil || len(files) < 3 {
+		t.Fatalf("%d views in pages, %v", len(files), err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind, _ := plugin.ViewFileKind(filepath.Base(f))
+		want[kind] = string(raw)
+	}
+	served := func() map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		for _, v := range loadViews() {
+			if reasons := plugin.ValidateGoSource(v.Kind, []byte(v.Source)); len(reasons) > 0 {
+				t.Errorf("%s: %s", v.Kind, strings.Join(reasons, "; "))
+			}
+			got[v.Kind] = v.Source
+		}
+		return got
+	}
+
+	t.Chdir(t.TempDir())
+	if dir := viewsDir(); dir != "" {
+		t.Fatalf("there is a views folder: %s", dir)
+	}
+	if got := served(); !maps.Equal(got, want) {
+		t.Errorf("served %v", slices.Sorted(maps.Keys(got)))
+	}
+	// A folder with no view in it is nobody's edit of these.
+	if err := os.Mkdir("pages", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := served(); !maps.Equal(got, want) {
+		t.Errorf("served %v beside an empty folder", slices.Sorted(maps.Keys(got)))
 	}
 }
 

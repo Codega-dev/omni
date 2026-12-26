@@ -946,7 +946,7 @@ func testUpgrade(t *testing.T, e *e2eEnv) {
 
 	o.step("upgrade: install the new wiki plugin and restart it")
 	in.stop("wiki", syscall.SIGTERM)
-	in.installPlugin("wiki", filepath.Join(e.repo, "plugins", "wiki"))
+	in.installPlugin("wiki")
 	in.start("wiki")
 	in.eventually("the new wiki plugin announces itself", 60*time.Second, func() error {
 		if row := o.plugin(o.op, "wiki"); !row.Connected || !strings.Contains(row.ProposedSchema, "wiki.changed") {

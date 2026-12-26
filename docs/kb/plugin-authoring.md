@@ -122,6 +122,11 @@ registration. It exists so the manifest stays a data file the checker
 can rewrite, never a literal in Go. (`LoadPermissions` reads one named
 file; `PermissionsFromDir` is the startup form.)
 
+The files must be there at run time, and an RPM that installs the program alone does
+not bring them: the plugin then announces no grants, no roles and no views, without an
+error. Build them in, as the wiki plugin does (`//go:embed permissions.txt`, then
+`plugin.ParsePermissions` and `plugin.ParseRoles`), or install them beside the program.
+
 ```go
 p.SetRoles(roles) // from plugin.RolesFromDir("")
 ```
@@ -246,6 +251,8 @@ is the worked example. The file rules (see
 - One describe handler named `<name>.views.describe` (for example
   `git.views.describe`), built with `ServeViewsDescribe` over files
   loaded with `LoadViewsFromDir` and answered fresh per call.
+  Embed the files as well and serve those when there is no folder
+  (`shippedViews` in `plugins/wiki/views.go`): an installed plugin has none.
   `roles.txt` grants it like any handler (`invoke git.views.describe`),
   and tenant templates wildcard it with the handler prefix
   (`invoke git.*`).

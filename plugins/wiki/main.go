@@ -81,9 +81,9 @@
 // what it answers has changed (events.go).
 //
 // Card and page views (drafts, history, signatures) are <kind>.glimmer.go files
-// beside the plugin (pages/) — real glimmer files garnish designs and
-// parses — loaded directly by garnish's folder loader and served over
-// wiki.views.describe elsewhere.
+// (pages/) — real glimmer files garnish designs and parses — loaded directly by
+// garnish's folder loader and served over wiki.views.describe elsewhere. They are
+// built into the binary, which is all the package installs.
 //
 // What a handler can do is what the store declares (backend.Capability,
 // logged at startup). Saves and drafts need the git backend's; on the server
@@ -143,6 +143,31 @@ import (
 //go:embed wiki.dsl
 var vocabulary string
 
+// The plugin's manifest: what it asks to be granted, and the roles a tenant gets.
+// They are built in, like the fragment, because the package installs the binary
+// alone. Without them an installed wiki would ask for nothing and offer no role.
+var (
+	//go:embed permissions.txt
+	permissionsTxt []byte
+	//go:embed roles.txt
+	rolesTxt []byte
+)
+
+// announceManifest puts the manifest on p, to be announced when it registers.
+func announceManifest(p *plugin.Plugin) error {
+	grants, err := plugin.ParsePermissions(permissionsTxt)
+	if err != nil {
+		return fmt.Errorf("permissions.txt: %w", err)
+	}
+	roles, err := plugin.ParseRoles(rolesTxt)
+	if err != nil {
+		return fmt.Errorf("roles.txt: %w", err)
+	}
+	p.Permissions = grants
+	p.SetRoles(roles)
+	return nil
+}
+
 func main() {
 	// A render child draws one document and reads no configuration.
 	if len(os.Args) == 2 && os.Args[1] == pdf.ChildCommand {
@@ -168,23 +193,14 @@ func main() {
 		log.Fatalf("wiki plugin: %v", err)
 	}
 	p.Name = "wiki"
-	// Declared manifest (permissions.txt beside the binary or module root):
-	// what this plugin needs beyond its own fragment tables. Announced at
-	// registration and recorded on the Plugins row; an operator approves
-	// it through an AccessRequests ticket.
-	if grants, err := plugin.PermissionsFromDir(""); err != nil {
-		log.Printf("wiki plugin: permissions: %v", err)
-	} else {
-		p.Permissions = grants
-	}
-	// Role templates (roles.txt beside the binary or module root): the
-	// tenant roles instantiated per group when the operator enables the
-	// module for it. Announced at registration and recorded as
-	// declared_roles; never instantiated at root.
-	if roles, err := plugin.RolesFromDir(""); err != nil {
-		log.Printf("wiki plugin: roles: %v", err)
-	} else {
-		p.SetRoles(roles)
+	// Declared manifest: permissions.txt is what this plugin needs beyond its
+	// own fragment tables. Announced at registration and recorded on the
+	// Plugins row; an operator approves it through an AccessRequests ticket.
+	// roles.txt holds the tenant roles instantiated per group when the operator
+	// enables the module for it, recorded as declared_roles; never instantiated
+	// at root.
+	if err := announceManifest(p); err != nil {
+		log.Printf("wiki plugin: %v", err)
 	}
 	p.HandlerMode = plugin.ModeExclusive
 	p.Schema = vocabulary

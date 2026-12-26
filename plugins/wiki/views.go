@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"embed"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,12 +16,17 @@ import (
 // glimmer files. Each kind is a <kind>.glimmer.go file in pages/ (cards/
 // holds future repeatable units) — the same compilable-Go configuration
 // garnish designs (Build + data vars, parsed with go/ast, never
-// executed). Files are read from disk on every describe (edit the file,
-// refresh the view - no rebuild). The views directory resolves
+// executed). In development files are read from disk on every describe (edit
+// the file, refresh the view - no rebuild). The views directory resolves
 // ./cards and ./pages under the working directory,
-// then cards and pages beside the plugin binary. A missing directory
-// serves nothing - garnish renders its base view instead of rendering
-// wrong.
+// then cards and pages beside the plugin binary. Without one, as in an
+// installed package, the files built into the binary are served.
+
+// shippedPages are the views this binary was built with: its package installs
+// the binary and no files beside it.
+//
+//go:embed pages/*.glimmer.go
+var shippedPages embed.FS
 
 // **invariant:** .glimmer.go files carry //go:build ignore so the plugin
 // binary never compiles them — they are configuration garnish parses,
@@ -48,24 +55,45 @@ func isDir(path string) bool {
 	return err == nil && st.IsDir()
 }
 
-// loadViews reads every served kind's file and returns the valid ones.
-// Invalid files are skipped with a log line rather than served broken.
+// loadViews reads every served kind's file and returns the valid ones: those of
+// viewsDir, else the shipped ones. Invalid files are skipped with a log line
+// rather than served broken.
 func loadViews() []plugin.View {
-	dir := viewsDir()
-	if dir == "" {
-		return nil
+	if dir := viewsDir(); dir != "" {
+		views, rejected := plugin.LoadViewsFromDir(dir)
+		for kind, reasons := range rejected {
+			log.Printf("wiki plugin: %s invalid: %s", kind, strings.Join(reasons, "; "))
+		}
+		if len(views) > 0 {
+			return views
+		}
 	}
-	views, rejected := plugin.LoadViewsFromDir(dir)
-	for kind, reasons := range rejected {
-		log.Printf("wiki plugin: %s invalid: %s", kind, strings.Join(reasons, "; "))
+	return shippedViews()
+}
+
+// shippedViews are the views in shippedPages, by kind. That all of them are
+// valid is TestShippedViews_ServedWithNoFiles's to say.
+func shippedViews() []plugin.View {
+	entries, err := fs.ReadDir(shippedPages, "pages")
+	if err != nil {
+		log.Printf("wiki plugin: shipped views: %v", err)
+	}
+	var views []plugin.View
+	for _, e := range entries {
+		kind, ok := plugin.ViewFileKind(e.Name())
+		raw, err := fs.ReadFile(shippedPages, "pages/"+e.Name())
+		if !ok || err != nil {
+			log.Printf("wiki plugin: shipped view %s: %v", e.Name(), err)
+			continue
+		}
+		views = append(views, plugin.View{Kind: kind, Source: string(raw)})
 	}
 	return views
 }
 
 // viewsDescribe answers "wiki.views.describe" with the valid served
 // sources, loaded fresh per call. View stays empty: the dialogs push rows
-// and never fetch. A missing directory serves an empty envelope, never
-// an error — garnish renders its base view instead of failing.
+// and never fetch. It is never an error.
 func viewsDescribe(ctx context.Context, body []byte) ([]byte, error) {
 	return plugin.ServeViewsDescribe(loadViews())(ctx, body)
 }

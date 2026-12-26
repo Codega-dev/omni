@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -388,7 +389,7 @@ func (e *e2eEnv) newInstall(t *testing.T, pages map[string]string) *install {
 	}
 	for _, p := range []string{"auth", "git", "wiki"} {
 		copyFile(t, filepath.Join(e.repo, "packaging", "plugins.d", p+".json"), filepath.Join(in.dir, "plugins.d", p+".json"), 0o600)
-		in.installPlugin(p, filepath.Join(e.repo, "plugins", p))
+		in.installPlugin(p)
 	}
 
 	in.origin = filepath.Join(in.dir, "origin.git")
@@ -426,12 +427,17 @@ func (e *e2eEnv) newInstall(t *testing.T, pages map[string]string) *install {
 	return in
 }
 
-// installPlugin puts a plugin's program where it runs from, with the manifests
-// its package installs beside it, taken from data.
-func (in *install) installPlugin(name, data string) {
+// installPlugin puts a plugin's program where it runs from. Of the wiki that is
+// all, as in its package. The others read their manifests from beside their
+// program, where no package puts them yet: they are copied from the checkout.
+func (in *install) installPlugin(name string) {
 	in.t.Helper()
 	dir := filepath.Join(in.dir, "bin", name)
 	copyFile(in.t, filepath.Join(in.e2eEnv.dir, "build", name), filepath.Join(dir, name), 0o755)
+	if name == "wiki" {
+		return
+	}
+	data := filepath.Join(in.repo, "plugins", name)
 	for _, f := range []string{"permissions.txt", "roles.txt"} {
 		if _, err := os.Stat(filepath.Join(data, f)); err == nil {
 			copyFile(in.t, filepath.Join(data, f), filepath.Join(dir, f), 0o600)
@@ -439,8 +445,8 @@ func (in *install) installPlugin(name, data string) {
 	}
 }
 
-// buildBefore puts an older wiki plugin in place: today's program announcing the
-// fragment, grants and roles in testdata/wikie2e/before.
+// buildBefore puts an older wiki plugin in place: today's program with the
+// fragment, grants and roles built in that are in testdata/wikie2e/before.
 func (in *install) buildBefore() {
 	in.t.Helper()
 	before, err := filepath.Abs(filepath.Join("testdata", "wikie2e", "before"))
@@ -448,9 +454,16 @@ func (in *install) buildBefore() {
 		in.t.Fatal(err)
 	}
 	src := filepath.Join(in.repo, "plugins", "wiki")
-	in.installPlugin("wiki", before)
+	replace := map[string]string{}
+	for _, f := range []string{"wiki.dsl", "permissions.txt", "roles.txt"} {
+		replace[filepath.Join(src, f)] = filepath.Join(before, f)
+	}
+	raw, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		in.t.Fatal(err)
+	}
 	overlay := filepath.Join(in.dir, "before.json")
-	writeFiles(in.t, in.dir, map[string]string{"before.json": fmt.Sprintf(`{"Replace": {%q: %q}}`, filepath.Join(src, "wiki.dsl"), filepath.Join(before, "wiki.dsl"))})
+	writeFiles(in.t, in.dir, map[string]string{"before.json": string(raw)})
 	cmd := exec.Command("go", "build", "-overlay", overlay, "-o", filepath.Join(in.dir, "bin", "wiki", "wiki"), ".")
 	cmd.Dir = src
 	if out, err := cmd.CombinedOutput(); err != nil {

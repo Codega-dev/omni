@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -68,14 +67,6 @@ func TestWikiE2EHold(t *testing.T) {
 	parent := os.Getppid()
 
 	in := newE2EEnv(t).newInstall(t, harbour())
-	// The plugin's own screens, which it reads from beside its program.
-	screens, err := filepath.Glob(filepath.Join(in.repo, "plugins", "wiki", "pages", "*.glimmer.go"))
-	if err != nil || len(screens) == 0 {
-		t.Fatalf("no screens of the wiki plugin: %v", err)
-	}
-	for _, f := range screens {
-		copyFile(t, f, filepath.Join(in.dir, "bin", "wiki", "pages", filepath.Base(f)), 0o600)
-	}
 	o := operate(t, in)
 	o.newGroup("Harbour")
 	o.enable()

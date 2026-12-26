@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -262,5 +263,26 @@ func TestCanPublish(t *testing.T) {
 	out := callHandler(t, (&server{}).canPublish, map[string]any{})
 	if string(out) != `{"publisher":true}` {
 		t.Fatalf("out = %s", out)
+	}
+}
+
+// TestManifest_NeedsNoFiles proves the plugin announces its whole manifest from
+// the binary alone, as an installed package has it.
+func TestManifest_NeedsNoFiles(t *testing.T) {
+	grants, err := plugin.LoadPermissions("permissions.txt")
+	if err != nil || len(grants) == 0 {
+		t.Fatalf("%d grants, %v", len(grants), err)
+	}
+	roles, err := plugin.LoadRoles("roles.txt")
+	if err != nil || len(roles) == 0 {
+		t.Fatalf("%d roles, %v", len(roles), err)
+	}
+	t.Chdir(t.TempDir())
+	var p plugin.Plugin
+	if err := announceManifest(&p); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.Permissions, grants) || !reflect.DeepEqual(p.Roles, roles) {
+		t.Errorf("announces %d grants and %d roles, want %d and %d", len(p.Permissions), len(p.Roles), len(grants), len(roles))
 	}
 }

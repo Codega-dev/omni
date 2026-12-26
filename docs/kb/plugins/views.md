@@ -35,7 +35,7 @@ at runtime. That is what makes serving Go safe.
 | | Development | Runtime |
 |---|---|---|
 | Where | garnish + plugin files on one machine | operator GUI, possibly wasm with no filesystem |
-| How | folder loader reads `cards/` and `pages/` directly (`ViewDirs`: one dir per plugin — omni, mci, any roster plugin garnish is made aware of) | garnish calls `"<name>.views.describe"`; plugin `ReadFile`s and returns `source` |
+| How | folder loader reads `cards/` and `pages/` directly (`ViewDirs`: one dir per plugin — omni, mci, any roster plugin garnish is made aware of) | garnish calls `"<name>.views.describe"`; plugin returns `source`: the files of its folder, or the ones built into it when it has none, as in an installed package (the wiki does so) |
 | Parse | `goread.Parse(path)` | `goread.ParseSource(name, bytes)` |
 | Edit | designer rewrites `Build()` in place, preserves the rest | read-only; edits happen on disk, refresh picks them up |
 
