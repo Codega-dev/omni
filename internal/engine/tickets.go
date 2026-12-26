@@ -641,6 +641,12 @@ func (b *schemaBuilder) updateTicketField(k TicketKind, obj *graphql.Object, inp
 					// drop it from the row UPDATE so the two don't race.
 					delete(anchorVals, "path")
 				}
+				if touch := map[string]any{"id": id}; len(anchorVals) == 0 && len(extVals) > 0 && bumpsUpdatedAt(k.Anchor, touch) {
+					// Only the kind's own columns change. The ticket's
+					// updated_at lives on the anchor, so the anchor is
+					// written too: its id onto itself, for the bump.
+					anchorVals = touch
+				}
 				if len(anchorVals) > 0 {
 					r, err := updateTicketAnchorRowIfUnassigned(p.Context, b.s, ds, k.Anchor, id, anchorVals, []string{"id"}, checked, edge, hasChecked, ifUnassigned)
 					if err != nil {

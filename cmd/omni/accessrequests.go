@@ -106,7 +106,7 @@ func (s *pluginStore) moveRequestState(ctx context.Context, r *accessRequest, to
 		return err
 	}
 	_, err = s.pool.Exec(ctx,
-		`UPDATE tickets SET state_id = $2::uuid WHERE id = $1::uuid`, r.id, id)
+		`UPDATE tickets SET state_id = $2::uuid, updated_at = now() WHERE id = $1::uuid`, r.id, id)
 	return err
 }
 

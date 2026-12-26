@@ -178,7 +178,7 @@ directives:
 
 | Directive | Meaning |
 |---|---|
-| `@timestamps` | the parser adds `created_at` / `updated_at` (both `timestamptz default(now())`) |
+| `@timestamps` | the parser adds `created_at` / `updated_at` (both `timestamptz default(now())`); every update moves `updated_at` |
 | `@scoped` | rows belong to a group; requires a `group_id` foreign key. Default-deny access control. |
 | `@audit` | mutations are written to the audit log |
 | `@permissions(read: ROLE, write: ROLE)` | default read/write roles; both required |
