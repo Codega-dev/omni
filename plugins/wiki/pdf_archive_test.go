@@ -447,6 +447,7 @@ func TestArchivedDownload(t *testing.T) {
 		if err := call(asPassenger("crew"), a.s.pdf, req, &reply); err != nil {
 			t.Fatal(err)
 		}
+		checkPDFLink(t, &reply)
 		return reply, string(a.pdfs.data[reply.FileID])
 	}
 	draws := len(a.drawn)

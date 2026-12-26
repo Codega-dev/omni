@@ -3,7 +3,9 @@ package main
 // wiki.pdf and wiki.pdf.outline: a page, a folder or a guide as a PDF.
 //
 // A guide's PDF is larger than a plugin reply may be, so the document is
-// always stored in the caller's group's file storage and answered by id.
+// always stored in the caller's group's file storage and answered by id, with a
+// short link to its bytes: who may read a page may have its PDF, and needs no
+// grant on Files for it (as with images, image_handlers.go).
 
 import (
 	"bytes"
@@ -49,6 +51,7 @@ var (
 	errPDFFailed   = errors.New("wiki: could not make the PDF")
 	errPDFExclude  = errors.New("wiki: exclude needs a guide whose page has partial: true")
 	errPDFEmpty    = errors.New("wiki: there is nothing to print")
+	errPDFNoGroup  = errors.New("wiki: you are in no group, so there is nowhere to keep the PDF")
 )
 
 // pdfFailed logs why and answers errPDFFailed.
@@ -67,7 +70,11 @@ type pdfTarget struct {
 }
 
 type pdfReply struct {
-	FileID  string   `json:"file_id"`
+	FileID string `json:"file_id"`
+	// URL reads the PDF without credentials until ExpiresAt (RFC 3339).
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expires_at"`
+
 	Name    string   `json:"name"`
 	Pages   int      `json:"pages"`
 	Bytes   int      `json:"bytes"`
@@ -89,20 +96,41 @@ type pdfOutlineReply struct {
 	Entries        []pdfOutlineEntry `json:"entries"`
 }
 
+// pdfLinkTTL is how long the link to a PDF works.
+const pdfLinkTTL = 5 * time.Minute
+
+// pdfAnswer is r with the link to its file. The link lets whoever has it read the
+// file, so it is never logged.
+func (s *server) pdfAnswer(ctx context.Context, r pdfReply) ([]byte, error) {
+	if s.files == nil {
+		return nil, pdfFailed("link", errors.New("no file storage"))
+	}
+	expires := time.Now().Add(pdfLinkTTL)
+	link, err := s.files.link(ctx, r.FileID, pdfLinkTTL)
+	if err != nil {
+		return nil, pdfFailed("link to "+r.FileID, err)
+	}
+	r.URL, r.ExpiresAt = link, expires.UTC().Format(time.RFC3339)
+	return json.Marshal(r)
+}
+
 // pdfSize is what a reply says about a stored PDF.
 type pdfSize struct{ pages, bytes int }
 
 // pdf serves wiki.pdf.
 //
-// **Requires:** group_id, a group the caller is in, and one of path, folder
-// and guide.
-// **Ensures:** the document is in that group's storage. A whole document
+// **Requires:** one of path, folder and guide. group_id, when given, is a group
+// the caller is in; without it theirs is chosen as for images (callerReadGroup).
+// **Ensures:** the document is in that group's storage, and the answer has a link
+// to it that works for pdfLinkTTL. A whole document
 // already stored there is answered without drawing; a partial one is drawn on
 // every request, under a name no later request looks up. A published page whose
 // text has a PDF in the archive is answered with that file, and with archived,
 // the file it names (pdfArchived).
 // **On a caller outside the group, or a target that does not exist:**
 // errPDFNotFound, and nothing is drawn or stored.
+// **On a caller in no group:** errPDFNoGroup: there is nowhere to keep it. It has no
+// code, since the caller may read the page and a client can print it itself.
 func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 	now := time.Now()
 	var req struct {
@@ -116,7 +144,12 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	group := strings.TrimSpace(req.GroupID)
-	if group == "" || !pdfCallerIn(ctx, group) {
+	if group == "" {
+		var err error
+		if group, err = callerReadGroup(ctx); err != nil {
+			return nil, errPDFNoGroup
+		}
+	} else if !pdfCallerIn(ctx, group) {
 		return nil, errPDFNotFound
 	}
 	if name := strings.TrimSpace(req.Archived); name != "" {
@@ -207,7 +240,7 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 				return nil, pdfFailed("stored file "+id, err)
 			}
 			reply.FileID, reply.Pages, reply.Bytes = id, size.pages, size.bytes
-			return json.Marshal(reply)
+			return s.pdfAnswer(ctx, reply)
 		}
 	}
 
@@ -231,7 +264,7 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 	size := pdfSize{pages: countPDFPages(data), bytes: len(data)}
 	s.pdfSizes.Store(group+"\x00"+id, size)
 	reply.FileID, reply.Pages, reply.Bytes = id, size.pages, size.bytes
-	return json.Marshal(reply)
+	return s.pdfAnswer(ctx, reply)
 }
 
 // pdfOutline serves wiki.pdf.outline: what a folder or a guide prints, in

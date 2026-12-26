@@ -277,6 +277,20 @@ plugin for storage, with the server authenticating the hop.
   or one with no recorded creator, is `NOT_ALLOWED`. Asking for confirmation is
   the client's job.
 - `wiki.draft.discard_any { draft }` — publishers only: discard anyone's draft.
+- `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
+  — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
+  page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no
+  sign-in and no grant on Files, under the same rules as
+  [the links to images](#images-without-a-grant-on-files). The file is kept in
+  `.wiki-pdf` of `group_id`, which the caller must be in, by default of the group
+  their images go to (their billing group, else the first of their groups). The
+  same document is drawn once. A caller in no group gets an error, for there is
+  nowhere to keep it. `exclude` needs a guide with `partial: true`.
+  A published page whose text has a PDF in the archive is answered with that file,
+  and `archived` names one from the page's `wiki.history`. `file_id` is for
+  clients whose people have `read files`.
+- `wiki.pdf.outline { folder | guide, draft?, lang? }` — `{ title,
+  partial_allowed, entries: [{level, title, path}] }`: what would be printed.
 - `wiki.can_publish {}` — publishers only: `{ publisher: true }`. The caller's
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard

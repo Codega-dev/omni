@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"
@@ -19,12 +20,13 @@ import (
 // fakePDFs is an in-memory pdfStore, and the fileStore that reads back what
 // it stored.
 type fakePDFs struct {
-	fileStore                   // nil: a PDF is never staged or linked to
+	fileStore                   // nil: a PDF is never staged
 	ids       map[string]string // group + "/" + filename → id
 	data      map[string][]byte // id → bytes
 	finds     int
 	stores    map[string]int // group → stores
 	names     []string       // stored filenames, in order
+	broken    bool           // no link can be made
 }
 
 func (f *fakePDFs) findPDF(_ context.Context, group, filename string) (string, bool, error) {
@@ -48,6 +50,27 @@ func (f *fakePDFs) meta(_ context.Context, id string) (fileMeta, error) {
 
 func (f *fakePDFs) fetch(_ context.Context, id string, _ int64) ([]byte, error) {
 	return f.data[id], nil
+}
+
+func (f *fakePDFs) link(_ context.Context, id string, ttl time.Duration) (string, error) {
+	if f.broken {
+		return "", errors.New("wiki: no download url")
+	}
+	return fmt.Sprintf("http://files.example.test/%s?ttl=%s", id, ttl), nil
+}
+
+// checkPDFLink proves r's link is to its file and ends when it says, and takes
+// it off, so that replies made at different times compare.
+func checkPDFLink(t *testing.T, r *pdfReply) {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, r.ExpiresAt)
+	if left := time.Until(at); err != nil || left <= pdfLinkTTL-time.Minute || left > pdfLinkTTL {
+		t.Errorf("the link ends %q, %v", r.ExpiresAt, err)
+	}
+	if want := fmt.Sprintf("http://files.example.test/%s?ttl=%s", r.FileID, pdfLinkTTL); r.URL != want {
+		t.Errorf("the link is %q, want %q", r.URL, want)
+	}
+	r.URL, r.ExpiresAt = "", ""
 }
 
 // pdfGit gives a fakeSource the commit listing the git backend has.
@@ -163,6 +186,7 @@ func (r *pdfRig) print(t *testing.T, group string, req map[string]any) pdfReply 
 	if err := call(asPassenger(group), r.s.pdf, req, &reply); err != nil {
 		t.Fatal(err)
 	}
+	checkPDFLink(t, &reply)
 	return reply
 }
 
@@ -274,7 +298,6 @@ func TestPDFNoAccess(t *testing.T) {
 	}{
 		"not a member":   {asPassenger("visitors"), map[string]any{"group_id": "crew", "path": "content/en/ferry.md"}},
 		"no identity":    {context.Background(), map[string]any{"group_id": "crew", "path": "content/en/ferry.md"}},
-		"no group":       {asPassenger("crew"), map[string]any{"path": "content/en/ferry.md"}},
 		"missing page":   {asPassenger("crew"), map[string]any{"group_id": "crew", "path": "content/en/lost.md"}},
 		"missing guide":  {asPassenger("crew"), map[string]any{"group_id": "crew", "guide": "content/en/lost.md"}},
 		"missing folder": {asPassenger("crew"), map[string]any{"group_id": "crew", "folder": "content/lost"}},
@@ -286,6 +309,39 @@ func TestPDFNoAccess(t *testing.T) {
 	}
 	if len(r.drawn) != 0 || len(r.pdfs.names) != 0 || r.pdfs.finds != 0 {
 		t.Errorf("draws %d, stores %d, lookups %d", len(r.drawn), len(r.pdfs.names), r.pdfs.finds)
+	}
+}
+
+// TestPDFGroupChosen: without a group_id the PDF is kept in a group of the
+// caller's, the one their images go to; somebody in none gets no PDF.
+func TestPDFGroupChosen(t *testing.T) {
+	r := newPDFRig(t)
+	req := map[string]any{"path": "content/en/ferry.md"}
+	var reply pdfReply
+	if err := call(asPassenger("office", "crew"), r.s.pdf, req, &reply); err != nil {
+		t.Fatal(err)
+	}
+	checkPDFLink(t, &reply)
+	if r.pdfs.stores["crew"] != 1 || len(r.pdfs.stores) != 1 {
+		t.Errorf("stored in %v", r.pdfs.stores)
+	}
+	billed := plugin.WithIdentity(context.Background(), plugin.Identity{UserID: "u-1", GroupIDs: []string{"crew", "office"}, BillingGroupID: "office"})
+	if err := call(billed, r.s.pdf, req, nil); err != nil || r.pdfs.stores["office"] != 1 {
+		t.Errorf("stored in %v, %v", r.pdfs.stores, err)
+	}
+	draws := len(r.drawn)
+	for _, ctx := range []context.Context{asPassenger(), context.Background()} {
+		if err := call(ctx, r.s.pdf, req, nil); !errors.Is(err, errPDFNoGroup) {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if len(r.drawn) != draws {
+		t.Error("drew a PDF with nowhere to keep it")
+	}
+	// No link, no answer: a client could not read the file.
+	r.pdfs.broken = true
+	if err := call(asPassenger("crew"), r.s.pdf, req, nil); !errors.Is(err, errPDFFailed) {
+		t.Errorf("no link: %v", err)
 	}
 }
 

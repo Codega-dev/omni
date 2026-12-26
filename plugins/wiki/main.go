@@ -29,9 +29,10 @@
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id, url, expires_at } | { path, missing: true }
 //	wiki.image.upload   { name, type, size }           -> { upload, url, method, headers: [{name, value}], expires_at } (editors)
 //	wiki.image.save     { slug, ref, upload | file_id, draft? } -> { draft, path, ref, written }
-//	wiki.pdf            { group_id, path | folder | guide, draft?, exclude?, lang?, archived? }
-//	                                                     -> { file_id, name, pages, bytes, partial, left_out }
-//	                                                     the PDF is in the group's .wiki-pdf folder; exclude needs a guide with partial: true
+//	wiki.pdf            { group_id?, path | folder | guide, draft?, exclude?, lang?, archived? }
+//	                                                     -> { file_id, url, expires_at, name, pages, bytes, partial, left_out }
+//	                                                     url reads it for 5 minutes, with no grant on Files; the PDF is in the .wiki-pdf
+//	                                                     folder of the group, by default the caller's; exclude needs a guide with partial: true
 //	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
 //	                                                     creator_name, assignee_name: the display name, else what creator, assignee hold;
