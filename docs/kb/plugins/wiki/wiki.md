@@ -20,8 +20,9 @@ plugin for storage, with the server authenticating the hop.
 
 ## Handlers
 
-- `wiki.tree { draft?, include_hidden? }` — `{ nodes, root? }`, the sidebar
-  node list and the root folder page. A page
+- `wiki.tree { draft?, include_hidden?, lang?, files? }` — `{ nodes, root?, lang?,
+  languages? }`, the sidebar node list and the root folder page; in a wiki with
+  languages it is [one language's](#languages). A page
   whose front matter says `hidden: true` (or `bookHidden: true`) is left out,
   and a hidden folder page leaves out its folder; the pages stay readable
   through `wiki.page` and by link. A folder with no page of its own and nothing
@@ -34,8 +35,8 @@ plugin for storage, with the server authenticating the hop.
   read with a real YAML parse; when the block is not valid YAML a line reader
   takes the same keys from plain `key: value` lines. Reading never changes the
   file: front matter is written back byte for byte. A node is `{ slug, title,
-  weight?, hidden?, collapsed?, children?, page?, shadowed_page? }`. `page` is
-  the path of a folder node's own page (`guides/_index.md`), absent on a folder
+  weight?, hidden?, collapsed?, children?, folder?, page?, shadowed_page? }`.
+  `folder` is the path of a folder node (`guides`) and `page` that of its own page (`guides/_index.md`), absent on a folder
   without one and on other pages. A folder's page is its `_index.md`, else its
   `index.md`; with both, `index.md` is in no node and the folder's node says so
   in `shadowed_page` (it stays readable through `wiki.page`). `root` is the same
@@ -288,6 +289,12 @@ plugin for storage, with the server authenticating the hop.
   or one with no recorded creator, is `NOT_ALLOWED`. Asking for confirmation is
   the client's job.
 - `wiki.draft.discard_any { draft }` — publishers only: discard anyone's draft.
+- `wiki.languages { slug | path, draft? }` — `{ path, lang, languages: [{ code, path,
+  older? }] }`: the languages a page is in and where, the default language's first, and
+  the one of the page itself. A translation is `older` when it has not changed since the
+  default language's page did, by their commits' times; it costs one `git.log` per
+  version of a file, and is absent when the history cannot be read. Both are empty for a
+  page that belongs to no one language. See [Languages](#languages).
 - `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
   — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
   page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no
@@ -542,7 +549,7 @@ draft read (`draft` set) also needs `drafts`.
 
 | Handler | Besides `reader` |
 |---|---|
-| `wiki.tree`, `wiki.page`, `wiki.page_path` | nothing; `wiki.page {version}` needs `versions` |
+| `wiki.tree`, `wiki.page`, `wiki.languages`, `wiki.page_path` | nothing; the age of translations and `wiki.page {version}` need `versions` |
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
 | `wiki.history` | `versions` |
@@ -606,6 +613,19 @@ language and the rest of this section does not apply.
   translated it, and `/de/tides` works from anywhere. A page that only some third
   language has is a broken link. A page outside the language folders has the language
   its file name ends in, if any.
+- **The menu** (`wiki.tree`) is one language's: `lang`'s, by default and for a language
+  the wiki does not have the first one's. It holds what is in that language's folder,
+  without a node for the folder itself, and beside it the pages outside the language
+  folders that are not another language's. Slugs and paths stay whole (`de/tides`). A
+  page nobody has translated is not in it; a link to it opens the default language's.
+  `root` is the language's front page, else the default language's, else the wiki's
+  own. The answer says which language it is (`lang`) and which there are (`languages:
+  [{ code, name, folder }]`), each named in its own language, with its region only where
+  two would have one name. With `files: true` it is every folder as it is instead, which
+  a client needs to move or delete one.
+- **The same page in another language** (`wiki.languages`) is the one with the same
+  address, without language folder and ending: `en/tides.md` is `de/tides-de.md`, and
+  `en/guides/_index.md` may be `de/guides.md`.
 - **A file name may end in its language** (`tides-de.md`, `tides-pt-BR.md` for
   `pt_BR`), and links leave the ending out. In a language folder the plain name comes
   first; elsewhere, where `tides.md` is the default language's page, a page's link

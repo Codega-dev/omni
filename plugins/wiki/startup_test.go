@@ -64,6 +64,10 @@ func (f *flakySource) History(ctx context.Context, worktree, path string, limit 
 	return f.inner.History(ctx, worktree, path, limit)
 }
 
+func (f *flakySource) Changed(ctx context.Context, worktree, path string) (time.Time, error) {
+	return f.inner.Changed(ctx, worktree, path)
+}
+
 func (f *flakySource) listCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

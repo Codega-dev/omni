@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // The repository's own folders beside the pages. The wiki knows them by these
@@ -173,6 +174,18 @@ func (f folderStore) History(ctx context.Context, worktree, p string, limit int)
 		out[i].Diff = f.diff(out[i].Diff)
 	}
 	return out, err
+}
+
+func (f folderStore) Changed(ctx context.Context, worktree, p string) (time.Time, error) {
+	v, err := part[Versions](f, CapVersions)
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := f.repo(p)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return v.Changed(ctx, worktree, at)
 }
 
 // diff is a diff of one file with the wiki's path in its headers. The lines of

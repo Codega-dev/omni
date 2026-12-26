@@ -41,6 +41,8 @@ type PageNode struct {
 	// and on folders that start open.
 	Collapsed bool        `json:"collapsed,omitempty"`
 	Children  []*PageNode `json:"children,omitempty"`
+	// Folder is the path of a folder node's folder ("guides"). Absent on pages.
+	Folder string `json:"folder,omitempty"`
 	// Page is the path of a folder node's own page ("guides/_index.md"), set
 	// on folders that have one and on the root page. Absent on other pages.
 	Page string `json:"page,omitempty"`

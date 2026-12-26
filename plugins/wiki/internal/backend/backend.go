@@ -97,6 +97,10 @@ type Versions interface {
 	// History returns a path's commits with per-commit diffs, newest
 	// first. worktree scopes the read to a draft; limit caps the entries.
 	History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error)
+
+	// Changed is when the file at path last changed in worktree: the time of its
+	// latest commit, zero for a file no commit has.
+	Changed(ctx context.Context, worktree, path string) (time.Time, error)
 }
 
 // Committer writes to a store.

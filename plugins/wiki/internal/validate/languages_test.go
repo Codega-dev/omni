@@ -2,6 +2,7 @@ package validate
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -104,5 +105,41 @@ func TestLanguages_Dir(t *testing.T) {
 		if got, named := ResolveLink(l, has, "content/en/tides.md", link); got != "" || named {
 			t.Errorf("%s names %q", link, got)
 		}
+	}
+}
+
+// TestLanguages_SamePage proves which files are one page in several languages.
+func TestLanguages_SamePage(t *testing.T) {
+	l := Languages{Codes: []string{"en", "de", "pt_BR"}}
+	files := map[string]bool{}
+	for _, f := range []string{
+		"en/_index.md", "de/_index.md",
+		"en/tides.md", "de/tides-de.md", "pt_BR/tides-pt-BR.md",
+		"en/guides/_index.md", "de/guides.md",
+		"en/ropes-en.md", "en/quay-de.md",
+		"about.md", "about-de.md", "imprint.md", "de.md",
+	} {
+		files[f] = true
+	}
+	has := func(p string) bool { return files[p] }
+	for _, c := range []struct{ file, of, en, de, pt string }{
+		{"en/_index.md", "en", "en/_index.md", "de/_index.md", ""},
+		{"de/tides-de.md", "de", "en/tides.md", "de/tides-de.md", "pt_BR/tides-pt-BR.md"},
+		{"pt_BR/tides-pt-BR.md", "pt_BR", "en/tides.md", "de/tides-de.md", "pt_BR/tides-pt-BR.md"},
+		{"de/guides.md", "de", "en/guides/_index.md", "de/guides.md", ""},
+		{"en/ropes-en.md", "en", "en/ropes-en.md", "", ""},
+		{"en/quay-de.md", "en", "en/quay-de.md", "", ""}, // only its own language is an ending
+		{"about.md", "en", "about.md", "about-de.md", ""},
+		{"about-de.md", "de", "about.md", "about-de.md", ""},
+		{"imprint.md", "", "imprint.md", "", ""}, // in no one language: a page for all
+	} {
+		got := []string{l.Of(has, c.file), l.In(has, "en", c.file), l.In(has, "de", c.file), l.In(has, "pt_BR", c.file)}
+		if want := []string{c.of, c.en, c.de, c.pt}; !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", c.file, got, want)
+		}
+	}
+	one := Languages{}
+	if one.Of(has, "en/tides.md") != "" || one.In(has, "en", "en/tides.md") != "" {
+		t.Error("a wiki with one language has languages")
 	}
 }

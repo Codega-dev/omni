@@ -746,7 +746,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.image.save":           {"draft": draft, "slug": "guides/watch", "ref": "images/x.png", "file_id": w.rita.id},
 	}
 	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",
-		"wiki.history", "wiki.image.read", "wiki.inbound", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.review.comment", "wiki.review.read", "wiki.search",
+		"wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.review.comment", "wiki.review.read", "wiki.search",
 		"wiki.sign", "wiki.sign.withdraw", "wiki.signatures.history", "wiki.signatures.state", "wiki.tree", "wiki.validate", "wiki.views.describe"}
 	for _, h := range w.plugin(w.op, "wiki").Handlers {
 		body, no := reader[h]

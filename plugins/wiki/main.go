@@ -11,7 +11,10 @@
 //
 // Handlers:
 //
-//	wiki.tree           { draft?, include_hidden? }   -> { nodes: [PageNode], root?: PageNode }; hidden pages are left out unless include_hidden or draft
+//	wiki.tree           { draft?, include_hidden?, lang?, files? } -> { nodes: [PageNode], root?: PageNode, lang?, languages?: [{code, name, folder}] };
+//	                                                  hidden pages are left out unless include_hidden or draft; lang picks a language,
+//	                                                  the default without it; files: the folders as they are, every language
+//	wiki.languages      { slug | path, draft? }       -> { path, lang, languages: [{code, path, older?}] }: the languages a page is in
 //	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
 //	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
@@ -340,6 +343,7 @@ func (s *server) handlers() []namedHandler {
 	return []namedHandler{
 		{"wiki.tree", s.tree},
 		{"wiki.page", s.page},
+		{"wiki.languages", s.languages},
 		{"wiki.refresh", s.refresh},
 		{"wiki.meta_schema", s.metaSchema},
 		{"wiki.save", s.save},

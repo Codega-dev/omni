@@ -32,6 +32,12 @@ func BuildTree(pages map[string]*Page) []*PageNode {
 // **Ensures:** the page set is unchanged; the same pages always give the
 // same tree.
 func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
+	return BuildFolder(pages, "", includeHidden)
+}
+
+// BuildFolder is BuildTreeFor for what is in the folder dir only, "" for the root.
+// The folder itself is no node; slugs and paths stay whole.
+func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*PageNode {
 	type dirMeta struct {
 		title    string
 		weight   float64
@@ -151,6 +157,7 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 				Hidden:       hidden,
 				Collapsed:    !expanded,
 				Children:     children,
+				Folder:       subDir,
 				Page:         page,
 				ShadowedPage: shadowed,
 			}
@@ -161,7 +168,7 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 		return result
 	}
 
-	return build("")
+	return build(dir)
 }
 
 // RootPage is the root folder's own page (_index.md, else index.md) as a node
@@ -170,7 +177,12 @@ func BuildTreeFor(pages map[string]*Page, includeHidden bool) []*PageNode {
 //
 // **Requires:** pages values are non-nil.
 func RootPage(pages map[string]*Page, includeHidden bool) *PageNode {
-	p, shadowed := ownPage(pages, "")
+	return FolderPage(pages, "", includeHidden)
+}
+
+// FolderPage is RootPage for the folder dir, taken as a root of its own.
+func FolderPage(pages map[string]*Page, dir string, includeHidden bool) *PageNode {
+	p, shadowed := ownPage(pages, dir)
 	if p == nil || (p.Meta.Hidden && !includeHidden) {
 		return nil
 	}
@@ -201,6 +213,16 @@ func ownPage(pages map[string]*Page, dir string) (own *Page, shadowed string) {
 		shadowed = index.Path
 	}
 	return own, shadowed
+}
+
+// Merge is the nodes of several trees as one level, in display order.
+func Merge(trees ...[]*PageNode) []*PageNode {
+	var out []*PageNode
+	for _, t := range trees {
+		out = append(out, t...)
+	}
+	sortNodes(out)
+	return out
 }
 
 // sortNodes sorts in place: weighted entries first (ascending weight > 0),

@@ -65,6 +65,70 @@ func (l Languages) language(file string) string {
 	return ""
 }
 
+// Of is the language of the page at file (its folder's, else the one its name ends
+// in), or "" for a page of no one language, among all of which has knows: outside the
+// language folders a plain "tides.md" is the default language's as soon as another
+// language has its own beside it.
+func (l Languages) Of(has func(file string) bool, file string) string {
+	if code := l.language(file); code != "" || len(l.Codes) == 0 {
+		return code
+	}
+	for _, code := range l.Codes[1:] {
+		if l.In(has, code, file) != "" {
+			return l.Codes[0]
+		}
+	}
+	return ""
+}
+
+// In is the file that is the page at file in the language code, "" when has knows
+// none. Pages are the same page when their addresses are, without language folder and
+// ending: "de/tides-de.md" is "en/tides.md", and "en/guides/_index.md" may be
+// "de/guides.md". For a page of no one language see Of.
+//
+// **Ensures:** the page at file is itself in its own language.
+func (l Languages) In(has func(file string) bool, code, file string) string {
+	stem, ok := strings.CutSuffix(file, ".md")
+	if !ok || len(l.Codes) == 0 {
+		return ""
+	}
+	folder, own := l.Folder(file)
+	if own == "" {
+		own = l.language(file)
+	}
+	if strings.EqualFold(own, code) && has(file) {
+		return file
+	}
+	for _, e := range Endings(own) {
+		if s, ok := strings.CutSuffix(stem, e); ok {
+			stem = s
+			break
+		}
+	}
+	if b := path.Base(stem); b == "_index" || b == "index" {
+		stem = strings.TrimSuffix(strings.TrimSuffix(stem, b), "/")
+	}
+	at, plain := stem, strings.EqualFold(code, l.Codes[0])
+	if folder != "" {
+		at, plain = path.Join(l.Dir, code, strings.TrimPrefix(stem, folder)), true
+	}
+	stems := []string{path.Join(at, "_index"), path.Join(at, "index")}
+	if at != "" && at != path.Join(l.Dir, code) {
+		stems = append([]string{at}, stems...)
+	}
+	for _, s := range stems {
+		if plain && has(s+".md") {
+			return s + ".md"
+		}
+		for _, e := range Endings(code) {
+			if has(s + e + ".md") {
+				return s + e + ".md"
+			}
+		}
+	}
+	return ""
+}
+
 // places lists the paths a link in the page at from may stand for, in order. p is
 // the path it was joined to, "" or "." for the root.
 //

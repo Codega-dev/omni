@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/validate"
@@ -40,6 +41,9 @@ type wtRepo struct {
 	baseHeads map[string]string
 	trees     map[string]map[string]string
 	creators  map[string]string
+	// ages is when files last changed, and agesAsked how often that was asked.
+	ages      map[string]time.Time
+	agesAsked int
 	// published is the expect_head of every landed publish.
 	published []string
 	// losePublishReply makes the next Publish land and still fail, and
@@ -594,6 +598,12 @@ func (v *wtView) DiscardDraft(_ context.Context, id string) error {
 	}
 	v.r.dropLocked(id)
 	return nil
+}
+func (v *wtView) Changed(_ context.Context, _, path string) (time.Time, error) {
+	v.r.mu.Lock()
+	defer v.r.mu.Unlock()
+	v.r.agesAsked++
+	return v.r.ages[path], nil
 }
 func (v *wtView) History(context.Context, string, string, int) ([]backend.HistoryEntry, error) {
 	return []backend.HistoryEntry{{Sha: "s1", Date: "2026-01-01", Message: "m"}}, nil

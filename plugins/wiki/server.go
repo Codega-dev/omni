@@ -28,8 +28,7 @@ import (
 
 // server holds the shared state that the wiki plugin handlers operate on.
 //
-// **invariant:** pages and root are always consistent (both updated together
-// under mu); hashes mirrors the search index — slug → sha256(Body) as last
+// **invariant:** pages is replaced whole, under mu, and never changed after; hashes mirrors the search index — slug → sha256(Body) as last
 // successfully written to the search plugin — so a reload retries any index
 // or delete that failed (syncSearch un-records failures under mu).
 // **invariant:** anything beyond reading is reached through the capability
@@ -78,6 +77,8 @@ type server struct {
 
 	// scope describes the repository's language folders.
 	scope sign.Scope
+	// changed remembers when files last changed (languages.go).
+	changed changedTimes
 
 	// val answers wiki.validate and wiki.inbound and validates every save and
 	// publish; it indexes links per tree commit. Nil on a store without
@@ -107,7 +108,6 @@ type server struct {
 
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
-	root   []*wikitree.PageNode
 	hashes map[string]string // slug → sha256(Body)
 	// loaded reports whether any reload has ever succeeded. Until it is
 	// true, tree and page report the waiting error instead of an empty
@@ -217,7 +217,6 @@ func (s *server) buildWorktreePages(ctx context.Context, worktree string) (map[s
 // indexing for the delta. Shared by reload (default branch) after any
 // write that lands there.
 func (s *server) swap(newPages map[string]*wikitree.Page) {
-	newRoot := wikitree.BuildTree(newPages)
 	newHashes := computeHashes(newPages)
 
 	s.mu.Lock()
@@ -225,7 +224,6 @@ func (s *server) swap(newPages map[string]*wikitree.Page) {
 	// them unlocked while failed writes mutate s.hashes under mu.
 	oldSnap, newSnap := maps.Clone(s.hashes), maps.Clone(newHashes)
 	s.pages = newPages
-	s.root = newRoot
 	s.hashes = newHashes
 	// Any successful reload counts as the first success — including an
 	// event-driven one that lands while the startup retry loop is waiting.
@@ -306,40 +304,47 @@ func (s *server) retryInitialLoad(ctx context.Context) {
 
 // --- handlers ----------------------------------------------------------------
 
+// tree is wiki.tree: the menu of the published pages or of a draft (menu).
 func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Draft         string `json:"draft"`
 		IncludeHidden bool   `json:"include_hidden"`
+		Lang          string `json:"lang"`
+		Files         bool   `json:"files"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
 			return nil, err
 		}
 	}
-	if strings.TrimSpace(req.Draft) == "" {
+	draft := strings.TrimSpace(req.Draft)
+	var pages map[string]*wikitree.Page
+	if draft == "" {
 		if !s.isLoaded() {
 			return nil, s.waitingErr()
 		}
 		s.mu.RLock()
-		nodes, pages := s.root, s.pages
+		pages = s.pages
 		s.mu.RUnlock()
-		if req.IncludeHidden {
-			nodes = wikitree.BuildTreeFor(pages, true)
+	} else {
+		var err error
+		if pages, err = s.buildWorktreePages(ctx, draft); err != nil {
+			return nil, err
 		}
-		return json.Marshal(treeResponse{nodes, wikitree.RootPage(pages, req.IncludeHidden)})
 	}
-	pages, err := s.buildWorktreePages(ctx, strings.TrimSpace(req.Draft))
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(treeResponse{wikitree.BuildTreeFor(pages, true), wikitree.RootPage(pages, true)})
+	return json.Marshal(s.menu(pages, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""}))
 }
 
 // treeResponse is wiki.tree's answer. Root is the root folder page, beside the
 // nodes rather than one of them so a client that draws only nodes is unchanged.
+//
+// Lang is the language the nodes are in and Languages are all the wiki has, the
+// default first; both are absent in a wiki with one language.
 type treeResponse struct {
-	Nodes []*wikitree.PageNode `json:"nodes"`
-	Root  *wikitree.PageNode   `json:"root,omitempty"`
+	Nodes     []*wikitree.PageNode `json:"nodes"`
+	Root      *wikitree.PageNode   `json:"root,omitempty"`
+	Lang      string               `json:"lang,omitempty"`
+	Languages []wikiLanguage       `json:"languages,omitempty"`
 }
 
 // pageResponse is wiki.page's answer. Body is the page without front matter;

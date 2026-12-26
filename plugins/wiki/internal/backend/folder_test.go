@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 )
 
 // repoStub is a repository in memory, with the paths it was asked about.
@@ -35,6 +36,10 @@ func (r *repoStub) ReadVersion(context.Context, string) ([]byte, error) { return
 func (r *repoStub) History(_ context.Context, _, p string, _ int) ([]HistoryEntry, error) {
 	r.asked = append(r.asked, p)
 	return []HistoryEntry{{Diff: r.diff}}, nil
+}
+func (r *repoStub) Changed(_ context.Context, _, p string) (time.Time, error) {
+	r.asked = append(r.asked, p)
+	return time.Unix(7, 0), nil
 }
 func (r *repoStub) Commit(_ context.Context, req CommitRequest) (CommitResult, error) {
 	r.commit = req
@@ -121,6 +126,10 @@ func TestInFolder_Answers(t *testing.T) {
 	wantDiff := "diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-see a/docs/en/y.md\n+see b/docs/en/y.md\n"
 	if err != nil || h[0].Diff != wantDiff || repo.asked[0] != "docs/en/x.md" {
 		t.Errorf("history of %q: %q, %v", repo.asked, h[0].Diff, err)
+	}
+
+	if at, err := s.Changed(ctx, "", "x.md"); err != nil || at.Unix() != 7 || repo.asked[1] != "docs/en/x.md" {
+		t.Errorf("changed at %v, %v, asked of %q", at, err, repo.asked)
 	}
 
 	c, err := s.Changes(ctx, "d")

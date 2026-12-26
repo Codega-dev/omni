@@ -169,7 +169,7 @@ func TestSave_NastyInputSweep(t *testing.T) {
 		}
 		s.mu.RLock()
 		p, ok := s.pages["a"]
-		n := len(s.root)
+		n := len(s.menu(s.pages, menuOf{}).Nodes)
 		s.mu.RUnlock()
 		if !ok {
 			t.Errorf("%s: slug a missing after save+reload", name)

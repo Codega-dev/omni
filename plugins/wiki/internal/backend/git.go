@@ -551,29 +551,43 @@ func (g *GitContentSource) DiscardDraft(ctx context.Context, draftID string) err
 	return g.call(ctx, "git.worktrees.delete", map[string]any{"worktree": draftID}, nil)
 }
 
+// logEntry is a commit as git.log answers it.
+type logEntry struct {
+	Sha     string `json:"sha"`
+	Date    string `json:"date"`
+	Message string `json:"message"`
+	Author  string `json:"author"`
+}
+
+func (g *GitContentSource) log(ctx context.Context, worktree, path string, limit int) ([]logEntry, error) {
+	var out struct {
+		History []logEntry `json:"history"`
+	}
+	err := g.call(ctx, "git.log", map[string]any{"worktree": worktree, "path": path, "limit": limit}, &out)
+	return out.History, err
+}
+
+// Changed implements Versions with one git.log.
+func (g *GitContentSource) Changed(ctx context.Context, worktree, path string) (time.Time, error) {
+	logged, err := g.log(ctx, worktree, path, 1)
+	if err != nil || len(logged) == 0 {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, logged[0].Date)
+}
+
 // History returns path's commits with per-commit diffs via git.log and
 // git.show, newest first.
 func (g *GitContentSource) History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error) {
 	if limit <= 0 || limit > 25 {
 		limit = 25
 	}
-	var logged struct {
-		History []struct {
-			Sha     string `json:"sha"`
-			Date    string `json:"date"`
-			Message string `json:"message"`
-			Author  string `json:"author"`
-		} `json:"history"`
-	}
-	if err := g.call(ctx, "git.log", map[string]any{
-		"worktree": worktree,
-		"path":     path,
-		"limit":    limit,
-	}, &logged); err != nil {
+	logged, err := g.log(ctx, worktree, path, limit)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]HistoryEntry, 0, len(logged.History))
-	for _, c := range logged.History {
+	out := make([]HistoryEntry, 0, len(logged))
+	for _, c := range logged {
 		var shown struct {
 			Diff string `json:"diff"`
 		}

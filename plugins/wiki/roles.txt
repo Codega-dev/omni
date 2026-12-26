@@ -33,6 +33,7 @@ subscribe channel:wiki.changed
 invoke wiki.tree
 invoke wiki.access
 invoke wiki.page
+invoke wiki.languages
 invoke wiki.pdf
 invoke wiki.pdf.outline
 invoke wiki.meta_schema
@@ -63,6 +64,7 @@ write channel:doc.wiki.*
 invoke wiki.tree
 invoke wiki.access
 invoke wiki.page
+invoke wiki.languages
 invoke wiki.pdf
 invoke wiki.pdf.outline
 invoke wiki.meta_schema

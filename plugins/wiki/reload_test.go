@@ -191,6 +191,10 @@ func (f *fakeSource) DiscardDraft(_ context.Context, id string) error {
 	return nil
 }
 
+func (f *fakeSource) Changed(context.Context, string, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
 func (f *fakeSource) History(_ context.Context, _, path string, _ int) ([]backend.HistoryEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -138,6 +138,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.tree", editor, map[string]any{"include_hidden": true}, []string{`"page":"guides/_index.md"`, `"slug":"guides/tides"`, `"page":"_index.md"`}, ""},
 		{"wiki.page", editor, map[string]any{"slug": "guides/tides"}, []string{`"path":"guides/tides.md"`}, ""},
 		{"wiki.page", editor, map[string]any{"link": "/guides/", "from": "home.md"}, []string{`"path":"guides/_index.md"`}, ""},
+		{"wiki.languages", editor, map[string]any{"path": "guides/tides.md"}, []string{`"path":"guides/tides.md"`, `"languages":[]`}, ""},
 		{"wiki.refresh", editor, nil, nil, ""},
 		{"wiki.meta_schema", editor, nil, nil, ""},
 		{"wiki.page_path", editor, map[string]any{"folder": "guides", "title": "Tides"}, []string{`"path":"guides/tides-2.md"`}, ""},
