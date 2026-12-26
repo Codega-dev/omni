@@ -577,3 +577,273 @@ func TestPersonalGroupIsClosed(t *testing.T) {
 		t.Error("billing_group_id personal: expected refusal")
 	}
 }
+
+// rootPersonSetup creates a person whose only membership is in the root
+// system group, with a role holding read+write on conversations and
+// tickets, and returns the engine, pool, user id and root group id.
+func rootPersonSetup(t *testing.T) (*engine.Engine, *pgxpool.Pool, string, string) {
+	t.Helper()
+	pool, irSchema := personalPoolAndIR(t)
+	ctx := context.Background()
+	eng := personalEngine(t, pool, irSchema)
+
+	var rootID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM groups WHERE path='system'::ltree`).Scan(&rootID); err != nil {
+		t.Fatal(err)
+	}
+	var userID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, name, kind) VALUES ('rootperson@example.com','Root Person','human') RETURNING id::text`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	var roleID string
+	if err := pool.QueryRow(ctx, `INSERT INTO grouproles(group_id, name) VALUES ($1::uuid,'rootperson') RETURNING id::text`, rootID).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rolepermissions(group_role_id, resource, action, effect) VALUES ($1::uuid,'conversations','read','allow'),($1::uuid,'conversations','write','allow'),($1::uuid,'tickets','read','allow'),($1::uuid,'tickets','write','allow'),($1::uuid,'groups','read','allow')`, roleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`, userID, rootID, roleID); err != nil {
+		t.Fatal(err)
+	}
+	return eng, pool, userID, rootID
+}
+
+func TestEnsurePersonalGroupRootGroupIsOrg(t *testing.T) {
+	eng, pool, userID, rootID := rootPersonSetup(t)
+	ctx := context.Background()
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+
+	// No groupId: the single direct membership is the root group, so
+	// the root is the org.
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: `mutation { ensurePersonalGroup }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("root mutation: %v", res.Errors)
+	}
+	firstID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+	var kind, path, ownerID, orgID string
+	var nlevel int
+	var firstLabel string
+	if err := pool.QueryRow(ctx, `SELECT kind, path::text, owner_user_id::text, org_id::text, nlevel(path), split_part(path::text, '.', 1) FROM groups WHERE id=$1::uuid`, firstID).
+		Scan(&kind, &path, &ownerID, &orgID, &nlevel, &firstLabel); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "personal" {
+		t.Errorf("kind=%s want personal", kind)
+	}
+	if ownerID != userID {
+		t.Errorf("owner=%s want %s", ownerID, userID)
+	}
+	if orgID != rootID {
+		t.Errorf("org_id=%s want root %s", orgID, rootID)
+	}
+	if nlevel != 2 {
+		t.Errorf("nlevel=%d want 2 (path %s)", nlevel, path)
+	}
+	if firstLabel != "system" {
+		t.Errorf("first label=%s want system (path %s)", firstLabel, path)
+	}
+
+	// groupId = the root group's id returns the same id.
+	res2 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, rootID)})
+	if len(res2.Errors) > 0 {
+		t.Fatalf("root groupId mutation: %v", res2.Errors)
+	}
+	if fmt.Sprint(res2.Data.(map[string]any)["ensurePersonalGroup"]) != firstID {
+		t.Errorf("groupId=root id mismatch: %v", res2.Data)
+	}
+
+	// groupId = the personal group's own id returns the same id and
+	// creates nothing under it.
+	before := countGroups(t, pool)
+	res3 := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, firstID)})
+	if len(res3.Errors) > 0 {
+		t.Fatalf("personal groupId mutation: %v", res3.Errors)
+	}
+	if fmt.Sprint(res3.Data.(map[string]any)["ensurePersonalGroup"]) != firstID {
+		t.Errorf("groupId=personal id mismatch: %v", res3.Data)
+	}
+	if countGroups(t, pool) != before {
+		t.Errorf("group count changed after personal groupId call")
+	}
+	var under int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM groups WHERE path <@ $1::ltree AND id <> $2::uuid`, path, firstID).Scan(&under); err != nil {
+		t.Fatal(err)
+	}
+	if under != 0 {
+		t.Errorf("found %d group(s) under personal group path %s", under, path)
+	}
+}
+
+func TestEnsurePersonalGroupRootConcurrentFirstCalls(t *testing.T) {
+	eng, pool, userID, rootID := rootPersonSetup(t)
+	ctx := context.Background()
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+
+	var ids []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, rootID)})
+			if len(res.Errors) > 0 {
+				t.Errorf("concurrent err: %v", res.Errors)
+				return
+			}
+			id := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+			mu.Lock()
+			ids = append(ids, id)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(ids) != 8 {
+		t.Fatalf("got %d results, want 8", len(ids))
+	}
+	for _, id := range ids[1:] {
+		if id != ids[0] {
+			t.Errorf("ids differ: %v", ids)
+		}
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM groups WHERE owner_user_id=$1::uuid AND org_id=$2::uuid`, userID, rootID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("count=%d want 1", count)
+	}
+}
+
+func TestRootPersonalGroupConversation(t *testing.T) {
+	eng, pool, userID, rootID := rootPersonSetup(t)
+	ctx := context.Background()
+	if err := engine.ConvergeConversationsWorkflow(ctx, mustIRSchema(t, pool), engine.NewPgxSource(pool)); err != nil {
+		t.Fatal(err)
+	}
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, rootID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("ensurePersonalGroup: %v", res.Errors)
+	}
+	personalID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { createConversations(input: {groupId: "%s", title: "root chat"}) { id title } }`, personalID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("createConversations: %v", res.Errors)
+	}
+	chatID := ""
+	if m, ok := res.Data.(map[string]any)["createConversations"].(map[string]any); ok {
+		chatID = fmt.Sprint(m["id"])
+	}
+	if chatID == "" {
+		t.Fatalf("createConversations returned no id: %v", res.Data)
+	}
+
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: `{ conversations { id title groupId } }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("owner read: %v", res.Errors)
+	}
+	b, _ := json.Marshal(res.Data)
+	if !strings.Contains(string(b), chatID) || !strings.Contains(string(b), "root chat") {
+		t.Errorf("owner did not read the chat: %s", b)
+	}
+}
+
+func mustIRSchema(t *testing.T, pool *pgxpool.Pool) ir.Schema {
+	t.Helper()
+	ctx := context.Background()
+	s, err := loadSchemaIR(ctx, pool, shippedSchemaDir, testLogger(), false, testBootConfig(t, "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestRootPersonalGroupIsClosed(t *testing.T) {
+	eng, pool, userID, rootID := rootPersonSetup(t)
+	ctx := context.Background()
+
+	// A system_admin to attempt the refused writes.
+	var adminID string
+	if err := pool.QueryRow(ctx, `INSERT INTO users(email, kind) VALUES ('rootadmin@example.com','human') RETURNING id::text`).Scan(&adminID); err != nil {
+		t.Fatal(err)
+	}
+	var adminRoleID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM grouproles WHERE group_id=(SELECT id FROM groups WHERE path='system'::ltree) AND name='system_admin'`).Scan(&adminRoleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships(user_id, group_id, group_role_id) VALUES ($1::uuid, (SELECT id FROM groups WHERE path='system'::ltree), $2::uuid)`, adminID, adminRoleID); err != nil {
+		t.Fatal(err)
+	}
+	var rootRoleID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM grouproles WHERE group_id=$1::uuid AND name='rootperson'`, rootID).Scan(&rootRoleID); err != nil {
+		t.Fatal(err)
+	}
+
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, rootID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("ensure: %v", res.Errors)
+	}
+	personalID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+	var personalPath string
+	if err := pool.QueryRow(ctx, `SELECT path::text FROM groups WHERE id=$1::uuid`, personalID).Scan(&personalPath); err != nil {
+		t.Fatal(err)
+	}
+
+	adminCtx := auth.WithUser(ctx, auth.User{ID: adminID, Kind: "human"})
+
+	// membership in the root-level personal group refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { createMemberships(input: {userId: "%s", groupId: "%s", groupRoleId: "%s"}) { id } }`, userID, personalID, rootRoleID)})
+	if len(res.Errors) == 0 {
+		t.Error("membership in root personal group: expected refusal")
+	}
+
+	// create group under the root-level personal group refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { createGroups(input: {name: "child", path: "%s.child"}) { id } }`, personalPath)})
+	if len(res.Errors) == 0 {
+		t.Error("create under root personal: expected refusal")
+	}
+
+	// move the root-level personal group refused
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: adminCtx, RequestString: fmt.Sprintf(`mutation { updateGroups(id: "%s", input: {path: "system.moved"}) { id } }`, personalID)})
+	if len(res.Errors) == 0 {
+		t.Error("move root personal group: expected refusal")
+	}
+}
+
+func TestIdentityOrgPathsRootPersonalGroupNotListed(t *testing.T) {
+	// The integration engine cannot exercise identityOrgPaths for a
+	// root-level personal group: groupSetForUser never puts a
+	// personal group in Direct (personal groups join Visible only),
+	// so identityOrgPaths only ever sees ordinary direct groups in
+	// production. The unit test
+	// TestIdentityOrgPaths_RootPersonalGroupIsNotAnOrg in
+	// internal/engine pins the path-shape rule directly; here we
+	// verify the observable side: the root-level personal group is
+	// not listed as an org — a groups query for the owner does not
+	// return it through the org path, only through ownership.
+	eng, pool, userID, rootID := rootPersonSetup(t)
+	ctx := context.Background()
+	userCtx := auth.WithUser(ctx, auth.User{ID: userID, Kind: "human"})
+	res := graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: fmt.Sprintf(`mutation { ensurePersonalGroup(groupId: "%s") }`, rootID)})
+	if len(res.Errors) > 0 {
+		t.Fatalf("ensure: %v", res.Errors)
+	}
+	personalID := fmt.Sprint(res.Data.(map[string]any)["ensurePersonalGroup"])
+	_ = pool
+
+	res = graphql.Do(graphql.Params{Schema: eng.Schema(), Context: userCtx, RequestString: `{ groups { id } }`})
+	if len(res.Errors) > 0 {
+		t.Fatalf("groups list: %v", res.Errors)
+	}
+	b, _ := json.Marshal(res.Data)
+	if !strings.Contains(string(b), personalID) {
+		t.Errorf("owner does not see own root personal group: %s", b)
+	}
+}

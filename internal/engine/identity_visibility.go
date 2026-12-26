@@ -30,6 +30,7 @@ type groupInfo struct {
 	path  string
 	kind  string
 	owner string
+	orgID string
 }
 
 // RegisterIdentityVisibility installs the row-visibility filter on the
@@ -240,6 +241,7 @@ func identityLoadGroups(ctx context.Context, ds DataSource, s ir.Schema) map[str
 			path:  fmt.Sprint(r["path"]),
 			kind:  fmt.Sprint(r["kind"]),
 			owner: ownerIDString(r["owner_user_id"]),
+			orgID: ownerIDString(r["org_id"]),
 		}
 	}
 	return out
@@ -254,6 +256,19 @@ func identityOrgPaths(set GroupSet, groups map[string]groupInfo) map[string]bool
 		}
 		p := g.path
 		if p == "" || p == "<nil>" {
+			continue
+		}
+		// A personal group is never an org, whatever its path shape: a
+		// personal group directly under the root looks exactly like an
+		// org (system.<one label>), so resolve the org through its
+		// org_id instead. Personal groups never appear in Direct, but
+		// keep the rule here so the path shape alone never decides.
+		if g.kind == "personal" {
+			if g.orgID != "" {
+				if org, ok := groups[g.orgID]; ok && org.path != "" && org.path != "<nil>" {
+					out[org.path] = true
+				}
+			}
 			continue
 		}
 		parts := strings.Split(p, ".")
@@ -273,14 +288,23 @@ func identityOrgPaths(set GroupSet, groups map[string]groupInfo) map[string]bool
 }
 
 func identityGroupVisible(id string, g groupInfo, reachSet map[string]bool, orgPaths map[string]bool, caller string) bool {
+	// A personal group is visible only through the reach set (a
+	// membership at or above it) or to its owner: never because its
+	// path happens to sit under an org path. A root-level personal
+	// group (system.<one label>) would otherwise look like a group in
+	// the org named by its own path. Check kind before reach so a
+	// non-owner never sees it through a membership in an ancestor.
+	if g.kind == "personal" {
+		if g.owner != "" && g.owner == caller {
+			return true
+		}
+		return reachSet[id]
+	}
 	if reachSet[id] {
 		return true
 	}
 	if g.owner != "" && g.owner == caller {
 		return true
-	}
-	if g.kind == "personal" {
-		return false
 	}
 	path := g.path
 	if path == "" || path == "<nil>" {

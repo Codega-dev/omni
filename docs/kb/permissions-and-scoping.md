@@ -536,10 +536,11 @@ group paths come in two shapes:
 - for a path that starts with `system.`, the org is `subpath(path,0,2)` — for example, `system.acme.sales` gives `system.acme`;
 - for any other path, a top-level tree, the org is `subpath(path,0,1)` — for example, `toporg.sales` gives `toporg`, and `toporg` gives itself.
 
-Only the root `system` group itself (path `system`) is not in any org, and a call with it is refused.
+For a person whose only membership is in the root `system` group, the root is the org: a call with the root group itself gives the root as the org, and the personal group is a direct child of `system` (`system.<one label>`). A personal group directly under the root has the same path shape as an org, so when the target group is itself a personal group — or lies under one — the org is resolved from that personal group's own `org_id` instead of the path shape.
 
 ```
 system
+├── <person> (personal group, direct child of system)
 └── acme
     ├── acme.sales
     ├── acme.support

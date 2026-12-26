@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/omni/internal/auth"
@@ -53,31 +55,58 @@ func ensurePersonalGroupField(pool *pgxpool.Pool) *graphql.Field {
 				}
 			}
 
-			var path string
+			var path, targetKind string
+			var targetOrgID *string
 			if err := pool.QueryRow(p.Context,
-				`SELECT path::text FROM groups WHERE id = $1::uuid`, targetID).Scan(&path); err != nil {
+				`SELECT path::text, kind, org_id::text FROM groups WHERE id = $1::uuid`, targetID).
+				Scan(&path, &targetKind, &targetOrgID); err != nil {
 				return nil, err
 			}
+
+			var orgPath, orgID string
 			if path == rootGroupPath {
-				return nil, fmt.Errorf("ensurePersonalGroup: group is not in an org")
-			}
-
-			var orgPath string
-			if strings.HasPrefix(path, rootGroupPath+".") {
-				parts := strings.Split(path, ".")
-				if len(parts) < 2 {
-					return nil, fmt.Errorf("ensurePersonalGroup: group is not in an org")
+				// The root group is its own org: the personal group is a
+				// direct child of system.
+				orgPath, orgID = rootGroupPath, targetID
+			} else if targetKind == "personal" {
+				// The target is itself a personal group: its org is the
+				// one it was created in, never the path shape.
+				if targetOrgID == nil || *targetOrgID == "" {
+					return nil, fmt.Errorf("ensurePersonalGroup: personal group has no org")
 				}
-				orgPath = parts[0] + "." + parts[1]
+				orgID = *targetOrgID
+				if err := pool.QueryRow(p.Context,
+					`SELECT path::text FROM groups WHERE id = $1::uuid`, orgID).Scan(&orgPath); err != nil {
+					return nil, err
+				}
 			} else {
-				parts := strings.Split(path, ".")
-				orgPath = parts[0]
-			}
-
-			var orgID string
-			if err := pool.QueryRow(p.Context,
-				`SELECT id::text FROM groups WHERE path = $1::ltree`, orgPath).Scan(&orgID); err != nil {
-				return nil, err
+				// A group at or under a personal group: resolve the org
+				// from that personal group's org_id, not from the path.
+				var ancestorOrgID *string
+				err := pool.QueryRow(p.Context,
+					`SELECT org_id::text FROM groups WHERE kind = 'personal' AND path @> $1::ltree ORDER BY nlevel(path) DESC LIMIT 1`, path).
+					Scan(&ancestorOrgID)
+				if err == nil && ancestorOrgID != nil && *ancestorOrgID != "" {
+					orgID = *ancestorOrgID
+					if err := pool.QueryRow(p.Context,
+						`SELECT path::text FROM groups WHERE id = $1::uuid`, orgID).Scan(&orgPath); err != nil {
+						return nil, err
+					}
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				} else {
+					if strings.HasPrefix(path, rootGroupPath+".") {
+						parts := strings.Split(path, ".")
+						orgPath = parts[0] + "." + parts[1]
+					} else {
+						parts := strings.Split(path, ".")
+						orgPath = parts[0]
+					}
+					if err := pool.QueryRow(p.Context,
+						`SELECT id::text FROM groups WHERE path = $1::ltree`, orgPath).Scan(&orgID); err != nil {
+						return nil, err
+					}
+				}
 			}
 
 			var name *string
@@ -114,4 +143,3 @@ func ensurePersonalGroupField(pool *pgxpool.Pool) *graphql.Field {
 		},
 	}
 }
-

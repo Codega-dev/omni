@@ -227,6 +227,39 @@ func ivIDsFromResult(res *graphql.Result, key string) []string {
 
 var _ = time.Second
 
+// TestIdentityOrgPaths_RootPersonalGroupIsNotAnOrg pins rule 4 for
+// identityOrgPaths: a personal group directly under the root has the
+// same path shape as an org (system.<one label>), but it is not one.
+// The unit test drives identityOrgPaths directly because the fixture's
+// resolver never puts a personal group in Direct — groupSetForUser
+// keeps personal groups out of Direct, so the integration path cannot
+// reach this branch — and the org must come from the personal group's
+// org_id instead of the path shape.
+func TestIdentityOrgPaths_RootPersonalGroupIsNotAnOrg(t *testing.T) {
+	groups := map[string]groupInfo{
+		"root":     {path: "system", kind: "system"},
+		"personal": {path: "system.p_abc", kind: "personal", orgID: "root"},
+		"acme":     {path: "system.acme", kind: "user"},
+	}
+	set := GroupSet{Direct: []string{"personal"}}
+	orgs := identityOrgPaths(set, groups)
+	if orgs["system.p_abc"] {
+		t.Errorf("personal group path treated as org: %v", orgs)
+	}
+	if !orgs["system"] {
+		t.Errorf("org resolved from org_id missing: %v", orgs)
+	}
+	// A direct membership in the root still gives the root as org.
+	if orgs := identityOrgPaths(GroupSet{Direct: []string{"root"}}, groups); !orgs["system"] {
+		t.Errorf("root membership: %v", orgs)
+	}
+	// A personal group under an ordinary org resolves to that org.
+	groups["acmePersonal"] = groupInfo{path: "system.acme.p_abc", kind: "personal", orgID: "acme"}
+	if orgs := identityOrgPaths(GroupSet{Direct: []string{"acmePersonal"}}, groups); !orgs["system.acme"] {
+		t.Errorf("personal under org: %v", orgs)
+	}
+}
+
 func TestIdentityVisibility_GroupsList(t *testing.T) {
 	f := newIVFixture(t)
 	res := ivRun(f, ivUSales, `{ groups { id } }`)
