@@ -66,7 +66,8 @@ directory instead of racing the bind.
   dump is byte-identical to the last recorded pre-migration backup
   nothing is re-uploaded and the existing key is returned — identical
   content needs no duplicate bytes, and the response still names the
-  exact artifact covering the migration.
+  exact artifact covering the migration. A request whose caller hung up
+  while it waited for a running backup takes none.
 - `GET /health` — daemon state (`lastBackupAt`, `preMigration`) for
   diagnostics. (The server's `GET /health/backup` remains the
   monitoring signal.)

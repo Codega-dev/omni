@@ -37,7 +37,11 @@ a backup with a known key newer than the RPO (`OMNI_BACKUP_MAX_AGE`,
 default `15m` — the same definition `/health/backup` uses for healthy)
 is *cited* as the covering backup with zero dump and zero delay, the
 steady-state prod path; otherwise one on-demand full backup is
-*triggered* and authorizes on success. Either way the apply response
+*triggered* and authorizes on success. The daemon takes one backup at a
+time, so a triggered one may queue behind a scheduled one; the apply waits
+(up to `OMNI_BACKUP_TIMEOUT`, default `10m`) and cites the scheduled backup
+if that lands fresh first. A client must keep the request open that long:
+hanging up abandons the apply. Either way the apply response
 carries the covering backup as `backup: {key, hash, at, uploaded}`
 (`uploaded:false` = cited, nothing new landed), and the audit line
 names its key. No daemon reachable (dev, or a box without backups)

@@ -24,9 +24,10 @@ import (
 //
 // Concurrency: every backup path — the ticker loop and this
 // endpoint — holds backupMu. A trigger arriving mid-tier-backup
-// waits; a tick arriving mid-trigger waits. The ticker's period is
-// a minute and tier work is minutes at most, so neither waits
-// long, and the migration caller sets its own timeout anyway.
+// waits; a tick arriving mid-trigger waits. A large database takes
+// minutes per backup, so a trigger can queue for a while: the caller
+// sets its own timeout, and a trigger whose caller has gone by the
+// time it gets the lock takes no backup.
 //
 // Failure is fail-closed: if the socket is unavailable the
 // migration falls back to explicit --allow-destructive, exactly
@@ -60,6 +61,9 @@ func (t *backupTrigger) handleBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	backupMu.Lock()
 	defer backupMu.Unlock()
+	if r.Context().Err() != nil {
+		return // the migration hung up while queued; nobody needs this dump
+	}
 	rec, uploaded, err := preMigrationBackup(t.client, t.st, time.Now())
 	if err != nil {
 		http.Error(w, "backup: "+err.Error(), http.StatusInternalServerError)

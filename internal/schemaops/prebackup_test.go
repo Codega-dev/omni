@@ -354,3 +354,50 @@ func TestDefaultBackupPolicy_IniDefaults(t *testing.T) {
 		t.Errorf("Timeout = %v, want 10m", p.Timeout)
 	}
 }
+
+// The daemon takes one backup at a time, so a trigger queues behind a
+// scheduled one. When that one lands fresh, the migration goes ahead on it
+// and withdraws the trigger instead of waiting for a second dump.
+func TestEnsureMigrationBackup_CitesBackupThatLandsWhileQueued(t *testing.T) {
+	defer func(d time.Duration) { backupPoll = d }(backupPoll)
+	backupPoll = 10 * time.Millisecond
+
+	stale := time.Now().Add(-20 * time.Minute).UTC().Format(time.RFC3339)
+	state := writeBackupState(t, `{"lastBackupAt": {"5min": "`+stale+`"},
+		"lastBackupKey": {"5min": "backups/db/5min/old.dump"}}`)
+
+	sock := filepath.Join(os.TempDir(), fmt.Sprintf("ob-queue-%d.sock", os.Getpid()))
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close(); _ = os.Remove(sock) })
+	withdrawn := make(chan struct{})
+	go func() {
+		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Queued; meanwhile the scheduled backup finishes.
+			at := time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339)
+			next := state + ".next"
+			_ = os.WriteFile(next, []byte(`{"lastBackupAt": {"5min": "`+at+`"},
+				"lastBackupKey": {"5min": "backups/db/5min/landed.dump"}}`), 0600)
+			_ = os.Rename(next, state)
+			<-r.Context().Done()
+			close(withdrawn)
+		}))
+	}()
+
+	decision, err := EnsureMigrationBackup(context.Background(), false, BackupPolicy{
+		SockPath: sock, StatePath: state, MaxAge: 15 * time.Minute, Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decision.Allow || decision.Cover == nil || decision.Cover.Key != "backups/db/5min/landed.dump" {
+		t.Errorf("decision = %+v, want the scheduled backup that landed", decision)
+	}
+	select {
+	case <-withdrawn:
+	case <-time.After(5 * time.Second):
+		t.Error("the queued trigger was not withdrawn")
+	}
+}

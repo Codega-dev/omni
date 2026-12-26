@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -359,5 +360,19 @@ func TestBackupEndpoint_TriggerAndHealth(t *testing.T) {
 	}
 	if h.PreMigration == nil || h.PreMigration.Key != got.Key {
 		t.Errorf("health preMigration = %+v, want key %q", h.PreMigration, got.Key)
+	}
+}
+
+// A trigger whose migration hung up while it was queued takes no backup.
+func TestBackupTriggerSkipsACallerThatLeft(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodPost, "/backup", nil).WithContext(ctx)
+	st := &localState{}
+	// A nil store: a dump would reach it and panic, or fail with a 500.
+	w := httptest.NewRecorder()
+	(&backupTrigger{st: st}).handleBackup(w, r)
+	if st.PreMigration != nil || w.Body.Len() != 0 {
+		t.Errorf("took a backup for a caller that left: %+v %q", st.PreMigration, w.Body.String())
 	}
 }

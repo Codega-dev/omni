@@ -142,9 +142,10 @@ type BackupDecision struct {
 //     socket traffic — the steady-state prod path, and why
 //     production reboots stay fast.
 //   - slow path: nothing fresh. One on-demand full backup is
-//     triggered and authorizes on success. Fires only when
-//     backups are already degraded, when a guaranteed snapshot
-//     is most valuable.
+//     triggered and authorizes on success. The daemon takes one
+//     backup at a time, so the trigger may queue behind a
+//     scheduled one; if that one finishes first and is fresh, it
+//     is cited and the trigger is withdrawn.
 //
 // Failures fail closed: no daemon → legacy refusal (destructive
 // ops refused unless the explicit flag is passed); reachable but
@@ -174,7 +175,7 @@ func EnsureMigrationBackup(ctx context.Context, allowFlag bool, policy BackupPol
 				cover.Key, age.Round(time.Minute), policy.MaxAge),
 		}, nil
 	}
-	cover, err := triggerBackup(ctx, policy.SockPath, policy.Timeout)
+	cover, age, err := awaitBackup(ctx, policy)
 	if err != nil {
 		if isDialError(err) {
 			return BackupDecision{
@@ -184,6 +185,14 @@ func EnsureMigrationBackup(ctx context.Context, allowFlag bool, policy BackupPol
 			}, nil
 		}
 		return BackupDecision{}, fmt.Errorf("pre-migration backup: %w (refusing to migrate without a covering backup)", err)
+	}
+	if cover.Via == "recent-backup" {
+		return BackupDecision{
+			Allow: true,
+			Cover: cover,
+			Reason: fmt.Sprintf("covering backup %s (taken %s ago, finished while this change waited)",
+				cover.Key, age.Round(time.Minute)),
+		}, nil
 	}
 	cover.Via = "pre-migration-backup"
 	how := "new full backup"
@@ -196,6 +205,43 @@ func EnsureMigrationBackup(ctx context.Context, allowFlag bool, policy BackupPol
 		Reason: fmt.Sprintf("covering backup %s (%s)",
 			cover.Key, how),
 	}, nil
+}
+
+// backupPoll is how often a waiting migration rereads the daemon's state
+// file. A var so tests need not wait it out.
+var backupPoll = 2 * time.Second
+
+// awaitBackup triggers an on-demand backup and returns the first covering
+// one: the triggered backup, or a scheduled backup that finished during the
+// wait and is newer than MaxAge (Via "recent-backup", with its age).
+//
+// A trigger error is returned as it is, unless a fresh backup landed first.
+func awaitBackup(ctx context.Context, policy BackupPolicy) (*BackupCover, time.Duration, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // withdraws a trigger still queued in the daemon
+
+	type result struct {
+		cover *BackupCover
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		cover, err := triggerBackup(ctx, policy.SockPath, policy.Timeout)
+		done <- result{cover, err}
+	}()
+	tick := time.NewTicker(backupPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case r := <-done:
+			return r.cover, 0, r.err
+		case <-tick.C:
+			if cover, age, ok := citeRecentBackup(policy.StatePath, policy.MaxAge, time.Now()); ok {
+				cover.Via = "recent-backup"
+				return cover, age, nil
+			}
+		}
+	}
 }
 
 // citeRecentBackup implements the fast path: scan the daemon's
