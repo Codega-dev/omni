@@ -49,6 +49,20 @@ func StateDirectory() string {
 // with no trimming or slash conversion, and is "" outside Git Bash.
 func GitBashExePath() string { return os.Getenv("EXEPATH") }
 
+// Locale returns the user's preferred locale as the login session sets it,
+// from LC_ALL, then LC_MESSAGES, then LANG — POSIX precedence for message
+// language — taking the first non-empty value. It is returned exactly as
+// read, codeset included (for example "de_AT.UTF-8"), and is "" when all
+// three are unset or empty.
+func Locale() string {
+	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // Environ returns a copy of the environment the process inherited, in
 // "KEY=value" form, for handing to a child process (exec.Cmd.Env), with
 // entries added, replaced or dropped as the child needs. It is never for

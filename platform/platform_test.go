@@ -113,6 +113,32 @@ func TestEnvironIsACopy(t *testing.T) {
 	}
 }
 
+func TestLocale(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"only LANG", map[string]string{"LANG": "fr_FR.UTF-8"}, "fr_FR.UTF-8"},
+		{"LC_MESSAGES beats LANG", map[string]string{"LC_MESSAGES": "es_ES", "LANG": "fr_FR"}, "es_ES"},
+		{"LC_ALL beats both", map[string]string{"LC_ALL": "de_AT.UTF-8", "LC_MESSAGES": "es_ES", "LANG": "fr_FR"}, "de_AT.UTF-8"},
+		{"empty LC_ALL falls through", map[string]string{"LC_ALL": "", "LC_MESSAGES": "es_ES", "LANG": "fr_FR"}, "es_ES"},
+		{"empty LC_MESSAGES falls through to LANG", map[string]string{"LC_ALL": "", "LC_MESSAGES": "", "LANG": "fr_FR"}, "fr_FR"},
+		{"all empty", map[string]string{"LC_ALL": "", "LC_MESSAGES": "", "LANG": ""}, ""},
+		{"all unset", map[string]string{}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+				t.Setenv(k, tc.env[k])
+			}
+			if got := Locale(); got != tc.want {
+				t.Errorf("Locale() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAppInstallDirsSkipsUnset(t *testing.T) {
 	t.Setenv("ProgramFiles", `C:\Program Files`)
 	t.Setenv("ProgramFiles(x86)", "")
