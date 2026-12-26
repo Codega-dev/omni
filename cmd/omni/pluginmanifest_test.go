@@ -23,7 +23,7 @@ func TestLoadDevSpec_GoDefault(t *testing.T) {
 	if spec.run != "" {
 		t.Errorf("run = %q, want empty (default $OMNI_DEV_OUT)", spec.run)
 	}
-	if want := []string{"**/*.go", "go.mod", "go.sum"}; !reflect.DeepEqual(spec.watch, want) {
+	if want := []string{"**/*.go", "go.mod", "go.sum", "permissions.txt", "roles.txt"}; !reflect.DeepEqual(spec.watch, want) {
 		t.Errorf("watch = %v, want %v", spec.watch, want)
 	}
 	if !spec.isGo {
