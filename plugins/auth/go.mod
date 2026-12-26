@@ -1,6 +1,6 @@
 module example.com/omni-plugin-auth
 
-go 1.26.0
+go 1.27.0
 
 replace example.com/omni => ../..
 
