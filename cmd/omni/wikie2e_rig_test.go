@@ -473,7 +473,7 @@ func (in *install) config(dsn, password string) {
 	}
 	writeFiles(in.t, in.dir, files)
 	// What configs/omni.ini would otherwise set for a production machine.
-	writeFiles(in.t, in.dir, map[string]string{"configs/omni.dev.ini": "OMNI_APPS_DIR =\nOMNI_WEBAPP_DIR =\nTLS_CERT_FILE =\nTLS_KEY_FILE =\nHTTPS_PORT =\n"})
+	writeFiles(in.t, in.dir, map[string]string{"configs/omni.dev.ini": "OMNI_APPS_DIR = " + filepath.Join(in.dir, "apps") + "\nOMNI_WEBAPP_DIR =\nTLS_CERT_FILE =\nTLS_KEY_FILE =\nHTTPS_PORT =\n"})
 }
 
 // environ is all the environment a process of the install gets: a home of its
@@ -541,9 +541,12 @@ func (in *install) omni(args ...string) string {
 	return out
 }
 
-func (in *install) tryOmni(args ...string) (string, error) {
+func (in *install) tryOmni(args ...string) (string, error) { return in.tryOmniWith(nil, args...) }
+
+// tryOmniWith is tryOmni with env added to the environment.
+func (in *install) tryOmniWith(env []string, args ...string) (string, error) {
 	cmd := exec.Command(filepath.Join(in.dir, "bin", "omni"), args...)
-	cmd.Dir, cmd.Env = in.dir, in.environ()
+	cmd.Dir, cmd.Env = in.dir, append(in.environ(), env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

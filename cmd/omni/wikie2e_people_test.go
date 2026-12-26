@@ -112,7 +112,12 @@ func (p *testIdP) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	w.WriteHeader(http.StatusUnauthorized) // the password form
+	// The password form, which answers to this same address. browse knows it by the
+	// status; a browser shows it.
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = io.WriteString(w, `<!doctype html><title>Sign in</title><form method="post">
+<input name="email" type="email"><input name="password" type="password"><button>Sign in</button></form>`)
 }
 
 func (p *testIdP) password(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +202,13 @@ func (p *testIdP) calls(email, name string) {
 	p.names[email] = name
 }
 
+// password is the person's at the provider.
+func (p *person) password() string {
+	p.in.idp.mu.Lock()
+	defer p.in.idp.mu.Unlock()
+	return p.in.idp.accounts[p.email]
+}
+
 // newPerson gives email an account at the provider, and nothing in omni.
 func (in *install) newPerson(email string) *person {
 	in.idp.mu.Lock()
@@ -223,10 +235,7 @@ func (p *person) browse(address string) (url.Values, error) {
 		body, _ := io.ReadAll(res.Body)
 		res.Body.Close()
 		if res.StatusCode == http.StatusUnauthorized && strings.HasPrefix(address, p.in.idp.url) {
-			p.in.idp.mu.Lock()
-			pass := p.in.idp.accounts[p.email]
-			p.in.idp.mu.Unlock()
-			if res, err = p.browser.PostForm(address, url.Values{"email": {p.email}, "password": {pass}}); err != nil {
+			if res, err = p.browser.PostForm(address, url.Values{"email": {p.email}, "password": {p.password()}}); err != nil {
 				return nil, err
 			}
 			body, _ = io.ReadAll(res.Body)

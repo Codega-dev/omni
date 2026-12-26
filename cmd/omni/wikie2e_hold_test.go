@@ -39,6 +39,9 @@ type heldPerson struct {
 	Email string `json:"email"`
 	Name  string `json:"name"` // "" when the account has none
 	Key   string `json:"key"`
+	// Password is theirs at the test's sign-in provider, for a client that signs in
+	// with a browser.
+	Password string `json:"password"`
 }
 
 // TestWikiE2EHold sets up what TestWikiE2E does and keeps it running for somebody
@@ -80,7 +83,7 @@ func TestWikiE2EHold(t *testing.T) {
 	defer control.Close()
 	held := heldServer{Endpoint: w.base + "/query", Control: control.URL, Secret: secret, People: map[string]heldPerson{}}
 	for name, p := range map[string]*person{"rita": w.rita, "eli": w.eli, "emma": w.emma, "pat": w.pat} {
-		held.People[name] = heldPerson{ID: p.id, Email: p.email, Name: w.nameOf(p), Key: p.key}
+		held.People[name] = heldPerson{ID: p.id, Email: p.email, Name: w.nameOf(p), Key: p.key, Password: p.password()}
 	}
 	raw, err := json.Marshal(held)
 	if err != nil {
@@ -125,6 +128,15 @@ func TestWikiE2EHold(t *testing.T) {
 	}
 }
 
+// publishApp publishes the built web app in dir with omni's command, as the operator.
+func (w *world) publishApp(dir string) (string, error) {
+	out, err := w.tryOmniWith([]string{"OMNI_API_KEY=" + w.op.key}, "app", "publish", "-server", w.base, "-dir", dir)
+	if err != nil {
+		return "", fmt.Errorf("omni app publish: %w\n%s", err, out)
+	}
+	return out, nil
+}
+
 func (w *world) nameOf(p *person) string {
 	w.t.Helper()
 	var out struct{ Users []struct{ Name string } }
@@ -144,6 +156,7 @@ func (w *world) nameOf(p *person) string {
 //	POST /omni/start           start it, and wait until the wiki answers
 //	POST /signin?who=eli       a new key for that person, from a new sign-in
 //	POST /push?path=a.md       commit the body to the published branch past omni
+//	POST /app?dir=/built       publish a folder as the web app the server has at "/"
 //	GET  /published?path=a.md  a file of the published branch, from the repository
 //	GET  /log?draft=id         the last commits of a draft, or of the published
 //	                           branch: author and subject, then the files
@@ -210,6 +223,9 @@ func (w *world) holdControl(secret string, jobs chan<- func()) http.Handler {
 	handle("POST /push", func(r *http.Request, body string) (string, error) {
 		w.pushPast(r.URL.Query().Get("path"), body)
 		return "", nil
+	})
+	handle("POST /app", func(r *http.Request, _ string) (string, error) {
+		return w.publishApp(r.URL.Query().Get("dir"))
 	})
 	handle("GET /published", func(r *http.Request, _ string) (string, error) {
 		return w.tryGit(w.origin, "show", "main:"+r.URL.Query().Get("path"))
