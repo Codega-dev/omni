@@ -54,7 +54,13 @@ within one request the caller's resolved rules and role lookups are
 reused across rows of the same resource, action and group, so a list of
 rows of one group selecting `writable` and `delete` costs a number of
 permission and membership queries that does not grow with the rows when
-no rule is conditional. `moves` may read what a guard needs per row.
+no rule is conditional. `moves` asks the move rules only about the states
+a transition runs to from the row's state: the edges out of a state are
+read once per request, a row whose state has no edge out costs no read,
+and any other row costs one read of the stored row plus what the move
+rules and a guard read for each of those edges. The cost of `moves` for a
+row therefore follows the edges out of its state and never the number of
+workflow states.
 
 The per-request state behind that reuse — the decision cache and the
 group memo — is installed once per GraphQL document on the request's

@@ -93,10 +93,15 @@ type accessDecisionCache struct {
 	// rule is conditional, so an unconditional action can use the
 	// plain decision for every row without reading the stored row.
 	conditional map[string]bool
+	// moveTargets holds, per from state id, the states a transition
+	// runs to (moveTargetsFrom), so a list of tickets reads the edges
+	// out of each state once, not once per row.
+	moveTargets map[string][]string
 }
 
 func newAccessDecisionCache() *accessDecisionCache {
 	return &accessDecisionCache{
+		moveTargets: map[string][]string{},
 		plain:       map[string]bool{},
 		plainErr:    map[string]error{},
 		rows:        map[string]bool{},
@@ -646,41 +651,120 @@ func (r *rowAccessResolver) delete() (bool, error) {
 
 // moves lists the workflow state ids this ticket may be moved to now:
 // the targets whose stateId update passes every move rule and the
-// transition permission. Non-tickets have no moves.
+// transition permission, sorted by id. Non-tickets have no moves.
+//
+// Only the states a transition runs to from the row's state are asked
+// about (moveTargetsFrom), and the stored row is read once for all of
+// them, so a row costs reads in proportion to the edges out of its
+// state, never to the size of the workflow vocabulary, and a row whose
+// state has no edge out costs none.
 func (r *rowAccessResolver) moves() ([]any, error) {
 	if !isTicketUpdateTable(r.t) || r.b.ds == nil || r.b.perms == nil {
 		return []any{}, nil
 	}
-	ws, ok := r.b.s.Tables["WorkflowStates"]
-	if !ok {
+	if _, ok := r.b.s.Tables["WorkflowStates"]; !ok {
 		return []any{}, nil
 	}
-	states, err := r.b.ds.List(r.ctx, ws, []string{"id"}, ListOptions{})
-	if err != nil {
-		return nil, err
+	if !r.visible() {
+		return []any{}, nil
 	}
-	var out []any
-	for _, st := range states {
-		targetID := canonicalTicketValue(st["id"])
-		if targetID == "" || targetID == canonicalTicketValue(r.row["state_id"]) {
-			continue
-		}
-		if r.moveAllowed(targetID) {
+	// The row map carries state_id whenever the read that produced it
+	// read the column; only without it is the stored row read first.
+	var stored map[string]any
+	fromVal, has := r.row["state_id"]
+	if !has {
+		stored = r.storedRow()
+		fromVal = stored["state_id"]
+	}
+	fromID := canonicalTicketValue(fromVal)
+	targets := moveTargetsFrom(r.ctx, r.b.ds, r.b.s, fromID)
+	if len(targets) == 0 {
+		return []any{}, nil
+	}
+	if stored == nil {
+		stored = r.storedRow()
+	}
+	out := []any{}
+	for _, targetID := range targets {
+		if r.moveAllowed(targetID, stored) {
 			out = append(out, targetID)
 		}
-	}
-	if out == nil {
-		out = []any{}
 	}
 	return out, nil
 }
 
-// moveAllowed reports whether moving this row to targetID would pass
-// the transition permission and every move rule.
-func (r *rowAccessResolver) moveAllowed(targetID string) bool {
-	if !r.visible() {
-		return false
+// moveTargetsFrom lists, sorted, the ids of the states a transition
+// runs to from fromID, leaving out fromID itself. They are the only
+// states a move can reach: rule 2 of decideTicketMove refuses every
+// target with no edge from the stored state, so moves asks the move
+// rules about these and no others. The answer depends on the from
+// state alone, so one request reads it once per from state through
+// the request's accessDecisionCache; rows whose state has no edge out
+// cost no read at all. An empty fromID, a schema with no
+// WorkflowTransitions table and a failed read all give no targets
+// (fail closed, as a failed edge read denies the move); a failed read
+// is not cached.
+func moveTargetsFrom(ctx context.Context, ds DataSource, s ir.Schema, fromID string) []string {
+	if fromID == "" || ds == nil {
+		return nil
 	}
+	c := accessCacheFrom(ctx)
+	if c != nil {
+		c.mu.Lock()
+		targets, seen := c.moveTargets[fromID]
+		c.mu.Unlock()
+		if seen {
+			return targets
+		}
+	}
+	tr, ok := s.Tables["WorkflowTransitions"]
+	if !ok {
+		return nil
+	}
+	rows, err := ds.List(ctx, tr, moveTableCols(tr, "to_state_id"),
+		ListOptions{Predicate: &Predicate{Op: OpAnd, Sub: []Predicate{
+			{Op: OpEq, Column: "from_state_id", Value: fromID},
+		}}})
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	targets := []string{}
+	for _, row := range rows {
+		id := canonicalTicketValue(row["to_state_id"])
+		if id == "" || id == fromID || seen[id] {
+			continue
+		}
+		seen[id] = true
+		targets = append(targets, id)
+	}
+	sort.Strings(targets)
+	if c != nil {
+		c.mu.Lock()
+		c.moveTargets[fromID] = targets
+		c.mu.Unlock()
+	}
+	return targets
+}
+
+// storedRow reads this row as stored, every column, for the move rules
+// and their guards: the row map a list hands the resolver may lack
+// text and jsonb columns the query did not select. The row map stands
+// in when the read fails or finds nothing.
+func (r *rowAccessResolver) storedRow() map[string]any {
+	if r.b.ds != nil && r.id != nil {
+		if row, err := r.b.ds.GetByID(r.ctx, r.t, AllColumns(r.t), r.id); err == nil && row != nil {
+			return row
+		}
+	}
+	return r.row
+}
+
+// moveAllowed reports whether moving this row, as stored, to targetID
+// would pass the transition permission and every move rule. The caller
+// has already found the row visible and read stored once for every
+// target.
+func (r *rowAccessResolver) moveAllowed(targetID string, stored map[string]any) bool {
 	flatKind := ""
 	if k, ok := r.b.ticketKinds[r.t.Name]; ok {
 		flatKind = k.Value
@@ -690,12 +774,6 @@ func (r *rowAccessResolver) moveAllowed(targetID string) bool {
 	flatKinds := map[string]string{}
 	for name, k := range r.b.ticketKinds {
 		flatKinds[name] = k.Value
-	}
-	stored := r.row
-	if r.b.ds != nil && r.id != nil {
-		if row, err := r.b.ds.GetByID(r.ctx, r.t, AllColumns(r.t), r.id); err == nil && row != nil {
-			stored = row
-		}
 	}
 	patch := map[string]any{"state_id": targetID}
 	if _, _, err := decideTicketMove(r.ctx, r.b.s, r.b.ds, r.b.rowAccessDeps.roleHolders(), r.t, flatKind, flatKinds, r.id, stored, patch); err != nil {
