@@ -3,6 +3,7 @@ package eventbus
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,16 +23,21 @@ type NotifyConn interface {
 //
 // **invariant:** Run returns only when its context is cancelled; a dropped
 // database connection is reconnected, not surfaced.
+// **invariant:** an outage is logged once when it starts and once when LISTEN
+// works again. While the listener is down no subscriber receives a table
+// event, and nothing else reports it.
 type Listener struct {
 	hub   *Hub
 	open  func(context.Context) (NotifyConn, error)
+	log   *slog.Logger
 	retry time.Duration
+	down  bool // an outage has been logged; only Run's goroutine touches it
 }
 
 // NewListener returns a Listener that publishes to hub and obtains its
-// dedicated connection from open.
-func NewListener(hub *Hub, open func(context.Context) (NotifyConn, error)) *Listener {
-	return &Listener{hub: hub, open: open, retry: time.Second}
+// dedicated connection from open. Outages are reported to log.
+func NewListener(hub *Hub, open func(context.Context) (NotifyConn, error), log *slog.Logger) *Listener {
+	return &Listener{hub: hub, open: open, log: log, retry: time.Second}
 }
 
 // Run consumes notifications until ctx is cancelled. A connection error is not
@@ -39,6 +45,10 @@ func NewListener(hub *Hub, open func(context.Context) (NotifyConn, error)) *List
 func (l *Listener) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if err := l.consume(ctx); err != nil && ctx.Err() == nil {
+			if !l.down {
+				l.down = true
+				l.log.Error("event listener down: subscriptions receive no table events until it reconnects", "err", err)
+			}
 			select {
 			case <-ctx.Done():
 			case <-time.After(l.retry):
@@ -57,6 +67,10 @@ func (l *Listener) consume(ctx context.Context) error {
 	defer conn.Close(context.Background())
 	if _, err := conn.Exec(ctx, "listen "+Channel); err != nil {
 		return err
+	}
+	if l.down {
+		l.down = false
+		l.log.Info("event listener reconnected")
 	}
 	for {
 		n, err := conn.WaitForNotification(ctx)

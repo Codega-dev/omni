@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/jackc/pgx/v5/pgxpool"
 	"log"
 	"os"
 	"path/filepath"
@@ -197,5 +198,32 @@ func TestApplyDBPasswordOnlyFillsAnEmptyPassword(t *testing.T) {
 	applyDBPassword(cfg, "other")
 	if cfg.Password != "from-file" {
 		t.Error("an existing password must not be replaced")
+	}
+}
+
+// TestListenConnConfig: pool settings in the DSN must not reach the event
+// listener's connection. Postgres refuses an unknown parameter, and the
+// listener then never delivers a subscription event.
+func TestListenConnConfig(t *testing.T) {
+	pool, err := pgxpool.ParseConfig("postgres://omni@db.test/omni?pool_max_conns=16&pool_min_conns=2&application_name=omni")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyDBPassword(pool.ConnConfig, "from-file")
+	pool.ConnConfig.Tracer = &queryTracer{}
+	cfg := listenConnConfig(pool)
+	for k := range cfg.RuntimeParams {
+		if strings.HasPrefix(k, "pool_") {
+			t.Errorf("pool setting %q would be sent to Postgres", k)
+		}
+	}
+	if cfg.RuntimeParams["application_name"] != "omni" {
+		t.Error("an ordinary Postgres parameter was lost")
+	}
+	if cfg.Password != "from-file" {
+		t.Error("the listener does not use the secrets file's password")
+	}
+	if cfg.Tracer != nil || pool.ConnConfig.Tracer == nil {
+		t.Error("only the pool's own config keeps the query tracer")
 	}
 }

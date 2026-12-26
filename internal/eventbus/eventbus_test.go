@@ -1,7 +1,10 @@
 package eventbus
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +133,7 @@ func TestListener_RepublishesNotifications(t *testing.T) {
 		`{"event_type":"invoices.created","resource_type":"invoices","resource_id":"x"}`,
 		`not json`, // malformed — skipped, not fatal
 	}}
-	l := NewListener(hub, func(context.Context) (NotifyConn, error) { return conn, nil })
+	l := NewListener(hub, func(context.Context) (NotifyConn, error) { return conn, nil }, slog.New(slog.DiscardHandler))
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -143,5 +146,40 @@ func TestListener_RepublishesNotifications(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("listener delivered no event")
+	}
+}
+
+// TestListener_LogsAnOutageOnce: a connection that keeps failing is reported
+// once, not once per retry, and its recovery is reported too.
+func TestListener_LogsAnOutageOnce(t *testing.T) {
+	hub := NewHub()
+	ch, cancel := hub.Subscribe("invoices")
+	defer cancel()
+	var out bytes.Buffer
+	opens := 0
+	conn := &fakeConn{notifs: []string{`{"event_type":"invoices.created","resource_type":"invoices","resource_id":"x"}`}}
+	l := NewListener(hub, func(context.Context) (NotifyConn, error) {
+		if opens++; opens <= 3 {
+			return nil, errors.New("connection refused by server")
+		}
+		return conn, nil
+	}, slog.New(slog.NewTextHandler(&out, nil)))
+	l.retry = time.Millisecond
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx); close(done) }()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Error("no event after the listener recovered")
+	}
+	stop()
+	<-done
+	if n := strings.Count(out.String(), "connection refused by server"); n != 1 {
+		t.Errorf("outage logged %d times, want 1:\n%s", n, out.String())
+	}
+	if !strings.Contains(out.String(), "reconnected") {
+		t.Errorf("recovery not logged:\n%s", out.String())
 	}
 }

@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -299,7 +300,7 @@ func listenLive(t *testing.T, l *commentLive) {
 			return nil, err
 		}
 		return c.Hijack(), nil
-	})
+	}, slog.New(slog.DiscardHandler))
 	go func() { defer close(done); listener.Run(ctx) }()
 	probe, unsub := l.hub.Subscribe("probe")
 	defer unsub()
