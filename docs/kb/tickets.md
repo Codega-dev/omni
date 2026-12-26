@@ -585,7 +585,8 @@ column; a new fact about a comment gets a column of its own.
 
 - **Thread.** `parent_id` names the comment this one replies to. A hook refuses
   a parent on another ticket. A comment has been edited when
-  `updated_at > created_at`; there is no edited column.
+  `updated_at > created_at`; there is no edited column. Only a write to `body`
+  moves a comment's `updated_at`: resolving a comment is not an edit.
 - **Audience.** `audience` is `group` (default, a staff note) or `external`
   (a message to the customer). A `group` comment carries `audience_group_id`:
   the engine stamps the ticket's `group_id` when it is omitted, and refuses a

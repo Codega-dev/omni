@@ -511,9 +511,33 @@ func BuildInsert(t ir.TableDef, values map[string]any, returningCols []string) (
 	return sql, args, nil
 }
 
+// bumpsUpdatedAt reports whether an update of t that writes values also sets
+// updated_at to the database's now(). It does on every @timestamps table,
+// with two exceptions: a patch that names updated_at itself keeps its value,
+// and a comment moves only when its body is written, because
+// updated_at > created_at is how a reader tells that a comment was edited —
+// resolving one is not an edit.
+func bumpsUpdatedAt(t ir.TableDef, values map[string]any) bool {
+	if !t.Directives.Timestamps || t.FieldsByName["updated_at"] == nil {
+		return false
+	}
+	if _, given := values["updated_at"]; given {
+		return false
+	}
+	if t.Name == commentsTable {
+		_, edited := values["body"]
+		return edited
+	}
+	return true
+}
+
 // BuildUpdate returns "UPDATE t SET col = $n, … WHERE pk = $last
 // RETURNING …" plus args. Empty values is an error — an update with no
 // SET clause is a SQL syntax error and almost certainly a caller bug.
+//
+// **invariant:** all three update builders move updated_at the same way
+// (bumpsUpdatedAt), so no write path can leave a changed row looking
+// untouched.
 func BuildUpdate(t ir.TableDef, id any, values map[string]any, returningCols []string) (string, []any, error) {
 	pk := PrimaryKeyColumn(t)
 	if pk == "" {
@@ -528,6 +552,9 @@ func BuildUpdate(t ir.TableDef, id any, values map[string]any, returningCols []s
 	for i, c := range cols {
 		setClauses[i] = fmt.Sprintf("%s = $%d", c, i+1)
 		args = append(args, values[c])
+	}
+	if bumpsUpdatedAt(t, values) {
+		setClauses = append(setClauses, "updated_at = now()")
 	}
 	args = append(args, id)
 	sql := fmt.Sprintf("UPDATE %s SET %s WHERE %s = $%d RETURNING %s",
@@ -561,6 +588,9 @@ func BuildUpdateChecked(t ir.TableDef, id any, values map[string]any, returningC
 		setClauses[i] = fmt.Sprintf("%s = $%d", c, i+1)
 		args = append(args, values[c])
 	}
+	if bumpsUpdatedAt(t, values) {
+		setClauses = append(setClauses, "updated_at = now()")
+	}
 	args = append(args, id, checkVal)
 	sql := fmt.Sprintf("UPDATE %s SET %s WHERE %s = $%d AND %s = $%d RETURNING %s",
 		SQLTableName(t),
@@ -593,6 +623,9 @@ func BuildUpdateMatching(t ir.TableDef, id any, values map[string]any, returning
 	for i, c := range cols {
 		setClauses[i] = fmt.Sprintf("%s = $%d", c, i+1)
 		args = append(args, values[c])
+	}
+	if bumpsUpdatedAt(t, values) {
+		setClauses = append(setClauses, "updated_at = now()")
 	}
 	args = append(args, id)
 	pkPlace := len(args)

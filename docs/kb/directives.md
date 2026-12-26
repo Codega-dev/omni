@@ -39,6 +39,13 @@ the table — unless the table already declares them (`expandTimestamps` in
 `parser.go`). Lifting this into the parser means every downstream generator sees the
 timestamp columns as ordinary fields. The `default(now())` lets an INSERT omit them.
 
+Every update the engine writes sets `updated_at` to the database's `now()`, so it
+is the time of the row's last change. A patch that names `updatedAt` keeps the value
+it gives. Two updates leave it alone: descendants whose `path` moves with a
+reparented row, and a `TicketComments` update that does not write `body`. For a
+typed ticket it is the shared `Tickets` row's, and a change to the kind's own
+columns moves it too. SQL written outside the engine must set it itself.
+
 ```
 table Plans {
   id    uuid  pk  default(gen_random_uuid())

@@ -43,7 +43,7 @@ CREATE TABLE plugins(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UN
   last_registered_at timestamptz DEFAULT now(), last_seen_at timestamptz DEFAULT now());
 CREATE TABLE workflowstates(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), ticket_kind text, name text, category text, state_type text, turn text);
 CREATE TABLE workflowtransitions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), from_state_id uuid, to_state_id uuid, name text, roles jsonb NOT NULL DEFAULT '[]');
-CREATE TABLE tickets(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, kind text, path ltree, title text, state_id uuid, owner_user_id uuid, created_at timestamptz DEFAULT now());
+CREATE TABLE tickets(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, kind text, path ltree, title text, state_id uuid, owner_user_id uuid, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
 CREATE TABLE accessrequests_data(id uuid PRIMARY KEY, principal_id uuid, group_role_id uuid, grants jsonb, origin text);
 CREATE TABLE ticketcomments(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, ticket_id uuid, author_id uuid, body text);
 CREATE TABLE invoices(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), group_id uuid, number text, amount int);
