@@ -487,16 +487,45 @@ func extraRoots(caFile string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// httpClientForCA builds the SDK's HTTP client: the shared transport
-// with the default timeout, trusting the system roots plus the PEM
-// bundle in caFile when named. Enroll and NewClient share it, so CAFile
-// applies to the enrol request carrying the one-time token too.
+// A connection to omni that has been silent for deadConnAfter is asked for a
+// sign of life, and closed when none comes within deadConnAnswer; the next
+// request dials a new one. HTTP/2 puts every request on one connection, so
+// without this a network path that dies fails every request until the kernel
+// gives up on the connection, many minutes on. The WebSocket has its own check
+// (wsPingInterval).
+//
+// **invariant:** the two together are less than defaultHTTPTimeout, so a
+// request on a dead connection drops it rather than timing out and leaving it
+// for the next one.
+const (
+	deadConnAfter  = 10 * time.Second
+	deadConnAnswer = 5 * time.Second
+)
+
+// httpClientForCA builds the SDK's HTTP client: the default transport's
+// settings with the default timeout, trusting the system roots plus the PEM
+// bundle in caFile when named, and dropping connections that stopped answering
+// (see deadConnAfter). Enroll and NewClient share it, so CAFile applies to the
+// enrol request carrying the one-time token too.
+//
+// A program that replaced http.DefaultTransport with another RoundTripper gets
+// that one as it is, unless caFile is named.
 func httpClientForCA(caFile string) (*http.Client, error) {
-	transport := http.DefaultTransport
-	if roots, err := extraRoots(caFile); err != nil {
+	roots, err := extraRoots(caFile)
+	if err != nil {
 		return nil, err
-	} else if roots != nil {
-		transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+	}
+	shared, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		if roots == nil {
+			return &http.Client{Timeout: defaultHTTPTimeout, Transport: http.DefaultTransport}, nil
+		}
+		shared = &http.Transport{ForceAttemptHTTP2: true}
+	}
+	transport := shared.Clone()
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: deadConnAfter, PingTimeout: deadConnAnswer}
+	if roots != nil {
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots}
 	}
 	return &http.Client{Timeout: defaultHTTPTimeout, Transport: transport}, nil
 }
