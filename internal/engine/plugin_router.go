@@ -29,9 +29,13 @@ import (
 // PluginConn is the abstraction a plugin connection must satisfy to
 // participate in reverse RPC. The WS handler implements this; tests
 // stub it.
+//
+// **invariant:** two PluginConn values are == exactly when they are the same
+// connection. The router decides by it whose answer a call may take.
 type PluginConn interface {
-	// PluginID is a stable identifier for the connection. Used in
-	// router diagnostics and in registration confirmation frames.
+	// PluginID is a stable identifier for the connection, never given to
+	// a later one. Used in router diagnostics and in registration
+	// confirmation frames.
 	PluginID() string
 
 	// Identity is the authenticated principal behind the connection
@@ -387,8 +391,8 @@ type rpcResult struct {
 
 // pendingCall is one Dispatch waiting for its answer.
 type pendingCall struct {
-	pluginID string // the connection the request went to
-	ch       chan rpcResult
+	conn PluginConn // the connection the request went to
+	ch   chan rpcResult
 }
 
 // errorFrame is an rpc.error answer the server makes on a plugin's behalf.
@@ -537,7 +541,7 @@ func (r *PluginRouter) Unregister(conn PluginConn) {
 		}
 	}
 	for id, call := range r.pending {
-		if call.pluginID != conn.PluginID() {
+		if call.conn != conn {
 			continue
 		}
 		select {
@@ -572,7 +576,7 @@ func (r *PluginRouter) Dispatch(ctx context.Context, handler string, identity pl
 		r.mu.Unlock()
 		return nil, ErrNoHandler
 	}
-	r.pending[id] = pendingCall{pluginID: entry.conn.PluginID(), ch: ch}
+	r.pending[id] = pendingCall{conn: entry.conn, ch: ch}
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
@@ -619,17 +623,21 @@ func (r *PluginRouter) Dispatch(ctx context.Context, handler string, identity pl
 }
 
 // DeliverResponse routes an inbound rpc.response / rpc.error frame to
-// the waiting Dispatch call. Returns true when a waiter was matched.
-// Frames that don't match a pending id are silently dropped — the
-// waiter likely cancelled.
-func (r *PluginRouter) DeliverResponse(frame PluginFrame) bool {
+// the waiting Dispatch call. from is the connection the frame arrived
+// on. Returns true when a waiter was matched. Frames that don't match a
+// pending id are silently dropped — the waiter likely cancelled.
+//
+// **invariant:** a call takes its answer only from the connection its
+// request went to. A frame from any other is dropped, and the call goes on
+// waiting.
+func (r *PluginRouter) DeliverResponse(from PluginConn, frame PluginFrame) bool {
 	if frame.Type != FrameRPCResponse && frame.Type != FrameRPCError {
 		return false
 	}
 	r.mu.RLock()
 	call, ok := r.pending[frame.ID]
 	r.mu.RUnlock()
-	if !ok {
+	if !ok || call.conn != from {
 		return false
 	}
 	select {

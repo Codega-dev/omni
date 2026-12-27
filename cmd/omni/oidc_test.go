@@ -388,7 +388,7 @@ func (c *fakeAuthConn) Send(f engine.PluginFrame) error {
 		refuse(pluginproto.CodeUnsupported, "no driver for "+req.Handler)
 	}
 	resp.ID = f.ID
-	go c.router.DeliverResponse(resp)
+	go c.router.DeliverResponse(c, resp)
 	return nil
 }
 

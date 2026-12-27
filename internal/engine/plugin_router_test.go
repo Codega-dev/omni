@@ -52,7 +52,7 @@ func (f *fakePluginConn) Send(frame PluginFrame) error {
 		go func() {
 			reply := f.auto(frame)
 			reply.ID = frame.ID
-			f.router.DeliverResponse(reply)
+			f.router.DeliverResponse(f, reply)
 		}()
 	}
 	return nil

@@ -65,10 +65,10 @@ func (f *fakeChatConn) Send(frame engine.PluginFrame) error {
 	reply, err := f.script(p.Handler, p.Body)
 	if err == nil && reply != nil {
 		payload, _ := json.Marshal(engine.RPCResponsePayload{Result: reply})
-		f.router.DeliverResponse(engine.PluginFrame{Type: engine.FrameRPCResponse, ID: frame.ID, Payload: payload})
+		f.router.DeliverResponse(f, engine.PluginFrame{Type: engine.FrameRPCResponse, ID: frame.ID, Payload: payload})
 	} else if err != nil {
 		payload, _ := json.Marshal(engine.RPCErrorPayload{Code: "BAD", Message: err.Error()})
-		f.router.DeliverResponse(engine.PluginFrame{Type: engine.FrameRPCError, ID: frame.ID, Payload: payload})
+		f.router.DeliverResponse(f, engine.PluginFrame{Type: engine.FrameRPCError, ID: frame.ID, Payload: payload})
 	}
 	return nil
 }
