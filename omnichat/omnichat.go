@@ -12,13 +12,23 @@ import (
 // document framing; omnichat only says what to ask for. Query runs a
 // GraphQL document and unmarshals its data into into. PluginCall
 // invokes a plugin handler with body and returns the handler's raw
-// reply. Upload stores one file and returns its file id. Subscribe
-// runs a GraphQL subscription until ctx ends, calling onEvent for
-// each event payload.
+// reply. Upload stores one file and returns its file id.
+//
+// A Transport that can also run GraphQL subscriptions additionally
+// implements Subscriber; omnichat uses it to watch server-run
+// (mci/) turns. Keeping Subscribe off Transport lets existing
+// transports keep working without a subscription channel: they
+// simply do not get live server rows during a turn.
 type Transport interface {
 	Query(ctx context.Context, query string, vars map[string]any, into any) error
 	PluginCall(ctx context.Context, handler string, body any) (json.RawMessage, error)
 	Upload(ctx context.Context, name, mime string, data []byte) (fileID string, err error)
+}
+
+// Subscriber is the optional subscription channel a Transport may
+// implement. Subscribe runs a GraphQL subscription until ctx ends,
+// calling onEvent for each event payload.
+type Subscriber interface {
 	Subscribe(ctx context.Context, query string, vars map[string]any, onEvent func(json.RawMessage)) error
 }
 

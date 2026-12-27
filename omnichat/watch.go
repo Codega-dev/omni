@@ -51,7 +51,13 @@ func (w *liveWatcher) run(ctx context.Context) {
 	if err := w.refresh(ctx); err != nil {
 		// Best effort: watching is an enhancement, the turn continues.
 	}
-	_ = w.cfg.Transport.Subscribe(ctx, watchQuery, map[string]any{"t": w.convID}, func(raw json.RawMessage) {
+	sub, ok := w.cfg.Transport.(Subscriber)
+	if !ok {
+		// No subscription channel: the initial refresh above still
+		// merges any server rows already written.
+		return
+	}
+	_ = sub.Subscribe(ctx, watchQuery, map[string]any{"t": w.convID}, func(raw json.RawMessage) {
 		w.onEvent(ctx, raw)
 	})
 }

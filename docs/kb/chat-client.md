@@ -22,6 +22,11 @@ type Transport interface {
     Query(ctx context.Context, query string, vars map[string]any, into any) error
     PluginCall(ctx context.Context, handler string, body any) (json.RawMessage, error)
     Upload(ctx context.Context, name, mime string, data []byte) (fileID string, err error)
+}
+
+// Subscriber is the optional subscription channel. A Transport
+// that implements it additionally can watch server-run turns.
+type Subscriber interface {
     Subscribe(ctx context.Context, query string, vars map[string]any, onEvent func(json.RawMessage)) error
 }
 ```
@@ -39,10 +44,14 @@ type Config struct {
 
 `Query` runs a GraphQL document and unmarshals its data into
 `into`; `PluginCall` invokes a plugin handler and returns its raw
-reply; `Upload` stores one file and returns its file id; `Subscribe`
-runs a GraphQL subscription until `ctx` ends, calling `onEvent` for
-each event. A fake `Transport` therefore exercises the whole
-package without a server.
+reply; `Upload` stores one file and returns its file id. A
+`Transport` that also implements `Subscriber` additionally runs
+GraphQL subscriptions: `Subscribe` runs one until `ctx` ends,
+calling `onEvent` for each event. Existing transports without a
+subscription channel still satisfy `Transport`; they just do not
+get live server rows during a turn. A fake `Transport` (with a
+`Subscriber` implementation) therefore exercises the whole package
+without a server.
 
 ## Conversations: Store
 
@@ -141,8 +150,9 @@ An absent hint means it writes, so it needs approval.
 
 For a model id starting with `mci/`, the server runs the tools and
 writes tool and approval rows to the conversation while the turn
-runs. `Respond` watches the conversation's turn rows through
-`Transport.Subscribe` and merges those rows into the sunk `Rows`,
+runs. `Respond` watches the conversation's turn rows through the
+`Subscriber` interface (when the `Transport` implements it) and
+merges those rows into the sunk `Rows`,
 in thread order and before the assistant text of the reply in
 progress: tool rows (status from `toolOutcome`, arguments and
 output in `Detail`, `Meta[MetaFiled]` when the row has filed ids)
