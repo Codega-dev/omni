@@ -1,25 +1,27 @@
-# Chat plugin: serves model turns over its own transcript tables and
-# reports priced turns against the caller's AI quota. Its fragment
-# (chat.dsl) declares ChatSessions and ChatMessages; approving the
-# fragment grants the plugin its own tables, and the manifest states the
-# spend side so the static check sees it.
+# Chat plugin: serves model turns over a Conversations ticket's thread
+# and reports priced turns against the caller's AI quota. Its fragment
+# (chat.dsl) declares ChatSessions and ChatMessages, kept for the
+# conversations import only; approving the fragment grants the plugin
+# its own tables, and the manifest states the spend side so the static
+# check sees it.
 # The chat.openai.* handlers (chat.openai.models, chat.openai.completions,
 # chat.openai.completions.next, chat.openai.completions.cancel) proxy
 # omni's /v1 routes to the seats' model servers: they list each server's
 # models and forward completions, recording priced usage as AI spend
 # under the same aicalls grant. They write no transcript rows.
 write aicalls
-# The worker publishes each turn's stream deltas on chat.<session_id>
-# (fragment channel family); the approval of the fragment grants the
-# publish, and the manifest states it so the static check sees it.
+# The fragment declares the chat.* channel family; the approval of the
+# fragment grants the channel, and the manifest states it so the static
+# check sees it.
 write channel:chat.*
-# The ticket chat path (ticket_id turns) reads and writes core's ticket
-# tables under the plugin's own key: the thread's comments and turn
-# rows, the reply comment's body, and the Conversations ticket's state
-# moves and model. The person's writes — the ticket create, the person's
-# comments, the attachments — run under the caller's grants instead,
-# from [chat_user] in roles.txt. The states resolve by kind and name,
-# so the plugin also reads the workflow states themselves.
+# The saved-turn path (chat.openai.completions with a conversation)
+# reads and writes core's ticket tables under the plugin's own key:
+# the thread's comments and turn rows, the reply comment's body, and
+# the Conversations ticket's state moves and model. The person's
+# writes — the ticket create, the person's comments, the attachments —
+# run under the caller's grants instead, from [chat_user] in roles.txt.
+# The states resolve by kind and name, so the plugin also reads the
+# workflow states themselves.
 read tickets
 read conversations
 write conversations

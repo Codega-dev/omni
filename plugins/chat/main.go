@@ -2,32 +2,28 @@
 // the spend report behind them.
 //
 // The interactive loop runs in the client; this plugin is what the loop
-// calls for a model reply, and it owns the transcript. A turn handler
-// returns at once (a plugin call has a 30-second budget) and the work
-// continues in the background: the worker fills the assistant's
-// ChatMessages row in place, and @personal delivers that row's events to
-// its owner only. The client refetches the row on each event. Beside the
-// row, the worker publishes stream deltas on chat.<session_id> addressed
-// to the session owner, throttled like the row rewrites.
+// calls for a model reply, and it owns the transcript. A completion
+// handler returns at once (a plugin call has a 30-second budget) and the
+// work continues in the background: the worker fills the assistant's
+// turn row in place, and the client refetches the row on each event.
 //
 // Handlers:
 //
 //	chat.models      {}                                              -> { default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }
 //	chat.conversation.create { title?, model?, group_id? }           -> { ticket_id }
-//	chat.turn.start  { session_id | ticket_id, content?, attachments?, tool_results?, model?, tier?, system?, tools? } -> { message_id, ticket_id? }
-//	chat.turn.stop   { message_id, ticket_id? }                      -> { ok }
-//	chat.conversations.import { group_id? }                          -> { copied, skipped, failed: [{session_id, messages, copied}] }
+//
+// ////	chat.conversations.import { group_id? }                          -> { copied, skipped, failed: [{session_id, messages, copied}] }
+//
 //	chat.conversations.pending {}                                    -> { people: [{user_id, sessions, copied, pending}] }
 //	transcribe       { wav: <base64 16 kHz mono PCM16 WAV> }          -> { text, seconds, model, words[{text,start_ms,end_ms}] }
 //
-// A turn runs on either a chat session (session_id) or a Conversations
-// ticket's thread (ticket_id); exactly one is required, and the session
-// path is untouched. The ticket path files the person's message and the
-// plugin's reply as TicketComments rows with their chat facts in
-// TicketCommentTurns, streams the reply's text into the turn row's
-// draft_body, and publishes the deltas on chat.<ticket_id>. The person's
-// comments and the ticket itself are written as the caller; every turn
-// row is the plugin's. See the README for the whole picture.
+// A completion runs through /v1 (chat.openai.completions) and, when it
+// names a conversation, files the person's message and the plugin's
+// reply as TicketComments rows with their chat facts in
+// TicketCommentTurns, streaming the reply's text into the turn row's
+// draft_body. The person's comments and the ticket itself are written
+// as the caller; every turn row is the plugin's. See the README for
+// the whole picture.
 //
 // transcribe is registered when the model is loaded at start or a
 // download is under way; until the model has loaded it refuses with a
@@ -37,19 +33,12 @@
 // never a configuration fault. chat.models reports voice and
 // voice_message on every reply.
 //
-// Two seats serve turns. The default seat takes every turn that names no
-// tier: ordinary chat, a small fast model (a local OpenAI-compatible model
-// server works). The optional strong seat takes tier "strong": garnish's
-// design conversations (the designer's Chat tab and the Designs page's
-// new-design chat) ask for it rather than naming a model, and this
-// configuration says which endpoint and model it is. A deployment that
-// leaves CHAT_STRONG_ENDPOINT and CHAT_STRONG_MODEL empty has no strong
-// tier; chat.models then reports tiers: [] (otherwise ["strong"]). A turn
-// with no tier may name the default model or one in CHAT_MODELS; a turn
-// with a tier names no model. Refusals: TIER_UNAVAILABLE for an unknown or
-// unconfigured tier, MODEL_NOT_OFFERED for a model outside the default and
-// CHAT_MODELS or a model sent with a tier. The turn writes the resolved
-// model id to ChatSessions.model.
+// Two seats serve turns. The default seat takes every completion that
+// names no tier: ordinary chat, a small fast model (a local
+// OpenAI-compatible model server works). The optional strong seat takes
+// tier "strong" and its own model. A deployment that leaves
+// CHAT_STRONG_ENDPOINT and CHAT_STRONG_MODEL empty has no strong tier;
+// chat.models then reports tiers: [] (otherwise ["strong"]).
 //
 // Cached tokens: the provider reads usage.prompt_tokens_details.cached_tokens
 // into ChatMessages.cached_input_tokens, the part of input_tokens served
@@ -59,7 +48,7 @@
 // zero input and output prices record no spend.
 //
 // A plugin calls omni as itself and bypasses @personal, so every handler
-// checks that the session belongs to the caller and stamps user_id
+// checks that the conversation belongs to the caller and stamps user_id
 // itself on every row it writes.
 //
 // Configuration comes from /etc/omni/chat-plugin.ini (production) or
@@ -188,7 +177,6 @@ func main() {
 		store:    newGraphQLStore(p.Mutate),
 		tickets:  ticketStore,
 		imports:  ticketStore,
-		publish:  p.Mutate,
 		provider: seatProvider(cfg, cfg.Default),
 		images:   newOmniImages(p.Client),
 		cfg:      cfg,
@@ -200,7 +188,6 @@ func main() {
 
 	// Turns orphaned by the previous process never complete on their
 	// own: mark every row still streaming as error before serving.
-	srv.interruptStreaming(ctx)
 	srv.interruptTicketTurns(ctx)
 
 	// Voice is optional: a model that is not configured or does not load
@@ -222,20 +209,7 @@ func main() {
 	}
 	srv.voice = voice
 
-	p.Handle("chat.models", srv.models)
-	p.Handle("chat.conversation.create", srv.conversationCreate)
-	p.Handle("chat.turn.start", srv.turnStart)
-	p.Handle("chat.turn.stop", srv.turnStop)
-	p.Handle("chat.conversations.import", srv.conversationsImport)
-	p.Handle("chat.conversations.pending", srv.conversationsPending)
-	p.Handle("chat.openai.models", srv.openAIModels)
-	p.Handle("chat.openai.completions", srv.openAICompletions)
-	p.Handle("chat.openai.completions.next", srv.openAICompletionsNext)
-	p.Handle("chat.openai.completions.cancel", srv.openAICompletionsCancel)
-	p.Handle("chat.conversation.stop", srv.conversationStop)
-	if voice.TranscribePending() {
-		p.Handle("transcribe", voice.TranscribeHandler)
-	}
+	registerHandlers(p, srv, voice)
 
 	log.Printf("chat plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
@@ -259,4 +233,25 @@ func seatProvider(cfg Config, seat Seat) provider.Provider {
 		SessionHeader:   seat.SessionHeader,
 		ReasoningEffort: seat.ReasoningEffort,
 	})
+}
+
+// registerHandlers registers every handler the plugin serves. transcribe
+// is registered only when voice is loaded or downloading.
+func registerHandlers(p *plugin.Plugin, srv *server, voice *voiceController) {
+	registerHandlersWith(p.Handle, srv, voice)
+}
+
+func registerHandlersWith(handle func(string, plugin.HandleFunc), srv *server, voice *voiceController) {
+	handle("chat.models", srv.models)
+	handle("chat.conversation.create", srv.conversationCreate)
+	handle("chat.conversations.import", srv.conversationsImport)
+	handle("chat.conversations.pending", srv.conversationsPending)
+	handle("chat.openai.models", srv.openAIModels)
+	handle("chat.openai.completions", srv.openAICompletions)
+	handle("chat.openai.completions.next", srv.openAICompletionsNext)
+	handle("chat.openai.completions.cancel", srv.openAICompletionsCancel)
+	handle("chat.conversation.stop", srv.conversationStop)
+	if voice != nil && voice.TranscribePending() {
+		handle("transcribe", voice.TranscribeHandler)
+	}
 }

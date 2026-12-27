@@ -89,8 +89,12 @@ func newConvServer(t *testing.T, up *convUpstream, cfg Config) (*server, *fakeTi
 	ft := newFakeTickets(t)
 	ft.seedTicket("tk-1", "conversations", "idle")
 	srv := &server{store: newFakeStore(), cfg: cfg, rootCtx: context.Background(), tickets: ft}
-	srv.publish = (&fakePublisher{}).publish
 	return srv, ft, srvUp
+}
+
+// convStore exposes the request-row store newConvServer built.
+func convStore(srv *server) *fakeStore {
+	return srv.store.(*fakeStore)
 }
 
 func convCtx() context.Context {
@@ -175,6 +179,11 @@ func TestConvFirstRequestSaves(t *testing.T) {
 	}
 	if got := ft.movesSnapshot(); len(got) != 2 || got[0] != "tk-1:idle->running" || got[1] != "tk-1:running->idle" {
 		t.Errorf("moves = %v", got)
+	}
+	// The reply turn names the request row the completion recorded.
+	rows := requestRows(convStore(srv))
+	if turns[1].RequestID == "" || rows[turns[1].RequestID].UserID != "u-1" {
+		t.Errorf("assistant turn request_id = %q, rows = %+v", turns[1].RequestID, rows)
 	}
 }
 
@@ -458,7 +467,7 @@ func TestConvStopStopsSavedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-up.started
-	// Wait for the draft chunk to publish via the turn row.
+	// Wait for the draft to land on the turn row.
 	waitCond(t, "draft written", func() bool {
 		for _, tr := range ft.turnsSnapshot() {
 			if tr.Role == "assistant" && tr.DraftBody == "partial" {
@@ -713,4 +722,42 @@ func TestConvRestartSweepCoversSavedRows(t *testing.T) {
 		t.Errorf("body writes = %q", got)
 	}
 	_ = time.Now()
+}
+
+func TestConvRequestRowReusedAndFinishReason(t *testing.T) {
+	up := &convUpstream{script: []string{
+		`{"choices":[{"delta":{"content":"one"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
+	}}
+	srv, ft, _ := newConvServer(t, up, Config{TurnTimeoutSecs: 10})
+	if _, err := srv.openAICompletions(convCtx(), convRequest(t, []map[string]any{
+		{"role": "user", "content": "one"},
+	}, false)); err != nil {
+		t.Fatal(err)
+	}
+	waitTurnDone(t, ft, "tk-1", "done")
+	first := ft.turnsSnapshot()[1]
+	if first.FinishReason != "stop" {
+		t.Errorf("first finish_reason = %q, want stop", first.FinishReason)
+	}
+	up.mu.Lock()
+	up.script = []string{`{"choices":[{"delta":{"content":"two"},"finish_reason":"length"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`}
+	up.mu.Unlock()
+	if _, err := srv.openAICompletions(convCtx(), convRequest(t, []map[string]any{
+		{"role": "user", "content": "one"},
+		{"role": "assistant", "content": "one"},
+		{"role": "user", "content": "two"},
+	}, false)); err != nil {
+		t.Fatal(err)
+	}
+	waitCond(t, "second reply done", func() bool { return len(ft.turnsSnapshot()) == 4 })
+	second := ft.turnsSnapshot()[3]
+	if second.RequestID == "" || second.RequestID != first.RequestID {
+		t.Errorf("request ids = %q, %q, want one shared row", first.RequestID, second.RequestID)
+	}
+	if len(requestRows(convStore(srv))) != 1 {
+		t.Errorf("request rows = %d, want 1", len(requestRows(convStore(srv))))
+	}
+	if second.FinishReason != "length" {
+		t.Errorf("second finish_reason = %q, want length", second.FinishReason)
+	}
 }

@@ -13,9 +13,8 @@ import (
 // The ticket path keeps the chat transcript in core's ticket tables
 // instead of the plugin's own ChatSessions/ChatMessages: a chat is a
 // Conversations ticket, every message is a TicketComments row, and the
-// model facts beside a comment live in one TicketCommentTurns row. The
-// Store interface keeps the session path's shape; this file is the
-// ticket path's persistence behind its own interface.
+// model facts beside a comment live in one TicketCommentTurns row. This
+// file is the ticket path's persistence behind its own interface.
 //
 // **invariant:** every method names the key it runs under. The
 // caller-side methods (ReadTicket, EnsurePersonalGroup, CreateTicket,

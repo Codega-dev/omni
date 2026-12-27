@@ -766,8 +766,7 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 			return openAIError(502, err.Error(), "server_error", "upstream_error"), nil
 		}
 	}
-	// The reply comment and its streaming turn row, as the ticket path
-	// creates them.
+	// The reply comment and its streaming turn row.
 	pluginUserID, err := s.tickets.PluginUserID(ctx)
 	if err != nil {
 		return openAIError(502, err.Error(), "server_error", "upstream_error"), nil

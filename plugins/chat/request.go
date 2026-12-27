@@ -45,8 +45,7 @@ type canonicalTurnRequest struct {
 }
 
 // buildTurnRequest records what a turn sends besides the transcript, as
-// requestMessages, requestTools and the provider put it on the wire, and
-// digests it. effortSetting is the seat's configured reasoning effort;
+// the provider puts it on the wire, and digests it. effortSetting is the seat's configured reasoning effort;
 // "default" records "".
 func buildTurnRequest(configuredSystem, turnSystem string, tools []provider.Tool, effortSetting string) (TurnRequest, error) {
 	// requestMessages sends a system text only when it is not blank.
