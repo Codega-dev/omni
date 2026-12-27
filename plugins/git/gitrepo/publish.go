@@ -107,6 +107,9 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 	if req.ExpectHead != "" && req.ExpectHead != head {
 		return PublishResult{Status: PublishMoved, Head: head}, nil
 	}
+	if err := r.endMergeLocked(); err != nil {
+		return PublishResult{}, err
+	}
 	if _, err := run(r.mainDir, "checkout", r.defaultBranch); err != nil {
 		return PublishResult{}, err
 	}
@@ -128,7 +131,9 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 	if _, err := runAuthored(r.mainDir, req.AuthorName, req.AuthorEmail,
 		"merge", "--no-ff", "-m", msg, branch); err != nil {
 		files := r.conflictFilesLocked()
-		_, _ = run(r.mainDir, "merge", "--abort")
+		if rerr := r.endMergeLocked(); rerr != nil {
+			return PublishResult{}, rerr
+		}
 		if len(files) > 0 {
 			return PublishResult{Status: PublishConflict, Trunk: trunk, Files: files}, nil
 		}
@@ -156,6 +161,23 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 		r.dropMetaLocked(id, true)
 	}
 	return PublishResult{Status: PublishPublished, Commit: sha, TrunkBefore: trunk, TrunkAfter: sha}, nil
+}
+
+// endMergeLocked puts the main checkout back at its HEAD when a merge is
+// unfinished there, from this call or from one that could not clean up. It
+// resets rather than asking git to abort: "merge --abort" refuses when a
+// conflicted file is also a folder of the other side, and with the merge left
+// in place every later publish fails. Untracked files stay. The caller holds
+// r.mu; see publishLocked's invariant for why a reset loses nothing.
+func (r *Repo) endMergeLocked() error {
+	_, merging := run(r.mainDir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+	if merging != nil && len(r.conflictFilesLocked()) == 0 {
+		return nil
+	}
+	if _, err := run(r.mainDir, "reset", "-q", "--hard", "HEAD"); err != nil {
+		return fmt.Errorf("gitrepo: end the unfinished merge: %w", err)
+	}
+	return nil
 }
 
 // conflictFilesLocked reads the unmerged index of a merge in progress in the

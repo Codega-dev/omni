@@ -165,6 +165,95 @@ func TestPublish_ConflictCarriesThreeVersions(t *testing.T) {
 	}
 }
 
+// movedOntoAFolder makes a draft whose merge git cannot abort: the draft moves
+// notes.md into the folder b and edits it, and trunk edits the same line and
+// has a file named b. It returns the draft.
+func movedOntoAFolder(t *testing.T, r *Repo, origin string) string {
+	t.Helper()
+	body := func(third string) string { return "one\ntwo\n" + third + "\nfour\nfive\nsix\nseven\n" }
+	advanceOrigin(t, origin, "notes.md", body("three"))
+	if _, err := r.Pull(); err != nil {
+		t.Fatal(err)
+	}
+	id := mustDraft(t, r, "b/notes.md", body("ana's three"), "Edit")
+	res, err := r.Commit(CommitRequest{Worktree: id, Message: "Move", AuthorName: "ana", AuthorEmail: "ana@example.com",
+		Ops: []CommitOp{{Op: OpRemove, Path: "notes.md"}}})
+	if err != nil || res.Status != StatusCommitted {
+		t.Fatalf("move: %+v, %v", res, err)
+	}
+	advanceOrigin(t, origin, "notes.md", body("bea's three"))
+	advanceOrigin(t, origin, "b", "A file.\n")
+	return id
+}
+
+// publishesOthers proves that another person's draft can be published.
+func publishesOthers(t *testing.T, r *Repo) {
+	t.Helper()
+	id := mustDraft(t, r, "guides/new.md", "New page.\n", "Add new page")
+	res, err := r.Publish(PublishRequest{Worktree: id, ExpectHead: draftHead(t, r, id)})
+	if err != nil || res.Status != PublishPublished {
+		t.Errorf("the next publish: %+v, %v", res, err)
+	}
+}
+
+// TestPublish_ConflictThatGitCannotAbort proves that a conflict leaves the main
+// checkout clean also when "git merge --abort" refuses, so that it does not
+// stop everybody's later publishes.
+func TestPublish_ConflictThatGitCannotAbort(t *testing.T) {
+	r, origin := commitFixture(t)
+	id := movedOntoAFolder(t, r, origin)
+	res, err := r.Publish(PublishRequest{Worktree: id, ExpectHead: draftHead(t, r, id)})
+	if err != nil || res.Status != PublishConflict || len(res.Files) == 0 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if out, _ := run(r.mainDir, "status", "--porcelain"); strings.TrimSpace(out) != "" {
+		t.Errorf("main is dirty after a conflict:\n%s", out)
+	}
+	if mainHead(t, r) != trunkTip(t, origin) || !draftExists(t, r, id) {
+		t.Error("main moved, or the draft is gone")
+	}
+	publishesOthers(t, r)
+}
+
+// TestPublish_AfterAnUnfinishedMerge proves that a main checkout which was left
+// in the middle of a merge recovers by itself, and keeps untracked files.
+func TestPublish_AfterAnUnfinishedMerge(t *testing.T) {
+	t.Run("publish", func(t *testing.T) { afterUnfinishedMerge(t, publishesOthers) })
+	t.Run("pull", func(t *testing.T) {
+		afterUnfinishedMerge(t, func(t *testing.T, r *Repo) {
+			if _, err := r.Pull(); err != nil {
+				t.Error(err)
+			}
+			if out, _ := run(r.mainDir, "status", "--porcelain", "-uno"); strings.TrimSpace(out) != "" {
+				t.Errorf("main is dirty after a pull:\n%s", out)
+			}
+		})
+	})
+}
+
+func afterUnfinishedMerge(t *testing.T, then func(*testing.T, *Repo)) {
+	t.Helper()
+	r, origin := commitFixture(t)
+	id := movedOntoAFolder(t, r, origin)
+	if _, err := r.Pull(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(r.mainDir, "merge", "--no-ff", "-m", "m", r.draftPrefix+"/"+id); err == nil {
+		t.Fatal("fixture: the merge has no conflict")
+	}
+	if _, err := run(r.mainDir, "merge", "--abort"); err == nil {
+		t.Skip("this git can abort the merge")
+	}
+	mine := filepath.Join(r.mainDir, "untracked.txt")
+	if err := os.WriteFile(mine, []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	then(t, r)
+	if _, err := os.Stat(mine); err != nil {
+		t.Errorf("an untracked file: %v", err)
+	}
+}
+
 // TestPublish_ConflictDeleteVsEditHasEmptyVersion proves a side without the
 // file reports an empty version.
 func TestPublish_ConflictDeleteVsEditHasEmptyVersion(t *testing.T) {

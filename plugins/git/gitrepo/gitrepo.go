@@ -188,6 +188,9 @@ func (r *Repo) DefaultBranch() string { return r.defaultBranch }
 func (r *Repo) Pull() (changed bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := r.endMergeLocked(); err != nil {
+		return false, err
+	}
 	before, _ := run(r.mainDir, "rev-parse", "HEAD")
 	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
 		return false, fmt.Errorf("gitrepo: fetch: %w", err)
