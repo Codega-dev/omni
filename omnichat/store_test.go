@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// listFake serves tickets and states for Store.List.
+// listFake serves conversations and states for Store.List.
 func listFake(t *testing.T, rows []map[string]any, states []map[string]any) (*fakeTransport, *pluginRecorder) {
 	t.Helper()
 	f := newFake()
@@ -21,9 +21,9 @@ func listFake(t *testing.T, rows []map[string]any, states []map[string]any) (*fa
 		}{Rows: states}
 		return json.Unmarshal(mustJSON(t, out), into)
 	})
-	f.onQuery("tickets(filter", func(vars map[string]any, into any) error {
+	f.onQuery("conversations(orderBy", func(vars map[string]any, into any) error {
 		out := &struct {
-			Rows []map[string]any `json:"tickets"`
+			Rows []map[string]any `json:"conversations"`
 		}{Rows: rows}
 		return json.Unmarshal(mustJSON(t, out), into)
 	})
@@ -70,12 +70,12 @@ func TestStoreListExcludesArchivedNewestFirst(t *testing.T) {
 
 func TestStoreListOpenTabOrder(t *testing.T) {
 	f := newFake()
-	f.onQuery("tickets(filter", func(vars map[string]any, into any) error {
+	f.onQuery("conversations(filter", func(vars map[string]any, into any) error {
 		if vars["s"] != "scope-1" {
 			t.Fatalf("scope var = %v, want scope-1", vars["s"])
 		}
 		out := &struct {
-			Rows []map[string]any `json:"tickets"`
+			Rows []map[string]any `json:"conversations"`
 		}{Rows: []map[string]any{
 			{"id": "c2", "title": "second", "stateId": "idle", "openScope": "scope-1", "tabOrder": 1},
 			{"id": "c1", "title": "first", "stateId": "idle", "openScope": "scope-1", "tabOrder": 0},

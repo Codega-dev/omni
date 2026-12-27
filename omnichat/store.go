@@ -118,14 +118,15 @@ func (s *Store) List(ctx context.Context) ([]Conversation, error) {
 		return nil, err
 	}
 	var out struct {
-		Rows []ticketRow `json:"tickets"`
+		Rows []ticketRow `json:"conversations"`
 	}
-	// Conversations are the conversations-kind tickets whose state
-	// is not archived. The workflow state's name is resolved through
+	// openScope and tabOrder are columns of Conversations, not of the
+	// Tickets every kind shares, so the list asks conversations. Rows
+	// whose state is archived are left out below. The workflow state's name is resolved through
 	// workflowStates by stateId; stateId _neq is not available for
 	// the archived lookup, so filter on the state name below.
-	q := `query($k: String!) { tickets(filter: {kind: {_eq: $k}}, orderBy: [{field: UPDATED_AT, direction: DESC}], limit: 10) { id title stateId openScope tabOrder } }`
-	if err := s.cfg.Transport.Query(ctx, q, map[string]any{"k": "conversations"}, &out); err != nil {
+	q := `query { conversations(orderBy: [{field: UPDATED_AT, direction: DESC}], limit: 10) { id title stateId openScope tabOrder } }`
+	if err := s.cfg.Transport.Query(ctx, q, nil, &out); err != nil {
 		return nil, fmt.Errorf("omnichat: list conversations: %w", err)
 	}
 	archived := map[string]bool{}
@@ -160,10 +161,10 @@ func (s *Store) List(ctx context.Context) ([]Conversation, error) {
 // ListOpen returns the conversations open in scope, in tab order.
 func (s *Store) ListOpen(ctx context.Context, scope string) ([]Conversation, error) {
 	var out struct {
-		Rows []ticketRow `json:"tickets"`
+		Rows []ticketRow `json:"conversations"`
 	}
-	q := `query($k: String!, $s: String!) { tickets(filter: {kind: {_eq: $k}, openScope: {_eq: $s}}, orderBy: [{field: TAB_ORDER, direction: ASC}]) { id title stateId openScope tabOrder } }`
-	if err := s.cfg.Transport.Query(ctx, q, map[string]any{"k": "conversations", "s": scope}, &out); err != nil {
+	q := `query($s: String!) { conversations(filter: {openScope: {_eq: $s}}, orderBy: [{field: TAB_ORDER, direction: ASC}]) { id title stateId openScope tabOrder } }`
+	if err := s.cfg.Transport.Query(ctx, q, map[string]any{"s": scope}, &out); err != nil {
 		return nil, fmt.Errorf("omnichat: list open conversations: %w", err)
 	}
 	convs := make([]Conversation, 0, len(out.Rows))

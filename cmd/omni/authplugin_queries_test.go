@@ -52,6 +52,27 @@ func TestPluginSDKQueriesMatchSchema(t *testing.T) {
 	}
 }
 
+// The chat client library is tested against a fake that accepts any query
+// too, and it listed conversations through tickets, which has no openScope:
+// every chat failed to list or restore its conversations. This test
+// validates every GraphQL document in the library the same way.
+func TestOmnichatQueriesMatchSchema(t *testing.T) {
+	schema := coreSchema(t)
+	paths, err := filepath.Glob(filepath.Join("..", "..", "omnichat", "*.go"))
+	if err != nil {
+		t.Fatalf("glob omnichat sources: %v", err)
+	}
+	n := 0
+	for _, p := range paths {
+		if !strings.HasSuffix(p, "_test.go") {
+			n += validateSourceQueries(t, &schema, p, operationRE)
+		}
+	}
+	if n < 10 {
+		t.Fatalf("found %d GraphQL documents in omnichat/; the extractor no longer matches the source", n)
+	}
+}
+
 // The auth plugin's SCIM handler and reconciler speak GraphQL too —
 // against the core schema *plus* the plugin's own announced fragment
 // (its AuthExternalGroups / AuthExternalGroupMembers tables only exist
