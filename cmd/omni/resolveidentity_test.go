@@ -24,7 +24,7 @@ func (c *replyConn) Close(string)     {}
 func (c *replyConn) Send(f engine.PluginFrame) error {
 	resp := c.reply
 	resp.ID = f.ID
-	go c.router.DeliverResponse(resp)
+	go c.router.DeliverResponse(c, resp)
 	return nil
 }
 

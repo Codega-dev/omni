@@ -90,7 +90,7 @@ func (c *scriptConn) Send(f engine.PluginFrame) error {
 		raw, _ := json.Marshal(out)
 		resp.Payload, _ = json.Marshal(engine.RPCResponsePayload{Result: raw})
 	}
-	go c.router.DeliverResponse(resp)
+	go c.router.DeliverResponse(c, resp)
 	return nil
 }
 

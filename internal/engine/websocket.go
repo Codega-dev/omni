@@ -228,7 +228,7 @@ func (h *WebSocketHandler) ReattachPlugin(pluginID, reason string) bool {
 	}
 	c := v.(*wsConn)
 	if h.Router != nil {
-		h.Router.Unregister(&wsPluginConn{c: c})
+		h.Router.Unregister(wsPluginConn{c})
 	}
 	payload, _ := json.Marshal(ReattachPayload{Reason: reason})
 	c.writeJSON(wsMessage{Type: FrameReattach, Payload: payload})
@@ -454,6 +454,11 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.serve()
 }
 
+// pluginSessions numbers the registration sessions of this process. The
+// registry and the operator actions hold a session's id after it may have
+// closed, so no later session is given the same one.
+var pluginSessions atomic.Uint64
+
 // wsConn carries per-connection state: the socket, a write mutex
 // (gorilla/websocket forbids concurrent writes), and the table of
 // in-flight subscription IDs → cancel funcs.
@@ -570,7 +575,7 @@ func (c *wsConn) readMessage() (wsMessage, error) {
 		if !ok || c.router == nil {
 			return wsMessage{}, websocket.ErrReadLimit
 		}
-		c.router.DeliverResponse(errorFrame(id, pluginproto.CodeReplyTooLarge,
+		c.router.DeliverResponse(wsPluginConn{c}, errorFrame(id, pluginproto.CodeReplyTooLarge,
 			pluginproto.TooLargeMessage("answer", wsMaxMessageBytes)))
 	}
 }
@@ -677,7 +682,7 @@ func (c *wsConn) handleRegister(msg wsMessage) {
 		return
 	}
 	if c.pluginID == "" {
-		c.pluginID = fmt.Sprintf("plugin-%p", c)
+		c.pluginID = fmt.Sprintf("plugin-%d", pluginSessions.Add(1))
 		c.conn.SetReadLimit(0) // readMessage limits it from here on
 		if c.handler != nil {
 			c.handler.sessions.Store(c.pluginID, c)
@@ -686,7 +691,7 @@ func (c *wsConn) handleRegister(msg wsMessage) {
 	if c.identity == "" {
 		c.identity = c.principal
 	}
-	adapter := &wsPluginConn{c: c}
+	adapter := wsPluginConn{c}
 	if c.registry != nil && p.Name == "" {
 		// An unnamed frame has no row to carry a verdict, so its identity
 		// must already be attached.
@@ -863,12 +868,12 @@ func (c *wsConn) maybeRotateCredentials() {
 }
 
 // handleRPCDelivery hands a response / error frame back to the
-// router's Dispatch waiter.
+// router's Dispatch waiter, if the call it names was sent to c.
 func (c *wsConn) handleRPCDelivery(msg wsMessage) {
 	if c.router == nil {
 		return
 	}
-	c.router.DeliverResponse(PluginFrame{Type: msg.Type, ID: msg.ID, Payload: msg.Payload})
+	c.router.DeliverResponse(wsPluginConn{c}, PluginFrame{Type: msg.Type, ID: msg.ID, Payload: msg.Payload})
 }
 
 // unregisterPlugin drops every handler this connection owned. Called
@@ -881,7 +886,7 @@ func (c *wsConn) unregisterPlugin() {
 		c.handler.sessions.Delete(c.pluginID)
 	}
 	if c.router != nil {
-		c.router.Unregister(&wsPluginConn{c: c})
+		c.router.Unregister(wsPluginConn{c})
 	}
 	if c.registry != nil {
 		c.registry.Disconnected(c.pluginID)
@@ -891,20 +896,23 @@ func (c *wsConn) unregisterPlugin() {
 // wsPluginConn adapts wsConn to the PluginConn interface the router
 // expects. Send goes through wsConn.writeJSON to keep the write
 // mutex honoured.
+//
+// **invariant:** a value, not a pointer, so that every adapter of one wsConn
+// is == to the others (see PluginConn).
 type wsPluginConn struct {
 	c *wsConn
 }
 
-func (a *wsPluginConn) PluginID() string { return a.c.pluginID }
+func (a wsPluginConn) PluginID() string { return a.c.pluginID }
 
-func (a *wsPluginConn) Identity() string { return a.c.identity }
+func (a wsPluginConn) Identity() string { return a.c.identity }
 
 // Send writes frame, unless the plugin's SDK could not read it: that one
 // message would cost the connection and every call on it.
 //
 // **On error:** nothing was sent; a frame that is too large is a
 // *PluginRPCError with CodeRequestTooLarge.
-func (a *wsPluginConn) Send(frame PluginFrame) error {
+func (a wsPluginConn) Send(frame PluginFrame) error {
 	raw, err := json.Marshal(wsMessage{Type: frame.Type, ID: frame.ID, Payload: frame.Payload})
 	if err != nil {
 		return err
@@ -922,7 +930,7 @@ func (a *wsPluginConn) Send(frame PluginFrame) error {
 // — no reconnect), then the socket drops, which runs the normal
 // disconnect cleanup (subscriptions cancelled, handlers unregistered)
 // in serve's defers.
-func (a *wsPluginConn) Close(reason string) {
+func (a wsPluginConn) Close(reason string) {
 	payload, _ := json.Marshal(ReplacedPayload{Reason: reason})
 	a.c.writeJSON(wsMessage{Type: FrameReplaced, Payload: payload})
 	a.c.conn.Close()
