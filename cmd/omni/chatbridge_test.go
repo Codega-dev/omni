@@ -105,6 +105,184 @@ func chatTestConn(t *testing.T, script func(string, []byte) ([]byte, error)) *fa
 	return &fakeChatConn{id: "chat-test", identity: "chat-plugin", script: script}
 }
 
+// newMultiProviderShim registers conn for the four chat handlers and
+// second for the four mci handlers, returning the shim.
+func newMultiProviderShim(t *testing.T, conn, second *fakeChatConn) *engine.PluginHTTPHandler {
+	t.Helper()
+	h := newChatTestShim(t, conn)
+	if err := h.Router.Register(second, engine.RegisterPayload{Handlers: []string{
+		"mci.openai.models", "mci.openai.completions",
+		"mci.openai.completions.next", "mci.openai.completions.cancel",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	second.router = h.Router
+	return h
+}
+
+func TestChatModelsHandler_MergesProvidersChatFirst(t *testing.T) {
+	conn := chatTestConn(t, func(handler string, body []byte) ([]byte, error) {
+		if handler != "chat.openai.models" {
+			return nil, errors.New("unexpected handler " + handler)
+		}
+		return []byte(`{"status":200,"body":{"object":"list","data":[{"id":"chat-1"},{"id":"chat-2"}]}}`), nil
+	})
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(handler string, body []byte) ([]byte, error) {
+		if handler != "mci.openai.models" {
+			return nil, errors.New("unexpected handler " + handler)
+		}
+		return []byte(`{"status":200,"body":{"object":"list","data":[{"id":"mci-1"}]}}`), nil
+	}}
+	h := newMultiProviderShim(t, conn, second)
+	rec := httptest.NewRecorder()
+	chatModelsHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Object != "list" || len(got.Data) != 3 || got.Data[0].ID != "chat-1" || got.Data[1].ID != "chat-2" || got.Data[2].ID != "mci-1" {
+		t.Errorf("merged body = %s, want chat's entries first then mci's", rec.Body)
+	}
+}
+
+func TestChatModelsHandler_LeavesOutUninvocableProvider(t *testing.T) {
+	conn := chatTestConn(t, func(handler string, body []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{"object":"list","data":[{"id":"chat-1"}]}}`), nil
+	})
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(handler string, body []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{"object":"list","data":[{"id":"mci-1"}]}}`), nil
+	}}
+	h := newMultiProviderShim(t, conn, second)
+	h.Authorize = func(ctx context.Context, action, resource string) error {
+		if resource == "handler:mci.openai.models" {
+			return errors.New("denied")
+		}
+		return nil
+	}
+	rec := httptest.NewRecorder()
+	chatModelsHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":"chat-1"`) || strings.Contains(rec.Body.String(), "mci-1") {
+		t.Errorf("status=%d body=%s, want chat only", rec.Code, rec.Body)
+	}
+}
+
+func TestChatBridgeHandler_RoutesByModelPrefix(t *testing.T) {
+	var gotReq []byte
+	conn := chatTestConn(t, func(handler string, body []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{"id":"chat"}}`), nil
+	})
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(handler string, body []byte) ([]byte, error) {
+		if handler != "mci.openai.completions" {
+			return nil, errors.New("unexpected handler " + handler)
+		}
+		var req struct {
+			Request json.RawMessage `json:"request"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+		gotReq = append([]byte(nil), req.Request...)
+		return []byte(`{"status":200,"body":{"id":"mci"}}`), nil
+	}}
+	h := newMultiProviderShim(t, conn, second)
+	const clientBody = `{"model":"mci/x","messages":[{"role":"user","content":"hi"}]}`
+	rec := httptest.NewRecorder()
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(clientBody)))
+	if rec.Code != 200 || rec.Body.String() != `{"id":"mci"}` {
+		t.Fatalf("status=%d body=%s, want mci reply", rec.Code, rec.Body)
+	}
+	if string(gotReq) != clientBody {
+		t.Errorf("plugin request = %s, want byte-for-byte client body", gotReq)
+	}
+	if n := len(conn.recorded("chat.openai.completions")); n != 0 {
+		t.Errorf("chat.openai.completions called %d times, want 0", n)
+	}
+	// A model without a registered prefix goes to chat.
+	rec = httptest.NewRecorder()
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"plain"}`)))
+	if rec.Code != 200 || rec.Body.String() != `{"id":"chat"}` {
+		t.Fatalf("status=%d body=%s, want chat reply", rec.Code, rec.Body)
+	}
+}
+
+func TestChatBridgeHandler_StreamedPrefixPollsProviderNext(t *testing.T) {
+	conn := chatTestConn(t, func(string, []byte) ([]byte, error) {
+		return nil, errors.New("chat should not be called")
+	})
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(handler string, body []byte) ([]byte, error) {
+		switch handler {
+		case "mci.openai.completions":
+			return []byte(`{"status":200,"stream_id":"ms1"}`), nil
+		case "mci.openai.completions.next":
+			return json.Marshal(map[string]any{"events": []string{`{"choices":[]}`}, "next": 1, "done": true})
+		}
+		return nil, errors.New("unexpected " + handler)
+	}}
+	h := newMultiProviderShim(t, conn, second)
+	srv := httptest.NewServer(chatBridgeHandler(chatBridgeFrom(h)))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"mci/x","stream":true}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(raw), "data: [DONE]") {
+		t.Errorf("stream = %q, want DONE", raw)
+	}
+	if n := len(second.recorded("mci.openai.completions.next")); n != 1 {
+		t.Errorf("mci next calls = %d, want 1", n)
+	}
+}
+
+func TestChatBridgeHandler_ProviderCompletionGetsTenMinuteBudget(t *testing.T) {
+	conn := chatTestConn(t, func(string, []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{}}`), nil
+	})
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(string, []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{}}`), nil
+	}}
+	h := newMultiProviderShim(t, conn, second)
+	rec := httptest.NewRecorder()
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mci/x"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if got := h.Budget("mci.openai.completions"); got != 10*time.Minute {
+		t.Errorf("mci budget = %v, want 10m", got)
+	}
+}
+
+func TestChatBridgeHandler_UninvocableProviderCompletionIs403(t *testing.T) {
+	conn := chatTestConn(t, func(string, []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{}}`), nil
+	})
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(string, []byte) ([]byte, error) {
+		return []byte(`{"status":200,"body":{}}`), nil
+	}}
+	h := newMultiProviderShim(t, conn, second)
+	h.Authorize = func(ctx context.Context, action, resource string) error {
+		if resource == "handler:mci.openai.completions" {
+			return errors.New("denied")
+		}
+		return nil
+	}
+	rec := httptest.NewRecorder()
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mci/x"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+}
+
 func TestChatModelsHandler_RelaysPluginReply(t *testing.T) {
 	conn := chatTestConn(t, func(handler string, body []byte) ([]byte, error) {
 		if handler != "chat.openai.models" {
@@ -117,7 +295,7 @@ func TestChatModelsHandler_RelaysPluginReply(t *testing.T) {
 	})
 	h := newChatTestShim(t, conn)
 	rec := httptest.NewRecorder()
-	chatModelsHandler(chatBridgeCall(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	chatModelsHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
 	if rec.Code != 201 {
 		t.Fatalf("status = %d, want 201", rec.Code)
 	}
@@ -148,7 +326,7 @@ func TestChatBridgeHandler_RelaysBodyAndConversation(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(clientBody))
 	r.Header.Set("X-Omni-Conversation", "conv-42")
 	rec := httptest.NewRecorder()
-	chatBridgeHandler(chatBridgeCall(h)).ServeHTTP(rec, r)
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, r)
 	if rec.Code != 200 || rec.Body.String() != `{"id":"c1","object":"chat.completion"}` {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
 	}
@@ -190,7 +368,7 @@ func TestChatBridgeHandler_StreamsTwoBatches(t *testing.T) {
 		return nil, errors.New("unexpected " + handler)
 	})
 	h := newChatTestShim(t, conn)
-	srv := httptest.NewServer(chatBridgeHandler(chatBridgeCall(h)))
+	srv := httptest.NewServer(chatBridgeHandler(chatBridgeFrom(h)))
 	defer srv.Close()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"stream":true}`))
 	resp, err := http.DefaultClient.Do(req)
@@ -223,7 +401,7 @@ func TestChatBridgeHandler_ClientDisconnectCancelsOnce(t *testing.T) {
 	})
 	conn.blockNext = make(chan struct{})
 	h := newChatTestShim(t, conn)
-	srv := httptest.NewServer(chatBridgeHandler(chatBridgeCall(h)))
+	srv := httptest.NewServer(chatBridgeHandler(chatBridgeFrom(h)))
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"stream":true}`))
@@ -269,7 +447,7 @@ func TestChatBridgeHandler_NotAuthorizedIs403(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
-	chatBridgeHandler(chatBridgeCall(h)).ServeHTTP(rec, r)
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, r)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
@@ -288,7 +466,7 @@ func TestChatBridgeHandler_NoPluginIs503(t *testing.T) {
 	h := engine.NewPluginHTTPHandler(engine.NewPluginRouter())
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
-	chatBridgeHandler(chatBridgeCall(h)).ServeHTTP(rec, r)
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, r)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -305,12 +483,12 @@ func TestChatBridgeHandler_NoPluginIs503(t *testing.T) {
 func TestChatBridgeHandler_MethodAndEmptyBody(t *testing.T) {
 	h := engine.NewPluginHTTPHandler(engine.NewPluginRouter())
 	rec := httptest.NewRecorder()
-	chatBridgeHandler(chatBridgeCall(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil))
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET status = %d, want 405", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	chatBridgeHandler(chatBridgeCall(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(nil)))
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(nil)))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("empty body status = %d, want 400", rec.Code)
 	}
@@ -331,7 +509,7 @@ func TestChatBridgeHandler_UsesAuthenticatedIdentity(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
 	r = r.WithContext(auth.WithUser(r.Context(), auth.User{ID: "u1", Kind: "human"}))
-	chatBridgeHandler(chatBridgeCall(h)).ServeHTTP(rec, r)
+	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, r)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}

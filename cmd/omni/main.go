@@ -1459,9 +1459,9 @@ func main() {
 	// for minutes, and the limiter charges a request's whole duration
 	// with a 30s hard timeout — meaningless here.
 	http.Handle("/v1/chat/completions", obs.HTTPMiddleware("chat",
-		authenticator.Middleware(chatBridgeHandler(chatBridgeCall(pluginShim)))))
+		authenticator.Middleware(chatBridgeHandler(chatBridgeFrom(pluginShim)))))
 	http.Handle("/v1/models", obs.HTTPMiddleware("chat-models",
-		authenticator.Middleware(chatModelsHandler(chatBridgeCall(pluginShim)))))
+		authenticator.Middleware(chatModelsHandler(chatBridgeFrom(pluginShim)))))
 
 	// Dev-only: serve any LocalStorage-backed file blocks. Each handler
 	// already verifies the HMAC signature on its presigned URLs, so it
