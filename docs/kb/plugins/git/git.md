@@ -129,7 +129,8 @@ without backing up the plugin's disk.
 `file_id` and `git.export` move bytes the federated way: the caller sends a
 Files id (or a group to export into), and the plugin mints its own presigned
 URL and talks to the blob store directly. The bytes never cross the plugin
-channel, which is capped at 8 MiB per message, and both paths are capped
+channel, whose [message size](../../plugins.md#reverse-rpc-handlers-and-registration-modes)
+is limited, and both paths are capped
 instead at omni's 50 MB upload limit for one file.
 
 Exports are content-addressed per group: a file is stored as

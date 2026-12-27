@@ -82,6 +82,7 @@ Errors the relay itself produces use the OpenAI error shape
 | Not authorized to invoke the handler | 403 |
 | No plugin registered for the handler | 503 |
 | Relay timeout | 504 |
+| Request too large for the plugin connection | 413 |
 | Plugin error | 502 |
 
 A plugin's own `status` and `body` are relayed unchanged.

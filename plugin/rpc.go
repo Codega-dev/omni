@@ -644,7 +644,22 @@ func (h *HandlerConn) handleRequest(ctx context.Context, ws *wsConn, msg wsMessa
 		h.sendError(ws, msg.ID, "HANDLER_ERROR", "encode result: "+err.Error())
 		return
 	}
-	_ = protoSend(ws, wsMessage{Type: "rpc.response", ID: msg.ID, Payload: payload})
+	h.sendAnswer(ws, wsMessage{Type: "rpc.response", ID: msg.ID, Payload: payload})
+}
+
+// sendAnswer writes one rpc.response or rpc.error frame. One larger than the
+// server reads is replaced by a CodeReplyTooLarge error, so its caller hears
+// at once and the connection stays up for the others.
+func (h *HandlerConn) sendAnswer(ws *wsConn, m wsMessage) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	if len(raw) > pluginproto.MaxReplyBytes {
+		h.sendError(ws, m.ID, pluginproto.CodeReplyTooLarge, pluginproto.TooLargeMessage("answer", pluginproto.MaxReplyBytes))
+		return
+	}
+	_ = ws.writeText(raw)
 }
 
 // resultJSON is a handler's output as the JSON the response frame carries.
@@ -680,5 +695,5 @@ func handlerErrorCode(err error) string {
 
 func (h *HandlerConn) sendError(ws *wsConn, id, code, message string) {
 	payload, _ := json.Marshal(map[string]string{"code": code, "message": message})
-	_ = protoSend(ws, wsMessage{Type: "rpc.error", ID: id, Payload: payload})
+	h.sendAnswer(ws, wsMessage{Type: "rpc.error", ID: id, Payload: payload})
 }

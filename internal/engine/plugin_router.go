@@ -262,7 +262,7 @@ type RPCErrorPayload struct {
 type PluginRouter struct {
 	mu       sync.RWMutex
 	handlers map[string][]*handlerEntry // handler name → registered entries
-	pending  map[string]chan rpcResult  // RPC id → response channel
+	pending  map[string]pendingCall     // RPC id → waiting call
 	connID   atomic.Uint64              // unique RPC id source
 
 	regSeq       uint64          // registration counter, guarded by mu
@@ -385,11 +385,23 @@ type rpcResult struct {
 	resp PluginFrame
 }
 
+// pendingCall is one Dispatch waiting for its answer.
+type pendingCall struct {
+	pluginID string // the connection the request went to
+	ch       chan rpcResult
+}
+
+// errorFrame is an rpc.error answer the server makes on a plugin's behalf.
+func errorFrame(id, code, message string) PluginFrame {
+	payload, _ := json.Marshal(RPCErrorPayload{Code: code, Message: message})
+	return PluginFrame{Type: FrameRPCError, ID: id, Payload: payload}
+}
+
 // NewPluginRouter returns an empty router. One per server instance.
 func NewPluginRouter() *PluginRouter {
 	return &PluginRouter{
 		handlers: map[string][]*handlerEntry{},
-		pending:  map[string]chan rpcResult{},
+		pending:  map[string]pendingCall{},
 	}
 }
 
@@ -505,9 +517,9 @@ func (r *PluginRouter) Register(conn PluginConn, p RegisterPayload) error {
 	return nil
 }
 
-// Unregister drops every handler entry for the given connection.
-// Called on plugin disconnect. Any RPC pending against this connection
-// fails through DeliverError-style cleanup.
+// Unregister drops every handler entry for the given connection and ends
+// every call still waiting on it with CodeDisconnected: no answer can come.
+// Called on plugin disconnect.
 func (r *PluginRouter) Unregister(conn PluginConn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -524,6 +536,16 @@ func (r *PluginRouter) Unregister(conn PluginConn) {
 			r.handlers[name] = kept
 		}
 	}
+	for id, call := range r.pending {
+		if call.pluginID != conn.PluginID() {
+			continue
+		}
+		select {
+		case call.ch <- rpcResult{resp: errorFrame(id, pluginproto.CodeDisconnected,
+			"the plugin disconnected before it answered; the call may have run")}:
+		default: // answered already
+		}
+	}
 }
 
 // Dispatch routes a request to a registered plugin. Returns the
@@ -531,21 +553,26 @@ func (r *PluginRouter) Unregister(conn PluginConn) {
 // disconnect.
 //
 // Returns ErrNoHandler when no plugin has registered the handler —
-// callers can map this to a 503 in the HTTP shim.
+// callers can map this to a 503 in the HTTP shim. A request or an answer
+// too large for the connection, and a plugin that disconnects before it
+// answers, are each a *PluginRPCError with the code pluginproto names.
 //
 // identity is the server-vouched principal, quota the caller's own
 // billing state and groupQuota their billing group's; all three are
 // embedded in the rpc.request so the plugin can trust them. Pass
 // UnlimitedQuota values for unauthenticated or unmetered dispatches.
 func (r *PluginRouter) Dispatch(ctx context.Context, handler string, identity pluginproto.Identity, quota, groupQuota pluginproto.Quota, body json.RawMessage) (json.RawMessage, error) {
-	entry := r.pickEntry(handler)
-	if entry == nil {
-		return nil, ErrNoHandler
-	}
 	id := fmt.Sprintf("rpc-%d", r.connID.Add(1))
 	ch := make(chan rpcResult, 1)
+	// Picked and recorded under one lock, so an Unregister between the two
+	// cannot miss the call.
 	r.mu.Lock()
-	r.pending[id] = ch
+	entry := r.pickEntryLocked(handler)
+	if entry == nil {
+		r.mu.Unlock()
+		return nil, ErrNoHandler
+	}
+	r.pending[id] = pendingCall{pluginID: entry.conn.PluginID(), ch: ch}
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
@@ -600,13 +627,13 @@ func (r *PluginRouter) DeliverResponse(frame PluginFrame) bool {
 		return false
 	}
 	r.mu.RLock()
-	ch, ok := r.pending[frame.ID]
+	call, ok := r.pending[frame.ID]
 	r.mu.RUnlock()
 	if !ok {
 		return false
 	}
 	select {
-	case ch <- rpcResult{resp: frame}:
+	case call.ch <- rpcResult{resp: frame}:
 		return true
 	default:
 		return false
@@ -618,8 +645,13 @@ func (r *PluginRouter) DeliverResponse(frame PluginFrame) bool {
 // ModeBroadcast is downgraded to LoadBalance in v1.
 func (r *PluginRouter) pickEntry(handler string) *handlerEntry {
 	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.pickEntryLocked(handler)
+}
+
+// pickEntryLocked is pickEntry with r.mu held.
+func (r *PluginRouter) pickEntryLocked(handler string) *handlerEntry {
 	entries := r.handlers[handler]
-	r.mu.RUnlock()
 	if len(entries) == 0 {
 		return nil
 	}

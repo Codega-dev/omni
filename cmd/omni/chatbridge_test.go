@@ -336,3 +336,19 @@ func TestChatBridgeHandler_UsesAuthenticatedIdentity(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 }
+
+// TestWriteChatRelayErr_RequestTooLarge: a request the plugin connection
+// cannot carry is the client's to shorten, so it is a 413, which OpenAI
+// clients do not retry as they do a 502.
+func TestWriteChatRelayErr_RequestTooLarge(t *testing.T) {
+	for code, want := range map[string]int{
+		pluginproto.CodeRequestTooLarge: http.StatusRequestEntityTooLarge,
+		pluginproto.CodeReplyTooLarge:   http.StatusBadGateway,
+	} {
+		w := httptest.NewRecorder()
+		writeChatRelayErr(w, &engine.PluginRPCError{Code: code, Message: "too large"})
+		if w.Code != want || !strings.Contains(w.Body.String(), "too large") {
+			t.Errorf("%s: HTTP %d %s, want %d", code, w.Code, w.Body, want)
+		}
+	}
+}

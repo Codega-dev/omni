@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"example.com/omni/internal/pluginproto"
 )
 
 // Ported from garnish/gqlsource/websocket.go. The two implementations
@@ -39,7 +41,7 @@ const wsMagic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 const (
 	wsHandshakeTimeout = 10 * time.Second
 	wsCloseTimeout     = 500 * time.Millisecond
-	wsMaxFrameSize     = 8 << 20
+	wsMaxFrameSize     = pluginproto.MaxRequestBytes
 )
 
 // Liveness. Once subscribed, the client pings every wsPingInterval and

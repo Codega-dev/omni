@@ -181,6 +181,14 @@ deliberate answer from a fault. Over `POST /plugin/<handler>` it arrives as
 | `NOT_FOUND` | What the request names does not exist |
 | `FRESH_SIGN_IN_REQUIRED` | Sign in again and repeat the call |
 
+Three more codes come from the connection, not from a handler:
+
+| Code | Meaning |
+|---|---|
+| `REQUEST_TOO_LARGE` | The request is over 8 MiB; the handler never saw it |
+| `REPLY_TOO_LARGE` | The handler ran, but its answer is over 16 MiB |
+| `PLUGIN_DISCONNECTED` | The plugin went away before it answered; the handler may have run |
+
 ---
 
 ## Getting an API key
@@ -438,8 +446,15 @@ Two registration modes (`p.HandlerMode`):
   `ModeExclusive`.
 
 HTTP status mapping the caller sees: no plugin registered → **503**; handler timed
-out → **504**; the plugin returned an error → **502**; a signing proof was refused → **403**
+out → **504**; the request is too large → **413**; the plugin returned an error, its
+answer is too large, or it disconnected → **502**; a signing proof was refused → **403**
 (**503** when it could not be checked); other → **500**.
+
+**Message size.** Every call to a plugin shares its one socket. A request may be 8 MiB and
+an answer 16 MiB, counted as sent: with the envelope, and with `<`, `>` and `&` escaped to
+six bytes each. A larger one is refused at once with a code from
+[Refusal codes](#refusal-codes), and other calls on the socket are not affected. A handler
+whose answer can grow past that returns it in parts, or as a file.
 
 ### Approval before work
 

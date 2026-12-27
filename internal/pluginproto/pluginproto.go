@@ -7,6 +7,7 @@ package pluginproto
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 )
 
 // Quota carries the billing limits and current-period usage for one billing
@@ -224,6 +225,38 @@ const (
 	// the request with the signing proof that gives them.
 	CodeFreshSignInRequired = "FRESH_SIGN_IN_REQUIRED"
 )
+
+// Codes of a call the plugin connection could not carry. The server or the
+// SDK sets them, not a handler.
+const (
+	// CodeRequestTooLarge refuses a request over MaxRequestBytes. The
+	// handler never saw it.
+	CodeRequestTooLarge = "REQUEST_TOO_LARGE"
+	// CodeReplyTooLarge stands in for an answer over MaxReplyBytes. The
+	// handler has run.
+	CodeReplyTooLarge = "REPLY_TOO_LARGE"
+	// CodeDisconnected ends a call whose plugin went away before it
+	// answered. The handler may have run.
+	CodeDisconnected = "PLUGIN_DISCONNECTED"
+)
+
+// The largest message each side of a plugin connection reads, as encoded: the
+// envelope counts, and so does JSON escaping. One connection carries every
+// call to a plugin, and the SDK's reader drops it over a larger message, so a
+// sender checks first.
+//
+// **invariant:** MaxRequestBytes is what every published SDK reads and
+// MaxReplyBytes what every released server reads; neither may grow for a
+// peer that has not said it reads more.
+const (
+	MaxRequestBytes = 8 << 20
+	MaxReplyBytes   = 16 << 20
+)
+
+// TooLargeMessage explains a message over limit; what is "request" or "answer".
+func TooLargeMessage(what string, limit int) string {
+	return fmt.Sprintf("the %s is larger than the %d bytes one message to or from a plugin may be", what, limit)
+}
 
 // Grant is one declared permission: an action on a resource.
 // Resources are lower-cased table names (read/write/delete/subscribe)

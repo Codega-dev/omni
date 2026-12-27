@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"example.com/omni/internal/engine"
+	"example.com/omni/internal/pluginproto"
 )
 
 // The OpenAI-compatible chat bridge: omni terminates the client's omni
@@ -203,7 +204,11 @@ func writeChatRelayErr(w http.ResponseWriter, err error) {
 	default:
 		var rpcErr *engine.PluginRPCError
 		if errors.As(err, &rpcErr) && rpcErr.Message != "" {
-			writeChatErr(w, http.StatusBadGateway, rpcErr.Message)
+			status := http.StatusBadGateway
+			if rpcErr.Code == pluginproto.CodeRequestTooLarge {
+				status = http.StatusRequestEntityTooLarge
+			}
+			writeChatErr(w, status, rpcErr.Message)
 			return
 		}
 		writeChatErr(w, http.StatusBadGateway, "plugin error")

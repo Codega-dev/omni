@@ -26,8 +26,9 @@ import (
 //
 // **invariant:** every successful Dispatch returns the plugin's body
 // untouched. Error status codes map: ErrNoHandler → 503, context
-// timeout → 504, plugin rpc.error → 502, a refused signing proof → 403 (503
-// when it could not be checked), all other errors → 500.
+// timeout → 504, a request too large for the plugin connection → 413, any
+// other rpc.error → 502, a refused signing proof → 403 (503 when it could not
+// be checked), all other errors → 500.
 // **invariant:** a handler named in Timeouts waits that long; every other
 // handler waits Timeout (DispatchTimeout when unset).
 type PluginHTTPHandler struct {
@@ -335,8 +336,12 @@ func (h *PluginHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"code":    rpcErr.Code,
 				"message": rpcErr.Message,
 			})
+			status := http.StatusBadGateway
+			if rpcErr.Code == pluginproto.CodeRequestTooLarge {
+				status = http.StatusRequestEntityTooLarge
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(status)
 			_, _ = w.Write(payload)
 			return
 		}

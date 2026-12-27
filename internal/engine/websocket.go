@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -56,8 +58,10 @@ var (
 // wsMaxMessageBytes caps one inbound message. A subscribe document is a
 // few hundred bytes; a plugin's RPC response rides the same socket and
 // may carry a file, so the cap is generous — a guard against a hostile
-// peer, not a design limit.
-const wsMaxMessageBytes = 16 << 20
+// peer, not a design limit. A larger message closes the connection, except
+// a registered plugin's answer, which only its own call pays for (see
+// wsConn.readMessage).
+const wsMaxMessageBytes = pluginproto.MaxReplyBytes
 
 // wsMessage is the wire envelope for every direction on the socket.
 // Payload is left as raw JSON so the same struct serialises both
@@ -495,8 +499,8 @@ func (c *wsConn) serve() {
 	go c.keepalive(stopPing)
 
 	for {
-		var msg wsMessage
-		if err := c.conn.ReadJSON(&msg); err != nil {
+		msg, err := c.readMessage()
+		if err != nil {
 			return
 		}
 		// Any frame proves the peer alive, not only the pong.
@@ -537,6 +541,62 @@ func (c *wsConn) serve() {
 			c.handleRPCDelivery(msg)
 		}
 	}
+}
+
+// readMessage returns the next message. An answer over wsMaxMessageBytes from
+// a registered plugin is not returned: its call ends with CodeReplyTooLarge,
+// the rest of it is skipped unread, and the connection, which carries every
+// other call to that plugin, goes on. An SDK that checks before it sends never
+// gets here; plugins built with an older one do.
+//
+// **On error:** the connection is unusable, or the peer sent something too
+// large that is not an answer.
+func (c *wsConn) readMessage() (wsMessage, error) {
+	for {
+		_, r, err := c.conn.NextReader() // skips what is left of the last message
+		if err != nil {
+			return wsMessage{}, err
+		}
+		raw, err := io.ReadAll(io.LimitReader(r, wsMaxMessageBytes+1))
+		if err != nil {
+			return wsMessage{}, err
+		}
+		if len(raw) <= wsMaxMessageBytes {
+			var msg wsMessage
+			err := json.Unmarshal(raw, &msg)
+			return msg, err
+		}
+		id, ok := answerID(raw)
+		if !ok || c.router == nil {
+			return wsMessage{}, websocket.ErrReadLimit
+		}
+		c.router.DeliverResponse(errorFrame(id, pluginproto.CodeReplyTooLarge,
+			pluginproto.TooLargeMessage("answer", wsMaxMessageBytes)))
+	}
+}
+
+// answerID is the call id of the rpc.response or rpc.error frame that head
+// begins, and whether it is one. It reads the fields before the payload, where
+// the SDK writes them, because the end of the frame is missing.
+func answerID(head []byte) (id string, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", false
+	}
+	var typ string
+	for id == "" || typ == "" {
+		var key, val string
+		if dec.Decode(&key) != nil || dec.Decode(&val) != nil {
+			return "", false
+		}
+		switch key {
+		case "id":
+			id = val
+		case "type":
+			typ = val
+		}
+	}
+	return id, typ == FrameRPCResponse || typ == FrameRPCError
 }
 
 // authenticateFromInit resolves the Bearer token carried in a connection_init
@@ -618,6 +678,7 @@ func (c *wsConn) handleRegister(msg wsMessage) {
 	}
 	if c.pluginID == "" {
 		c.pluginID = fmt.Sprintf("plugin-%p", c)
+		c.conn.SetReadLimit(0) // readMessage limits it from here on
 		if c.handler != nil {
 			c.handler.sessions.Store(c.pluginID, c)
 		}
@@ -838,8 +899,21 @@ func (a *wsPluginConn) PluginID() string { return a.c.pluginID }
 
 func (a *wsPluginConn) Identity() string { return a.c.identity }
 
+// Send writes frame, unless the plugin's SDK could not read it: that one
+// message would cost the connection and every call on it.
+//
+// **On error:** nothing was sent; a frame that is too large is a
+// *PluginRPCError with CodeRequestTooLarge.
 func (a *wsPluginConn) Send(frame PluginFrame) error {
-	a.c.writeJSON(wsMessage{Type: frame.Type, ID: frame.ID, Payload: frame.Payload})
+	raw, err := json.Marshal(wsMessage{Type: frame.Type, ID: frame.ID, Payload: frame.Payload})
+	if err != nil {
+		return err
+	}
+	if len(raw) > pluginproto.MaxRequestBytes {
+		return &PluginRPCError{Code: pluginproto.CodeRequestTooLarge,
+			Message: pluginproto.TooLargeMessage("request", pluginproto.MaxRequestBytes)}
+	}
+	a.c.writeText(raw)
 	return nil
 }
 
@@ -955,16 +1029,26 @@ func (c *wsConn) keepalive(stop <-chan struct{}) {
 	}
 }
 
-// writeJSON sends one message under the write mutex, bounded by
+// writeJSON sends one message (see writeText).
+func (c *wsConn) writeJSON(msg wsMessage) {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		c.conn.Close()
+		return
+	}
+	c.writeText(raw)
+}
+
+// writeText sends one encoded message under the write mutex, bounded by
 // wsWriteWait. A write that fails or times out means the peer has
 // stopped reading: the socket is closed so the read loop returns and
 // the connection's subscriptions are cancelled, instead of a goroutine
 // per subscription blocking on a dead link forever.
-func (c *wsConn) writeJSON(msg wsMessage) {
+func (c *wsConn) writeText(raw []byte) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-	if err := c.conn.WriteJSON(msg); err != nil {
+	if err := c.conn.WriteMessage(websocket.TextMessage, raw); err != nil {
 		c.conn.Close()
 	}
 }
