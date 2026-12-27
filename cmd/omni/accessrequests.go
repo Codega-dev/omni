@@ -17,7 +17,9 @@ import (
 
 // AccessRequests approvals are the transition: moving a request to
 // approved carries a payload the admin chose, and the materialiser below
-// runs it. Denied writes nothing. Every approval and denial lands in the
+// runs it. Denied writes nothing, except for a plugin: its denied
+// permissions become deny rules on its own role, because the server would
+// otherwise ask again the next time it connects. Every approval and denial lands in the
 // audit trail (see adminAuditRoutes) and bumps the principal's
 // permission_version when grants change.
 //
@@ -39,7 +41,9 @@ import (
 // A plugin request (origin = plugin) is always a grants request on
 // plugin:<name>; its only mode is extend_role with that role, and the
 // transition calls grantDeclared (the operator endpoint is removed; the
-// function stays).
+// function stays). POST /plugins/permissions/decide answers for some of a
+// plugin's permissions at a time (see pluginpermissions.go) and closes the
+// request once every one is decided.
 
 var (
 	errRequestNotFound = errors.New("unknown access request")
@@ -311,11 +315,19 @@ func (s *pluginStore) approvePluginRequest(ctx context.Context, r *accessRequest
 
 // denyAccessRequest moves a request to denied. It writes nothing — no
 // membership, no grant, no role — and records the denial in the audit
-// trail like every approval.
+// trail like every approval. A plugin's request is the exception: each
+// permission still waiting is denied by name (decidePermissions), so a
+// request some of which was approved closes as approved.
 func (s *pluginStore) denyAccessRequest(ctx context.Context, ticketID, reason string) error {
 	r, err := s.loadAccessRequest(ctx, ticketID)
 	if err != nil {
 		return err
+	}
+	if r.origin == "plugin" {
+		settled, err := s.denyPluginRequest(ctx, r, reason)
+		if settled || err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(reason) != "" {
 		s.approveComment(ctx, r, "Denied: "+strings.TrimSpace(reason))
@@ -323,6 +335,34 @@ func (s *pluginStore) denyAccessRequest(ctx context.Context, ticketID, reason st
 		s.approveComment(ctx, r, "Denied.")
 	}
 	return s.moveRequestState(ctx, r, engine.AccessRequestsDenied)
+}
+
+// denyPluginRequest denies what still waits on a plugin's request. settled is
+// false when nothing on it can be decided by name — the plugin is gone, or no
+// longer declares any of it — and the request just closes.
+func (s *pluginStore) denyPluginRequest(ctx context.Context, r *accessRequest, reason string) (settled bool, err error) {
+	pluginID, name, err := s.pluginByIdentity(ctx, r.principalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var declaredRaw string
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(declared_permissions::text, '') FROM plugins WHERE id = $1::uuid`, pluginID).Scan(&declaredRaw); err != nil {
+		return false, err
+	}
+	declared, err := parseGrants(declaredRaw)
+	if err != nil {
+		return false, nil
+	}
+	missing := s.missingGrants(ctx, name, declared)
+	if len(missing) == 0 {
+		return false, nil
+	}
+	_, err = s.decidePermissions(ctx, permissionDecision{Plugin: name, Grants: missing, Reason: reason})
+	return err == nil, err
 }
 
 // recordTransitionDenied files a best-effort TicketLog denied row for a

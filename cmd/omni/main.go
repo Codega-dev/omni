@@ -1097,6 +1097,11 @@ func main() {
 	http.Handle("/accessrequests/deny", obs.HTTPMiddleware("accessrequests-deny",
 		authenticator.Middleware(rateLimit(limiter,
 			accessRequestsDenyHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
+	// /plugins/permissions/decide: one answer for some of a plugin's
+	// declared permissions, behind the access requests' own gate.
+	http.Handle("/plugins/permissions/decide", obs.HTTPMiddleware("plugins-permissions-decide",
+		authenticator.Middleware(rateLimit(limiter,
+			pluginPermissionsDecideHandler(registrations, writeScopeGate(pool, permEngine), pool)))))
 	// /access/explain: why the engine allows or refuses a user an
 	// action on a resource in a group (see accessexplain.go). Mounted
 	// behind plain authenticator.Middleware like the other caller

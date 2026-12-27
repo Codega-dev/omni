@@ -379,7 +379,7 @@ opts in with `plugin.AsCaller(ctx)` calls omni as the caller; see [Plugins](plug
   with the wrong-audience 401, so a plugin holding one can never sign the person out
   everywhere, mint API keys (`/auth/keys`), touch the schema routes or open `/mcp`,
   enable a module for a group (`/plugins/enable`) or decide an access request
-  (`/accessrequests/approve|deny`).
+  (`/accessrequests/approve|deny`, `/plugins/permissions/decide`).
 - **The trail.** A change made under it records the person as `actor_id` and the plugin as
   `via_id` (see [Audit trail](audit-trail.md)). Guards see the same plugin as `actor.agent`
   (see [Tickets](tickets.md#transitions)).

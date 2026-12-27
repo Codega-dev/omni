@@ -22,7 +22,7 @@ import (
 // without it no user is ever attached and every request is refused (the
 // bug these routes shipped with), and under MiddlewareFor(DelegatedAudience)
 // a plugin acting for a person could enable modules or decide access.
-var callerRoutes = []string{"/plugins/enable", "/accessrequests/approve", "/accessrequests/deny", "/apps/publish", "/access/explain",
+var callerRoutes = []string{"/plugins/enable", "/accessrequests/approve", "/accessrequests/deny", "/plugins/permissions/decide", "/apps/publish", "/access/explain",
 	"POST /auth/sign/email/start", "POST /auth/sign/email/complete", "POST /auth/sign/oidc/start"}
 
 // TestCallerRoutesMountBehindAuthenticator reads main.go's mounts: each
@@ -173,7 +173,7 @@ func post(h http.Handler, path, body, bearer string) *httptest.ResponseRecorder 
 	return w
 }
 
-// TestAccessDecisions_HumanOnly runs approve and deny through the real
+// TestAccessDecisions_HumanOnly runs every access decision through the real
 // authenticator: no credential, a token-shaped bearer matching no user,
 // and a delegated token are 401 at the middleware; a plugin key and a
 // service account are 403 before the request is read or the gate
@@ -186,6 +186,7 @@ func TestAccessDecisions_HumanOnly(t *testing.T) {
 	}{
 		{"/accessrequests/approve", `{"id":"` + arTicket + `","mode":"membership"}`, "accessrequests.approve", accessRequestsApproveHandler},
 		{"/accessrequests/deny", `{"id":"` + arTicket + `"}`, "accessrequests.deny", accessRequestsDenyHandler},
+		{"/plugins/permissions/decide", `{"plugin":"git","decision":"approve","grants":[{"resource":"tickets","action":"read"}]}`, "plugin.permissions.decide", pluginPermissionsDecideHandler},
 	}
 	for _, rt := range routes {
 		for _, tc := range []struct {
@@ -226,8 +227,9 @@ func TestAccessDecisions_HumanOnly(t *testing.T) {
 						wrote = true
 					}
 				}
-				if wrote != tc.auditRow {
-					t.Errorf("denied %s trail row written = %v, want %v", rt.event, wrote, tc.auditRow)
+				want := tc.auditRow || (tc.gate && rt.path == "/plugins/permissions/decide") // it records a person's refusal too
+				if wrote != want {
+					t.Errorf("denied %s trail row written = %v, want %v", rt.event, wrote, want)
 				}
 			})
 		}

@@ -527,8 +527,10 @@ func (s *pluginStore) FragmentApplied(ctx context.Context, name string) {
 // without a group of its own.
 func pluginRoleName(plugin string) string { return "plugin:" + plugin }
 
-// permissionsSatisfied reports whether every declared grant is already held
-// by the plugin's per-plugin role. An empty manifest is trivially satisfied.
+// permissionsSatisfied reports whether every declared grant is decided: held
+// by the plugin's per-plugin role, or denied on it by an operator, which is
+// an answer too and must not read as waiting. An empty manifest is trivially
+// satisfied.
 // Errors read as unsatisfied — the safe direction, like fragmentMatches.
 func (s *pluginStore) permissionsSatisfied(ctx context.Context, plugin string, declared []pluginproto.Grant) bool {
 	if len(declared) == 0 {
@@ -543,8 +545,7 @@ func (s *pluginStore) permissionsSatisfied(ctx context.Context, plugin string, d
 	for _, g := range declared {
 		var ok bool
 		if err := s.pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM rolepermissions WHERE group_role_id = $1::uuid AND resource = $2 AND action = $3 AND effect = 'allow')`,
-			roleID, strings.ToLower(g.Resource), strings.ToLower(g.Action)).Scan(&ok); err != nil || !ok {
+			grantDecidedSQL, roleID, strings.ToLower(g.Resource), strings.ToLower(g.Action)).Scan(&ok); err != nil || !ok {
 			return false
 		}
 	}
@@ -614,8 +615,10 @@ func (s *pluginStore) ensurePluginPrincipal(ctx context.Context, reg engine.Plug
 }
 
 // ensurePluginAccessRequest files (or updates) the plugin's open
-// AccessRequests ticket in the system group. The request carries grants
-// = declared minus granted for the plugin's account, origin = plugin.
+// AccessRequests ticket in the system group. A new request carries the
+// declared grants nobody has decided, origin = plugin. An open one keeps
+// what it asked for: a grant decided on its own stays listed on it while
+// the manifest declares it, and nothing is filed once all are decided.
 // Deduplicated on content: an open request with the same grants is left
 // alone, one with different grants is updated and gets a comment. The
 // Plugins row's status_message carries the ticket id for the plugins
@@ -638,14 +641,16 @@ func (s *pluginStore) ensurePluginAccessRequest(ctx context.Context, pluginRowID
 		s.log.Warn("plugin access requests: requested state lookup failed", "plugin", reg.Name, "err", err)
 		return
 	}
-	var openID, openGrants string
-	openErr := s.pool.QueryRow(ctx,
-		`SELECT t.id::text, COALESCE(a.grants::text, '') FROM tickets t JOIN accessrequests_data a ON a.id = t.id
-		  JOIN workflowstates w ON w.id = t.state_id
-		 WHERE t.kind = 'accessrequests' AND t.group_id = $1::uuid AND a.principal_id = $2::uuid AND a.origin = 'plugin' AND w.name = 'requested'
-		 ORDER BY t.created_at DESC LIMIT 1`,
-		sysGroup, reg.Identity).Scan(&openID, &openGrants)
+	openID, openGrants, openErr := s.openPluginRequest(ctx, sysGroup, reg.Identity)
 	if openErr == nil {
+		asked, _ := parseGrants(openGrants)
+		var keep []pluginproto.Grant
+		for _, g := range reg.Permissions {
+			if g = foldGrant(g); containsGrant(missing, g) || containsGrant(asked, g) {
+				keep = append(keep, g)
+			}
+		}
+		missingRaw, _ = json.Marshal(keep)
 		if grantsEqual(openGrants, string(missingRaw)) {
 			// Same content: leave the request alone, but make sure the
 			// row links it.
@@ -690,8 +695,24 @@ func (s *pluginStore) ensurePluginAccessRequest(ctx context.Context, pluginRowID
 	}
 }
 
-// missingGrants returns the declared grants the plugin's per-plugin role
-// does not yet hold. Errors read as "everything missing" — the safe
+// grantDecidedSQL reports whether an operator has answered for one grant on
+// a role: an allow rule, or an unconditional deny rule.
+const grantDecidedSQL = `SELECT EXISTS(SELECT 1 FROM rolepermissions WHERE group_role_id = $1::uuid AND resource = $2 AND action = $3 AND (effect = 'allow' OR (effect = 'deny' AND conditions IS NULL)))`
+
+// openPluginRequest finds the plugin account's open request in the system
+// group: its id and grants. pgx.ErrNoRows when none is open.
+func (s *pluginStore) openPluginRequest(ctx context.Context, sysGroup, identity string) (id, grants string, err error) {
+	err = s.pool.QueryRow(ctx,
+		`SELECT t.id::text, COALESCE(a.grants::text, '') FROM tickets t JOIN accessrequests_data a ON a.id = t.id
+		  JOIN workflowstates w ON w.id = t.state_id
+		 WHERE t.kind = 'accessrequests' AND t.group_id = $1::uuid AND a.principal_id::text = $2 AND a.origin = 'plugin' AND w.name = 'requested'
+		 ORDER BY t.created_at DESC LIMIT 1`,
+		sysGroup, identity).Scan(&id, &grants)
+	return id, grants, err
+}
+
+// missingGrants returns the declared grants still waiting for an answer: the
+// plugin's per-plugin role neither holds nor denies them. Errors read as "everything missing" — the safe
 // direction, like permissionsSatisfied.
 func (s *pluginStore) missingGrants(ctx context.Context, plugin string, declared []pluginproto.Grant) []pluginproto.Grant {
 	var missing []pluginproto.Grant
@@ -704,8 +725,7 @@ func (s *pluginStore) missingGrants(ctx context.Context, plugin string, declared
 	for _, g := range declared {
 		var ok bool
 		if err := s.pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM rolepermissions WHERE group_role_id = $1::uuid AND resource = $2 AND action = $3 AND effect = 'allow')`,
-			roleID, strings.ToLower(g.Resource), strings.ToLower(g.Action)).Scan(&ok); err != nil || !ok {
+			grantDecidedSQL, roleID, strings.ToLower(g.Resource), strings.ToLower(g.Action)).Scan(&ok); err != nil || !ok {
 			missing = append(missing, pluginproto.Grant{Resource: strings.ToLower(g.Resource), Action: strings.ToLower(g.Action)})
 		}
 	}

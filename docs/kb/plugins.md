@@ -537,14 +537,28 @@ a human user — one role per plugin, never a per-user grant:
   ticket the server files for the plugin: whenever a declared grant is
   missing, the server files (or updates) one open request in the `system`
   group for the plugin's account (`grants` = declared minus granted,
-  `origin = plugin`, deduplicated on content). This holds also while the row
+  `origin = plugin`, deduplicated on content; an open
+  request keeps the permissions already decided on it). This holds also while the row
   reads `needs-schema` (a grant on a core table does not wait on the plugin's
   own fragment); then `status_message` is left to the plugin's own message,
   and once the status is `needs-permissions` the row's `status_message`
   carries the ticket id for the plugins page to link. Approving it as `extend_role` onto `plugin:<name>` writes the
   missing `RolePermissions` rows, bumps the plugin user's
   `permission_version`, and records an audit event. Approving twice is
-  idempotent. The plugin's request and a human's request share one
+  idempotent.
+- Permissions are also decided some at a time: `POST /plugins/permissions/decide`
+  `{"plugin", "decision": "approve" | "deny", "grants": [{"resource", "action"}],
+  "reason"?}`, behind the same gate as the request routes (a signed-in person,
+  never a plugin key). Approve writes an allow rule on `plugin:<name>`, deny a
+  **deny rule**, and each reverses the other. The deny rule is the memory of the
+  answer: the permission counts as decided, so it is not asked for at the next
+  connect, does not hold the row at `needs-permissions`, and is refused by the
+  engine whatever else the plugin holds. Only declared permissions can be
+  decided. The open request closes when none of what it asks for waits:
+  `approved` if the plugin holds any of it, else `denied`. Denying the whole
+  request denies each permission still waiting; approving it leaves earlier
+  denials alone.
+- The plugin's request and a human's request share one
   mechanism and one UI (see [Tickets](tickets.md)).
 - Handler invocation is a resource: `POST /plugin/<handler>` authorizes
   `(caller, handler:<name>, invoke)` through the engine for every caller.
