@@ -12,11 +12,14 @@ import (
 // document framing; omnichat only says what to ask for. Query runs a
 // GraphQL document and unmarshals its data into into. PluginCall
 // invokes a plugin handler with body and returns the handler's raw
-// reply. Upload stores one file and returns its file id.
+// reply. Upload stores one file and returns its file id. Subscribe
+// runs a GraphQL subscription until ctx ends, calling onEvent for
+// each event payload.
 type Transport interface {
 	Query(ctx context.Context, query string, vars map[string]any, into any) error
 	PluginCall(ctx context.Context, handler string, body any) (json.RawMessage, error)
 	Upload(ctx context.Context, name, mime string, data []byte) (fileID string, err error)
+	Subscribe(ctx context.Context, query string, vars map[string]any, onEvent func(json.RawMessage)) error
 }
 
 // Config is one person's connection to omni. Origin is the server's

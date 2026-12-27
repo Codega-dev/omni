@@ -19,7 +19,16 @@ type fakeTransport struct {
 	uploadID   string
 	uploads    int
 	uploadSeen []uploadSeen
+	subs       []fakeSub
+	subHandler fakeSubHandler
 }
+
+type fakeSub struct {
+	query string
+	vars  map[string]any
+}
+
+type fakeSubHandler func(ctx context.Context, onEvent func(json.RawMessage)) error
 
 type fakeQuery struct {
 	needle string
@@ -66,6 +75,30 @@ func (f *fakeTransport) PluginCall(_ context.Context, handler string, body any) 
 		return nil, fmt.Errorf("fakeTransport: no handler for plugin %s", handler)
 	}
 	return fn(body)
+}
+
+func (f *fakeTransport) onSubscribe(fn fakeSubHandler) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subHandler = fn
+}
+
+func (f *fakeTransport) Subscribe(ctx context.Context, query string, vars map[string]any, onEvent func(json.RawMessage)) error {
+	f.mu.Lock()
+	f.subs = append(f.subs, fakeSub{query: query, vars: vars})
+	fn := f.subHandler
+	f.mu.Unlock()
+	if fn == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return fn(ctx, onEvent)
+}
+
+func (f *fakeTransport) subCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.subs)
 }
 
 func (f *fakeTransport) Upload(_ context.Context, name, mime string, data []byte) (string, error) {
