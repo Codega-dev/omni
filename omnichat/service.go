@@ -24,10 +24,11 @@ type Service struct {
 	client *llmchat.Client
 	sess   *llmchat.Session
 
-	mu      sync.Mutex
-	convID  string
-	subs    []func(id, title string)
-	encoder *uploadEncoder
+	mu        sync.Mutex
+	convID    string
+	lastModel string
+	subs      []func(id, title string)
+	encoder   *uploadEncoder
 }
 
 // NewService returns a Service for cfg.
@@ -123,8 +124,27 @@ func (s *Service) Reset() {
 	s.sess.Reset()
 }
 
+// Decide answers a server approval for proposalID on the current
+// conversation: mci.chat.approve with the verdict, never remembered.
+func (s *Service) Decide(ctx context.Context, proposalID string, allow bool) error {
+	s.mu.Lock()
+	id := s.convID
+	s.mu.Unlock()
+	if id == "" {
+		return fmt.Errorf("omnichat: Decide with no conversation")
+	}
+	return pluginCall(ctx, s.cfg.Transport, "mci.chat.approve",
+		map[string]any{
+			"ticketId":   id,
+			"proposalId": proposalID,
+			"allow":      allow,
+			"remember":   false,
+		}, nil)
+}
+
 // Stop calls chat.conversation.stop for the current conversation;
-// nil when there is none.
+// nil when there is none. For an mci/ model it calls mci.chat.stop
+// instead, with the ticket id.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	id := s.convID
@@ -132,8 +152,18 @@ func (s *Service) Stop(ctx context.Context) error {
 	if id == "" {
 		return nil
 	}
+	if s.lastModelIsMCI() {
+		return pluginCall(ctx, s.cfg.Transport, "mci.chat.stop",
+			map[string]any{"ticketId": id}, nil)
+	}
 	return pluginCall(ctx, s.cfg.Transport, "chat.conversation.stop",
 		map[string]any{"ticket_id": id}, nil)
+}
+
+func (s *Service) lastModelIsMCI() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return isMCIModel(s.lastModel)
 }
 
 // Respond answers req. With no conversation yet it creates one
@@ -159,6 +189,9 @@ func (s *Service) Respond(ctx context.Context, req inputs.ChatRequest, sink func
 		id = created
 	}
 	model := req.Context.Get(inputs.ChatContextModel)
+	s.mu.Lock()
+	s.lastModel = model
+	s.mu.Unlock()
 	// A request without a model falls back to the session default; the
 	// watcher only needs to know whether the resolved model is mci/.
 	// When unset here the session errors with "no model is chosen"
