@@ -343,10 +343,8 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	}
 
 	// 4b. Apply the ops.
-	for _, op := range ops {
-		if err := applyOp(dir, op); err != nil {
-			return fail(err)
-		}
+	if err := applyOps(dir, ops); err != nil {
+		return fail(err)
 	}
 
 	// 5. One commit (none when the ops changed nothing).
@@ -587,52 +585,6 @@ func lsPaths(dir, commit string, paths []string) (map[string]treeEntry, error) {
 		out[p] = treeEntry{typ: f[1], obj: f[2]}
 	}
 	return out, nil
-}
-
-// applyOp performs one op in the worktree at dir and stages it.
-//
-// **On error:** the op failed part-way; the caller rolls the worktree back.
-func applyOp(dir string, op CommitOp) error {
-	switch op.Op {
-	case OpWrite:
-		full, err := safeJoin(dir, op.Path)
-		if err != nil {
-			return err
-		}
-		if err := ensureParent(dir, full); err != nil {
-			return err
-		}
-		if fi, err := os.Lstat(full); err == nil {
-			if fi.IsDir() {
-				return fmt.Errorf("gitrepo: write %s: it is a folder", op.Path)
-			}
-			if fi.Mode()&os.ModeSymlink != 0 {
-				// Replace the link itself; never write through it.
-				if err := os.Remove(full); err != nil {
-					return fmt.Errorf("gitrepo: write %s: %w", op.Path, err)
-				}
-			}
-		}
-		if err := os.WriteFile(full, op.Content, 0o644); err != nil {
-			return fmt.Errorf("gitrepo: write %s: %w", op.Path, err)
-		}
-		_, err = run(dir, "--literal-pathspecs", "add", "--", op.Path)
-		return err
-	case OpRemove:
-		_, err := run(dir, "--literal-pathspecs", "rm", "-r", "-q", "--", op.Path)
-		return err
-	case OpRename:
-		to, err := safeJoin(dir, op.To)
-		if err != nil {
-			return err
-		}
-		if err := ensureParent(dir, to); err != nil {
-			return err
-		}
-		_, err = run(dir, "mv", "--", op.From, op.To)
-		return err
-	}
-	return fmt.Errorf("gitrepo: unknown op %q", op.Op)
 }
 
 // ensureParent creates full's parent folders, refusing a parent that a
