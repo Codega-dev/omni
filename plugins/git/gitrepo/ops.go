@@ -214,25 +214,6 @@ func (r *Repo) worktreesLocked() ([]Worktree, error) {
 	return res, nil
 }
 
-// DeleteWorktree removes a draft worktree, its local branch, its details
-// branch, and (best effort) both origin branches.
-func (r *Repo) DeleteWorktree(id string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	dir, err := r.draftDirLocked(id)
-	if err != nil {
-		return err
-	}
-	branch := r.draftPrefix + "/" + id
-	if _, err := run(r.mainDir, "worktree", "remove", "--force", dir); err != nil {
-		return fmt.Errorf("gitrepo: worktree remove: %w", err)
-	}
-	_, _ = run(r.mainDir, "branch", "-D", branch)
-	_, _ = run(r.mainDir, "push", "origin", "--delete", branch)
-	r.dropMetaLocked(id, true)
-	return nil
-}
-
 // Merge merges a draft worktree's branch into the default branch and
 // pushes: the original publish, kept for git.worktrees.merge. It is
 // publishLocked with no expect_head, no expect_trunk and git's default

@@ -41,7 +41,7 @@ it never trusts identity from the request body.
 | `git.drafts.meta.write` | `{ worktree, base?, ops: [{op: "put"\|"append"\|"delete", name, content_b64?}] }` | `{ status: "written"\|"stale", version }` |
 | `git.worktrees.list` | `{}` | `{ worktrees: [{id, branch, path}] }` |
 | `git.worktrees.create` | `{ from?, name }` | `{ worktree }` (id string) |
-| `git.worktrees.delete` | `{ worktree }` | `{ ok: true }` |
+| `git.worktrees.delete` | `{ worktree, expect_head? }` | `{ ok: true }`; with `expect_head`, `{ ok: true, status: "deleted" }` or `{ status: "moved", head }` |
 | `git.worktrees.merge` | `{ worktree, delete_after?, author_name?, author_email? }` | `{ merged, commit }` or `{ conflict: true, files }` |
 | `git.publish` | `{ worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }` | `{ status: "published", commit, trunk_before, trunk_after }`, `{ status: "moved", head }`, `{ status: "trunk_moved", trunk }` or `{ status: "conflict", trunk, files: [{path, base_version, draft_version, trunk_version}] }` |
 | `git.log` | `{ worktree?, path, limit? }` | `{ history: [{sha, date, message}] }` (newest first) |
@@ -169,6 +169,9 @@ it never trusts identity from the request body.
   its details (locally and on origin). A push failure is an error, main is
   reset and the draft and details are kept. `git.worktrees.merge` runs the
   same code with neither check.
+- **Guarded delete.** `git.worktrees.delete` with `expect_head` deletes only a
+  draft still at that commit, here and on origin; otherwise it answers `moved`
+  and deletes nothing. Without it the draft goes whatever it holds.
 - **Published or not.** `git.contains` tells whether a commit is in trunk's
   history. A publish is always a merge, so a draft's last `head` tells a
   published draft from a discarded one after both are deleted.

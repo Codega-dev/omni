@@ -28,7 +28,7 @@
 //	git.drafts.meta.write { worktree, base?, ops: [{op, name, content_b64?}], author_name?, author_email? } -> { status: "written"|"stale", version }
 //	git.worktrees.list    {}                                  -> { worktrees: [...] }
 //	git.worktrees.create  { from?, name }                     -> { worktree }
-//	git.worktrees.delete  { worktree }                        -> { ok }
+//	git.worktrees.delete  { worktree, expect_head? }          -> { ok }, or with expect_head { ok, status: "deleted" } | { status: "moved", head }
 //	git.worktrees.merge   { worktree, delete_after?, author_name?, author_email? } -> MergeResult
 //	git.publish           { worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }
 //	                      -> { status: "published"|"moved"|"trunk_moved"|"conflict", ... } (see gitrepo.PublishResult)
@@ -667,12 +667,33 @@ func (s *server) create(ctx context.Context, body []byte) ([]byte, error) {
 	return jsonResp(map[string]any{"worktree": wt})
 }
 
+// del serves git.worktrees.delete. With expect_head it deletes only a draft
+// still at that commit; moved is an answer, not an error, as in git.publish.
+//
+// **Ensures:** without expect_head the draft is deleted whatever it holds and
+// the answer is {ok} alone, as before the field existed.
+// **On error:** a malformed request, an expect_head sent empty (a caller that
+// meant to be guarded must not delete unguarded), or a failed delete.
 func (s *server) del(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Worktree string `json:"worktree"`
+		Worktree   string  `json:"worktree"`
+		ExpectHead *string `json:"expect_head"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
+	}
+	if req.ExpectHead != nil {
+		if *req.ExpectHead == "" {
+			return nil, errors.New("git.worktrees.delete: expect_head is empty; leave it out to delete without a check")
+		}
+		res, err := s.repo.DeleteWorktreeAt(req.Worktree, *req.ExpectHead)
+		if err != nil {
+			return nil, err
+		}
+		if res.Status == gitrepo.DeleteDeleted {
+			return jsonResp(map[string]any{"ok": true, "status": res.Status})
+		}
+		return jsonResp(res)
 	}
 	if err := s.repo.DeleteWorktree(req.Worktree); err != nil {
 		return nil, err

@@ -95,12 +95,22 @@ rejected. Commit authorship comes from the server-vouched identity
   file and a folder is refused whole. Discarding or publishing a draft deletes
   its whole details branch, locally and on origin.
 - `git.worktrees.list {}`, `git.worktrees.create { from?, name }`,
-  `git.worktrees.delete { worktree }`, `git.worktrees.merge { worktree,
-  delete_after? }` — draft lifecycle. A merge first fetches origin and
+  `git.worktrees.delete { worktree, expect_head? }`, `git.worktrees.merge
+  { worktree, delete_after? }` — draft lifecycle. A merge first fetches origin and
   levels main with it. A conflict aborts (main stays clean) and returns the
   conflicted files; resolution is out of band. A failed push resets main to
   origin and returns an error; the draft is kept either way. A merge that
   lands publishes `git.changed`, as a pull that advances the branch does.
+- A delete without `expect_head` removes the draft whatever it holds and
+  answers `{ok: true}`. With it, as in `git.publish`, the draft must still be
+  at that commit, else the answer is `{status: "moved", head}` and nothing is
+  deleted, here or on origin; a delete that goes ahead answers `{ok: true,
+  status: "deleted"}`. A commit only origin's copy of the branch has counts as
+  moved too, and `head` is then that commit. Origin's branch is deleted first,
+  and only while it is where the check found it, so a push landing meanwhile
+  is kept. If origin cannot be asked or refuses, the call is an error and the
+  draft stays. An empty `expect_head` is an error, not a delete without a
+  check. The details are not part of the check and go with the draft.
 - `git.contains { commit }` — `{ status, trunk }`: whether a commit is in the
   default branch's history. `contained`: it is. `not_contained`: the commit is
   known and origin's default branch does not have it. `unknown`: no commit
