@@ -22,6 +22,7 @@ type Transport interface {
     Query(ctx context.Context, query string, vars map[string]any, into any) error
     PluginCall(ctx context.Context, handler string, body any) (json.RawMessage, error)
     Upload(ctx context.Context, name, mime string, data []byte) (fileID string, err error)
+    Subscribe(ctx context.Context, query string, vars map[string]any, onEvent func(json.RawMessage)) error
 }
 ```
 
@@ -38,9 +39,10 @@ type Config struct {
 
 `Query` runs a GraphQL document and unmarshals its data into
 `into`; `PluginCall` invokes a plugin handler and returns its raw
-reply; `Upload` stores one file and returns its file id. A fake
-`Transport` therefore exercises the whole package without a
-server.
+reply; `Upload` stores one file and returns its file id; `Subscribe`
+runs a GraphQL subscription until `ctx` ends, calling `onEvent` for
+each event. A fake `Transport` therefore exercises the whole
+package without a server.
 
 ## Conversations: Store
 
@@ -66,8 +68,12 @@ server.
   matching rule: streaming rows, error rows (whatever their text),
   and stopped rows with empty text are left out, and a stopped row
   with text stays as an assistant message. `Rows` is what the Chat
-  shows (person, assistant, thinking, system and tool rows in
-  thread order, a tool row's `Meta["status"]` from its outcome),
+  shows (person, assistant, thinking, system, tool and approval rows in
+  thread order, a tool row's `Meta["status"]` from its outcome, a tool
+  row's `Detail` holding its arguments and output, `Meta[MetaFiled]`
+  when the output created rows, and an approval row's
+  `Meta["proposal"]` with `Meta["decision"]` empty while pending and
+  `allow` or `deny` once the comment is resolved),
   and may keep error and stopped rows for display.
 
 `Conversation` is `{ID, Title, OpenScope, TabOrder}`.
@@ -117,7 +123,11 @@ An absent hint means it writes, so it needs approval.
 - `Reset()` — forgets the conversation; the next message starts
   a new one.
 - `Stop(ctx)` — calls `chat.conversation.stop` for the current
-  conversation; nil when there is none.
+  conversation; nil when there is none. For an `mci/` model's turn it
+  calls `mci.chat.stop` with `{ticketId}` instead.
+- `Decide(ctx, proposalID, allow)` — answers a server approval for
+  the current conversation: `mci.chat.approve` with
+  `{ticketId, proposalId, allow, remember: false}`.
 - `Respond(ctx, req, sink)` — with no conversation yet, creates
   one titled from the message's first line (cut to 40 runes, as
   `TitleOf` does) and publishes it; sets the
@@ -126,6 +136,21 @@ An absent hint means it writes, so it needs approval.
   `omni-file:<file id>`. When the context is cancelled it also
   calls `Stop`, so pressing Stop in the Chat stops the saved
   turn.
+
+### Server-run turns: `mci/` models
+
+For a model id starting with `mci/`, the server runs the tools and
+writes tool and approval rows to the conversation while the turn
+runs. `Respond` watches the conversation's turn rows through
+`Transport.Subscribe` and merges those rows into the sunk `Rows`,
+in thread order and before the assistant text of the reply in
+progress: tool rows (status from `toolOutcome`, arguments and
+output in `Detail`, `Meta[MetaFiled]` when the row has filed ids)
+and approval rows (`ChatRoleApproval`, `Meta["proposal"]` the
+proposal id, `Meta["decision"]` empty while pending, `allow` or
+`deny` once the comment is resolved). Watching stops when the turn
+ends. For other model ids no subscription is opened. The same rows
+appear in `Store.Load`'s `History.Rows` after the turn.
 
 ## See also
 
