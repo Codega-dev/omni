@@ -122,19 +122,12 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 					Role: "tool", Content: it.turn.ToolOutput, ToolCallID: it.turn.ToolCallID,
 				})
 			}
-			row := inputs.ChatMessage{
-				ID:     it.comment.ID,
-				Role:   inputs.ChatRoleTool,
-				Text:   it.turn.ToolName,
-				Detail: it.turn.ToolOutput,
-				Meta:   map[string]string{"status": toolStatus(it.turn.ToolOutcome)},
+			h.Rows = append(h.Rows, toolRow(it.comment.ID, it.turn))
+		case "approval":
+			if it.turn == nil {
+				continue
 			}
-			if it.turn.ToolName == "mutate" {
-				if filed := filedIDs(it.turn.ToolOutput); filed != "" {
-					row.Meta[MetaFiled] = filed
-				}
-			}
-			h.Rows = append(h.Rows, row)
+			h.Rows = append(h.Rows, approvalRow(it.comment.ID, it.comment.Resolution, it.turn))
 		case "system":
 			if strings.TrimSpace(text) == "" {
 				continue
@@ -174,6 +167,73 @@ func parseToolCalls(raw string) []llmchat.ToolCall {
 	return out
 }
 
+// toolDetail builds the Detail of a tool row: arguments and output,
+// each only when present.
+func toolDetail(args, output string) string {
+	args = strings.TrimSpace(args)
+	output = strings.TrimSpace(output)
+	switch {
+	case args != "" && output != "":
+		return args + "\n" + output
+	case args != "":
+		return args
+	default:
+		return output
+	}
+}
+
+// toolRow builds the display row for a stored tool turn. The status
+// comes from the tool outcome; filed ids, when the output created
+// rows, ride in Meta[MetaFiled].
+func toolRow(commentID string, t *threadTurn) inputs.ChatMessage {
+	row := inputs.ChatMessage{
+		ID:     commentID,
+		Role:   inputs.ChatRoleTool,
+		Text:   t.ToolName,
+		Detail: toolDetail(t.ToolArgs, t.ToolOutput),
+		Meta:   map[string]string{"status": toolStatus(t.ToolOutcome)},
+	}
+	if t.ToolName == "mutate" {
+		if filed := filedIDs(t.ToolOutput); filed != "" {
+			row.Meta[MetaFiled] = filed
+		}
+	}
+	return row
+}
+
+// decisionFromResolution maps a comment's resolution to the decision
+// an approval row carries: "" while pending, "allow" for accepted,
+// "deny" for rejected.
+func decisionFromResolution(res string) string {
+	switch res {
+	case "accepted":
+		return "allow"
+	case "rejected":
+		return "deny"
+	}
+	return ""
+}
+
+// approvalRow builds the display row for a stored approval turn. The
+// text is the proposal summary (or name); the detail is the proposal
+// detail. Meta carries the proposal id and the decision.
+func approvalRow(commentID, resolution string, t *threadTurn) inputs.ChatMessage {
+	text := t.ProposalSummary
+	if text == "" {
+		text = t.ProposalName
+	}
+	return inputs.ChatMessage{
+		ID:     commentID,
+		Role:   inputs.ChatRoleApproval,
+		Text:   text,
+		Detail: t.ProposalDetail,
+		Meta: map[string]string{
+			"proposal": t.ProposalID,
+			"decision": decisionFromResolution(resolution),
+		},
+	}
+}
+
 func toolStatus(outcome string) string {
 	switch outcome {
 	case "ok":
@@ -189,9 +249,10 @@ func toolStatus(outcome string) string {
 }
 
 type threadComment struct {
-	ID        string
-	Body      string
-	CreatedAt time.Time
+	ID         string
+	Body       string
+	Resolution string
+	CreatedAt  time.Time
 }
 
 func parseTime(s string) time.Time {
@@ -200,16 +261,21 @@ func parseTime(s string) time.Time {
 }
 
 type threadTurn struct {
-	ID          string
-	CommentID   string
-	Turn        int
-	Role        string
-	Status      string
-	ToolCalls   string
-	ToolCallID  string
-	ToolName    string
-	ToolOutput  string
-	ToolOutcome string
+	ID              string
+	CommentID       string
+	Turn            int
+	Role            string
+	Status          string
+	ToolCalls       string
+	ToolCallID      string
+	ToolName        string
+	ToolArgs        string
+	ToolOutput      string
+	ToolOutcome     string
+	ProposalID      string
+	ProposalName    string
+	ProposalSummary string
+	ProposalDetail  string
 }
 
 type threadItem struct {
@@ -220,19 +286,20 @@ type threadItem struct {
 func (s *Store) threadComments(ctx context.Context, ticketID string) ([]threadComment, error) {
 	var out struct {
 		Rows []struct {
-			ID        string `json:"id"`
-			Body      string `json:"body"`
-			CreatedAt string `json:"createdAt"`
+			ID         string `json:"id"`
+			Body       string `json:"body"`
+			Resolution string `json:"resolution"`
+			CreatedAt  string `json:"createdAt"`
 		} `json:"ticketComments"`
 	}
 	if err := s.cfg.Transport.Query(ctx,
-		`query($t: UUID!) { ticketComments(filter: {ticketId: {_eq: $t}}) { id body createdAt } }`,
+		`query($t: UUID!) { ticketComments(filter: {ticketId: {_eq: $t}}) { id body resolution createdAt } }`,
 		map[string]any{"t": ticketID}, &out); err != nil {
 		return nil, fmt.Errorf("omnichat: load conversation: %w", err)
 	}
 	rows := make([]threadComment, 0, len(out.Rows))
 	for _, r := range out.Rows {
-		rows = append(rows, threadComment{ID: r.ID, Body: r.Body, CreatedAt: parseTime(r.CreatedAt)})
+		rows = append(rows, threadComment{ID: r.ID, Body: r.Body, Resolution: r.Resolution, CreatedAt: parseTime(r.CreatedAt)})
 	}
 	return rows, nil
 }
@@ -240,20 +307,25 @@ func (s *Store) threadComments(ctx context.Context, ticketID string) ([]threadCo
 func (s *Store) threadTurns(ctx context.Context, ticketID string) ([]threadTurn, error) {
 	var out struct {
 		Rows []struct {
-			ID          string          `json:"id"`
-			CommentID   string          `json:"commentId"`
-			Turn        int             `json:"turn"`
-			Role        string          `json:"role"`
-			Status      string          `json:"status"`
-			ToolCalls   json.RawMessage `json:"toolCalls"`
-			ToolCallID  string          `json:"toolCallId"`
-			ToolName    string          `json:"toolName"`
-			ToolOutput  string          `json:"toolOutput"`
-			ToolOutcome string          `json:"toolOutcome"`
+			ID              string          `json:"id"`
+			CommentID       string          `json:"commentId"`
+			Turn            int             `json:"turn"`
+			Role            string          `json:"role"`
+			Status          string          `json:"status"`
+			ToolCalls       json.RawMessage `json:"toolCalls"`
+			ToolCallID      string          `json:"toolCallId"`
+			ToolName        string          `json:"toolName"`
+			ToolArgs        json.RawMessage `json:"toolArgs"`
+			ToolOutput      string          `json:"toolOutput"`
+			ToolOutcome     string          `json:"toolOutcome"`
+			ProposalID      string          `json:"proposalId"`
+			ProposalName    string          `json:"proposalName"`
+			ProposalSummary string          `json:"proposalSummary"`
+			ProposalDetail  string          `json:"proposalDetail"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.cfg.Transport.Query(ctx,
-		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { id commentId turn role status toolCalls toolCallId toolName toolOutput toolOutcome } }`,
+		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { id commentId turn role status toolCalls toolCallId toolName toolArgs toolOutput toolOutcome proposalId proposalName proposalSummary proposalDetail } }`,
 		map[string]any{"t": ticketID}, &out); err != nil {
 		return nil, fmt.Errorf("omnichat: load conversation turns: %w", err)
 	}
@@ -262,7 +334,10 @@ func (s *Store) threadTurns(ctx context.Context, ticketID string) ([]threadTurn,
 		rows = append(rows, threadTurn{
 			ID: r.ID, CommentID: r.CommentID, Turn: r.Turn, Role: r.Role,
 			Status: r.Status, ToolCalls: string(r.ToolCalls), ToolCallID: r.ToolCallID,
-			ToolName: r.ToolName, ToolOutput: r.ToolOutput, ToolOutcome: r.ToolOutcome,
+			ToolName: r.ToolName, ToolArgs: string(r.ToolArgs),
+			ToolOutput: r.ToolOutput, ToolOutcome: r.ToolOutcome,
+			ProposalID: r.ProposalID, ProposalName: r.ProposalName,
+			ProposalSummary: r.ProposalSummary, ProposalDetail: r.ProposalDetail,
 		})
 	}
 	return rows, nil
