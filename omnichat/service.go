@@ -156,10 +156,32 @@ func (s *Service) Respond(ctx context.Context, req inputs.ChatRequest, sink func
 		s.mu.Unlock()
 		s.sess.SetHeader("X-Omni-Conversation", created)
 		s.publishOpened(created, title)
+		id = created
+	}
+	model := req.Context.Get(inputs.ChatContextModel)
+	// A request without a model falls back to the session default; the
+	// watcher only needs to know whether the resolved model is mci/.
+	// When unset here the session errors with "no model is chosen"
+	// before any subscription would matter, so treat it as non-mci.
+	if isMCIModel(model) {
+		return s.respondMCI(ctx, req, sink, id, model)
 	}
 	err := s.sess.Respond(ctx, req, sink)
 	if ctx.Err() != nil {
 		// Best effort: stop the saved turn with a live context.
+		_ = s.Stop(context.Background())
+	}
+	return err
+}
+
+func (s *Service) respondMCI(ctx context.Context, req inputs.ChatRequest, sink func(inputs.ChatChunk), convID, model string) error {
+	w := newLiveWatcher(s.cfg, s.store, convID, model, sink)
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w.start(wctx)
+	err := s.sess.Respond(ctx, req, w.intercept)
+	cancel()
+	if ctx.Err() != nil {
 		_ = s.Stop(context.Background())
 	}
 	return err
