@@ -804,7 +804,7 @@ the identical shape an external repo uses.
 ## Design rules
 
 - **Handler names are `<name>.<verb>`.** A handler is announced under
-  its plugin's short id (`git.write`, `chat.turn.start`), and everything
+  its plugin's short id (`git.write`, `chat.models`), and everything
   that reasons about handlers assumes that prefix: `roles.txt`
   wildcards (`invoke git.*`) expand against announced names, and the
   `<name>.views.describe` convention finds the view handler by name.
@@ -931,7 +931,7 @@ contract; the code below is the worked example.
 | [`git`](../../plugins/git/) | reverse-RPC `Handle`, `ModeExclusive`, identity-from-envelope for commit authorship; a git-backed file backend |
 | [`wiki`](../../plugins/wiki/) | composes *another plugin* (reads files via the git plugin), serves a derived sidebar tree; no DB tables |
 | [`search`](../../plugins/search/) | `ModeExclusive`, a plugin-owned database (vectors in Postgres via pgvector 0.8.0+), hybrid semantic + keyword search and AI summarize |
-| [`chat`](../../plugins/chat/) | transcripts and model turns (`chat.models`, `chat.turn.start/stop`) on a default seat and an optional strong tier, the assistant row filled in place; plus `transcribe`, an optional in-process speech model that never takes chat down |
+| [`chat`](../../plugins/chat/) | transcripts and model turns (`chat.models`, `chat.openai.*`) on a default seat and an optional strong tier, the assistant row filled in place; plus `transcribe`, an optional in-process speech model that never takes chat down |
 | [`comms`](../../plugins/comms/) | a plugin-owned schema fragment (contacts, message log, recipients, mailboxes), an IMAP poll loop, replies filed as external ticket comments, and an `OnEvent` subscription for mention mail |
 | [`relay`](../../plugins/relay/) | durable postponement over one at-least-once queue; tickets stay the human interface |
 | [`accounting`](../../plugins/accounting/) | `ModeExclusive` domain plugin with a proposed schema fragment and idempotent money handlers |

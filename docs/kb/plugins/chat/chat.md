@@ -6,54 +6,35 @@ client, and this plugin is what the loop calls for a model reply.
 
 ## The shape of a turn
 
-A plugin call has a 30-second budget the plugin cannot raise, so
-`chat.turn.start` returns at once with `{ message_id }` and the work
-continues in the background: the worker streams the model reply and
-fills the assistant's `ChatMessages` row **in place** — `content` and
-`thinking` rewritten at most every 300 ms, one terminal update (`done`
-with the text, tool calls, token counts and cost, or `error` with the
-message) at the end. `chat.turn.stop` cancels the worker and leaves the
-row `stopped` with the text so far.
-
-Beside the row, the worker publishes stream deltas on
-`chat.<session_id>`: one chunk envelope per throttled tick, then a
-terminal envelope with the terminal write — including on `error`, so a
-subscriber never waits on a dead turn. A stopped turn publishes no
-terminal: the stop handler marks the row `stopped` itself and the
-cancelled worker writes nothing more.
-
-The chunk envelope is `{ stream_id, seq, delta, done: false }` and the
-terminal envelope is `{ stream_id, seq, done: true }`: `stream_id` is
-the `ChatMessages` id the turn fills, `seq` numbers the turn's
-envelopes from 1, and `delta` is the text the chunk adds since the
-previous envelope. Chunks share the row rewrites' throttle (at most one
-per ~300 ms tick that advances the text), so envelopes arrive ordered
-and each `delta` applies after the one before it. Every envelope is
-addressed to the session owner (publish `recipientID`), stamped
-server-side from the ownership the handler verified.
-
-The `ChatMessages` row is the transcript truth: the channel is live
-progress, and the client refetches the row on each event — channel or
-row — reconciling any missed delta when the terminal envelope (or the
-row's terminal status) lands. Both tables are `@personal(user_id)`, so
-omni delivers the row's events to its owner only.
+One flow: a completion through `/v1` (`chat.openai.completions`). A
+plugin call has a 30-second budget the plugin cannot raise, so the
+handler returns before the model answers and the work continues in the
+background. When the request names a conversation, the worker streams
+the reply into the reply turn row's `draft_body` **in place** —
+rewritten at most every 300 ms, one terminal update (`done` with the
+text, tool calls, token counts and cost, or `error` with the message)
+at the end — and `chat.conversation.stop` cancels the worker and leaves
+the row `stopped` with the text so far.
 
 A plugin calls omni as itself and bypasses `@personal`. Every handler
-therefore checks that the session belongs to the caller and stamps
+therefore checks that the conversation belongs to the caller and stamps
 `user_id` itself on every row it writes.
+
+The old `ChatSessions` / `ChatMessages` session path is kept for the
+conversations import only: no handler writes those tables any more, and
+`chat.dsl` is unchanged.
 
 ## Tables
 
-`ChatSessions`, one row per conversation: owner (`user_id`),
-display `title`, the `model` the last turn used (written with the
-resolved model id at every turn start; a failed write is logged and
-does not fail the turn), and two nullable columns a client writes on
-its own sessions: `open_scope` (filterable; where a client has the
-session open as a tab, a client-chosen key such as
-`designer:myproject`; empty or null = not open) and `tab_order`
+`ChatSessions`, one row per old conversation: owner (`user_id`),
+display `title`, the `model` the last turn used, and two nullable
+columns a client writes on its own sessions: `open_scope` (filterable;
+where a client has the session open as a tab, a client-chosen key such
+as `designer:myproject`; empty or null = not open) and `tab_order`
 (sortable; position among the open tabs of `open_scope`, ascending).
+Kept for the conversations import only.
 
-`ChatMessages`, the transcript in `seq` order: owning `session_id` and
+`ChatMessages`, the old transcript in `seq` order: owning `session_id` and
 `user_id`, `role` (`system` | `user` | `assistant` | `tool`), `status`
 (`streaming` | `done` | `error` | `stopped`), `content`, `thinking`,
 `tool_calls` (a JSON array on assistant rows),
@@ -75,9 +56,8 @@ say what a turn ran on and how it ended:
 
 `ChatMessages` also has a nullable `attachments` jsonb column: user
 rows only, the files sent with the message as a JSON array of
-`{file_id, name, mime}` (`file_id` is a `Files` row). The client
-writes it; the plugin only reads it (`ListSessionMessages` decodes it,
-and null or malformed JSON reads as no attachments).
+`{file_id, name, mime}` (`file_id` is a `Files` row). The import reads
+it; null or malformed JSON reads as no attachments.
 
 `ChatTurnRequests`, written only by the plugin: owner (`user_id`),
 `digest` (SHA-256 hex over the canonical form of the columns below),
@@ -90,7 +70,9 @@ reasoning effort sent; empty when the field was not sent), and
 timestamps. `user_id`, `digest` and `tools_digest` are filterable. A
 client is granted nothing on it.
 
-All three tables are `@personal(user_id)`.
+All three tables are `@personal(user_id)`. `ChatSessions` and
+`ChatMessages` are kept for the import only; `ChatTurnRequests` is
+still written by saved turns; `chat.dsl` is unchanged.
 
 ## What a turn records
 
@@ -98,14 +80,13 @@ Every turn writes down what it ran on and what it was given, so a
 stored turn can be replayed or kept as training material later.
 Nothing here changes what the model is sent or what a client sees.
 
-- **Which model and seat.** The assistant row carries `model` and
-  `tier` from the moment it is created, so a row that later fails, is
-  stopped or is interrupted by a restart still names its model. A
-  session's own `model` only holds the last one it used.
+- **Which model and seat.** The reply row carries `model` and `tier`
+  from the moment it is created, so a row that later fails, is stopped
+  or is interrupted by a restart still names its model.
 - **What was sent besides the transcript.** The configured system
   prompt, the turn's own system text, the tool definitions and the
   reasoning effort go into one `ChatTurnRequests` row, and the
-  assistant row's `request_id` points at it. The row is stored once
+  reply row's `request_id` points at it. The row is stored once
   per distinct request: a turn whose request equals an earlier one of
   the same person reuses that person's row with the same `digest`.
   The digest is SHA-256 over the JSON object with exactly the keys
@@ -123,8 +104,7 @@ Nothing here changes what the model is sent or what a client sees.
 - **How a tool call ended.** A tool row's `outcome` says whether the
   tool succeeded, failed, or the person declined the call; the client
   writes it with the row.
-- **The transcript itself** is the session's `ChatMessages` rows in
-  `seq` order.
+- **The transcript itself** is the ticket's `TicketComments` rows.
 
 System prompts and tool definitions are stored in rows private to the
 person, like their messages: `ChatTurnRequests` is
@@ -140,24 +120,25 @@ person, like their messages: `ChatTurnRequests` is
   and `vision_tiers`, the tiers whose seat's model takes images
   (never null), plus `voice` and `voice_message` (see
   [Transcription](#transcription)).
-- `chat.turn.start { session_id, model?, tier?, system?, tools? }` —
-  refuses `NOT_ALLOWED` unless the caller is a human who owns the
-  session, `RATE_LIMITED` while either AI quota is over,
-  `TIER_UNAVAILABLE` for an unknown tier or one not configured,
-  `MODEL_NOT_OFFERED` for a model that is neither the default nor in
-  `CHAT_MODELS` or a model sent together with a tier, and `BUSY` while
-  the session already has a `streaming` row. Otherwise inserts the
-  assistant row (`streaming`, one past the highest `seq`) and returns
-  `{ message_id }` without waiting for the model.
-- `chat.turn.stop { message_id }` — checks ownership, cancels the
-  worker, leaves the row `stopped`.
+- `chat.conversation.create { title?, model?, group_id? }` — files a
+  Conversations ticket as the caller.
+- `chat.conversation.stop { ticket_id }` — stops the running turn on
+  the ticket (body from the last draft, row `stopped`, state back to
+  `idle`); answers `{}` when no turn is running.
+- `chat.conversations.import { group_id? }` and
+  `chat.conversations.pending {}` — the conversations import and its
+  operator report (see the README's Conversations import section).
+- `chat.openai.models`, `chat.openai.completions`,
+  `chat.openai.completions.next`, `chat.openai.completions.cancel` —
+  the `/v1` handlers (see [The OpenAI handlers](#the-openai-handlers)).
 - `transcribe { wav }` — speech to text, registered when the model
   is loaded at start or a download is under way; until the model has
   loaded it refuses with a message that the model is still
   downloading. See [Transcription](#transcription).
 
-At startup the plugin marks every row still `streaming` as `error`
-(`interrupted by a restart`), for turns the previous process orphaned.
+At startup the plugin ends every ticket turn row still `streaming`
+whose comment the plugin's own user wrote as `error`
+(`interrupted by restart`), for turns the previous process orphaned.
 
 ## The OpenAI handlers
 
@@ -186,14 +167,13 @@ or turn rows unless the request names a conversation — see
 
 ## Saving a conversation
 
-When `chat.openai.completions` receives a non-empty `conversation`, it is
-the id of a Conversations ticket and the request is saved exactly as the
-ticket path (`chat.turn.start` with `ticket_id`) saves a turn: the
+When `chat.openai.completions` receives a non-empty `conversation`, it
+is the id of a Conversations ticket and the request is saved: the
 person's new comments as the caller, the reply comment and its turn row
 under the plugin's key in `streaming`, the draft rewritten at most every
 300 ms, the final write with body, model, tokens and cost, the ticket's
-`idle` → `running` → `idle` moves, and the chunk events on
-`chat.<ticket id>`. The session header still carries the conversation id.
+`idle` → `running` → `idle` moves. The session header still carries the
+conversation id.
 A request without a `conversation` writes no ticket, comment, turn or
 attachment row.
 
@@ -236,9 +216,9 @@ Disconnect versus stop: for a stream that named a conversation,
 `chat.openai.completions.cancel` and the 60 second idle rule end only
 the stream — the upstream call runs to its end and the reply is saved.
 `chat.conversation.stop` (`{"ticket_id"}`, reply `{}`) stops the
-running turn on a conversation the caller owns the way `chat.turn.stop`
-does on the ticket path: body from the last draft, row `stopped`, state
-back to `idle`; with no turn running it answers `{}`. A stream that
+running turn on a conversation the caller owns: body from the last
+draft, row `stopped`, state back to `idle`; with no turn running it
+answers `{}`. A stream that
 named no conversation keeps the Epic 1203 behaviour (cancel and idle
 cancel the upstream call).
 
@@ -248,22 +228,21 @@ The plugin holds two seats, each with its own endpoint, model, session
 header, API key and input, cached-input and output prices; the user
 agent, system prompt and turn timeout are shared.
 
-- The **default seat** serves every turn with no `tier`: ordinary chat,
-  a small, fast model. On a developer machine that may be a local model
-  server with an OpenAI-compatible endpoint and no key.
+- The **default seat** serves ordinary chat, a small, fast model. On a
+  developer machine that may be a local model server with an
+  OpenAI-compatible endpoint and no key.
 - The optional **strong seat** serves `tier: "strong"`. garnish's design
-  conversations (the designer's Chat tab and the Designs page's
-  new-design chat) ask for the strong tier instead of naming a model;
-  this plugin's configuration says which endpoint and model that is, so
-  a turn with a tier sends no `model`. The seat is configured only when
-  both `CHAT_STRONG_ENDPOINT` and `CHAT_STRONG_MODEL` are set. Both
-  empty is not a fault — the deployment has no strong tier, and
-  production installs leave it so. One without the other registers the
-  plugin as needs-configuration with a message naming the missing key.
+  conversations ask for the strong tier instead of naming a model; this
+  plugin's configuration says which endpoint and model that is. The
+  seat is configured only when both `CHAT_STRONG_ENDPOINT` and
+  `CHAT_STRONG_MODEL` are set. Both empty is not a fault — the
+  deployment has no strong tier, and production installs leave it so.
+  One without the other registers the plugin as needs-configuration
+  with a message naming the missing key.
 
-One function (`resolveSeat`) decides the seat for both `chat.models` and
-`chat.turn.start`, so the tiers a client is told and the turns the
-plugin accepts cannot drift.
+`chat.models` still reports `tiers` (`["strong"]` when the strong seat
+is configured, `[]` otherwise), so a client can ask whether a strong
+seat is configured.
 
 ## Images
 
@@ -272,15 +251,14 @@ images: an id may be the default seat's model, the strong seat's model
 or any offered model. `chat.models` reports it as `vision` and the
 tiers whose seat's model takes images as `vision_tiers`.
 
-A user row's `attachments` with a MIME type starting with `image/` are
-read as the caller (`plugin.AsCaller`), so a file id the person who
-sent the turn cannot read is not read for them, and sent to the model
-as OpenAI `image_url` parts (at most 8 per row). Attachments with any
-other MIME type are ignored: the client puts a text file's content in
-the message text itself. Images are sent on user messages only, never
-on assistant, tool or system messages. Every image problem becomes a
-note appended to that row's text on its own line, and the turn still
-starts:
+A `user` message's `image/*` attachments are read as the caller
+(`plugin.AsCaller`), so a file id the person who sent the turn cannot
+read is not read for them, and sent to the model as OpenAI `image_url`
+parts (at most 8 per message). Attachments with any other MIME type
+are ignored: the client puts a text file's content in the message text
+itself. Images are sent on user messages only, never on assistant,
+tool or system messages. Every image problem becomes a note appended
+to that message's text on its own line, and the turn still starts:
 
 - `[image <name> not sent: model <model> does not take images]`
 - `[image <name> not sent: more than 8 images]`
@@ -546,15 +524,16 @@ A client shows its microphone only when `voice` is true.
 What this plugin may touch is declared in
 [`plugins/chat/permissions.txt`](../../../../plugins/chat/permissions.txt):
 the fragment's approval grants the plugin its own tables, and the
-manifest states the spend side (`write aicalls`) and the publish side
-(`write channel:chat.*`, the fragment's `chat.*` family) so the static
-check sees them. The [`roles.txt`](../../../../plugins/chat/roles.txt)
+manifest states the spend side (`write aicalls`) and the channel
+grant (`write channel:chat.*`, the fragment's `chat.*` family) so the
+static check sees them. The [`roles.txt`](../../../../plugins/chat/roles.txt)
 template `[chat_user]` carries `invoke chat.models`,
-`invoke chat.turn.start`, `invoke chat.turn.stop`,
-`invoke transcribe`, read, write,
-delete and subscribe on `chatsessions` and `chatmessages`,
-`subscribe channel:chat.*` for the stream deltas, and
-`read workflowstates`, by which a client lists the person's conversations.
+`invoke chat.conversation.create`, `invoke chat.conversation.stop`,
+`invoke chat.conversations.import`, the `chat.openai.*` handlers,
+`invoke transcribe`, read, write, delete and subscribe on
+`chatsessions` and `chatmessages` (kept for the import),
+`subscribe channel:chat.*`, and `read workflowstates`, by which a
+client lists the person's conversations.
 
 ## Operator steps
 
