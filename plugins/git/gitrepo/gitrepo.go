@@ -244,7 +244,11 @@ func run(dir string, args ...string) (string, error) {
 
 // runAuthored runs a git command with commit author identity injected
 // via -c overrides, so commits carry the requesting user rather than
-// the plugin's machine identity.
+// the plugin's machine identity. Every merge that can make a commit goes
+// through here, with git's guess of renamed folders off: when one side moves a
+// file out of a folder and the other side moves one in, git takes the folder
+// for renamed, puts files where nobody did, and can drop one while the merge
+// succeeds. Single files that moved are still followed.
 func runAuthored(dir, name, email string, args ...string) (string, error) {
 	if name == "" {
 		name = "garnish"
@@ -254,7 +258,8 @@ func runAuthored(dir, name, email string, args ...string) (string, error) {
 	}
 	pre := append(sshConfig(), "-C", dir,
 		"-c", "user.name="+name,
-		"-c", "user.email="+email)
+		"-c", "user.email="+email,
+		"-c", "merge.directoryRenames=false")
 	cmd := exec.Command("git", append(pre, args...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out

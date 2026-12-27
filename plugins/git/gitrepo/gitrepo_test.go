@@ -379,6 +379,9 @@ func advanceOrigin(t *testing.T, origin, file, content string) {
 	if out, err := exec.Command("git", "clone", origin, other).CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v %s", err, out)
 	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(other, file)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(other, file), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -254,6 +254,54 @@ func afterUnfinishedMerge(t *testing.T, then func(*testing.T, *Repo)) {
 	}
 }
 
+// TestMerge_NoFolderIsTakenForRenamed proves that no file is lost when ana moves
+// the last file of a folder away and bea moves another one into it, whichever
+// of the two is merged into the other.
+func TestMerge_NoFolderIsTakenForRenamed(t *testing.T) {
+	body := func(name, first string) string {
+		return first + "\n" + strings.Repeat(name+" has lines of its own.\n", 12)
+	}
+	for _, how := range []string{"publish", "fold trunk in"} {
+		t.Run(how, func(t *testing.T) {
+			r, origin := commitFixture(t)
+			for path, text := range map[string]string{"a/x.md": body("x", "x"), "a/y.md": body("y", "y"), "b/n.md": body("n", "n")} {
+				advanceOrigin(t, origin, path, text)
+			}
+			if _, err := r.Pull(); err != nil {
+				t.Fatal(err)
+			}
+			change := func(id string, ops ...CommitOp) string {
+				t.Helper()
+				res, err := r.Commit(CommitRequest{Worktree: id, Message: "Move", AuthorName: "ana", AuthorEmail: "ana@example.com", Ops: ops})
+				if err != nil || res.Status != StatusCommitted {
+					t.Fatalf("commit: %+v, %v", res, err)
+				}
+				return res.Worktree
+			}
+			ana := change("", CommitOp{Op: OpWrite, Path: "a/x.md", Content: []byte(body("x", "ana's x"))},
+				CommitOp{Op: OpWrite, Path: "a/n.md", Content: []byte(body("n", "n"))}, CommitOp{Op: OpRemove, Path: "b/n.md"})
+			bea := change("", CommitOp{Op: OpWrite, Path: "b/x.md", Content: []byte(body("x", "x"))}, CommitOp{Op: OpRemove, Path: "a/x.md"})
+			if res, err := r.Publish(PublishRequest{Worktree: bea, ExpectHead: draftHead(t, r, bea)}); err != nil || res.Status != PublishPublished {
+				t.Fatalf("bea's publish: %+v, %v", res, err)
+			}
+			if how != "publish" {
+				res, err := r.Commit(CommitRequest{Worktree: ana, MergeTrunk: trunkTip(t, origin), Message: "Fold", AuthorEmail: "ana@example.com"})
+				if err != nil || res.Status != StatusCommitted {
+					t.Fatalf("fold: %+v, %v", res, err)
+				}
+			}
+			if res, err := r.Publish(PublishRequest{Worktree: ana, ExpectHead: draftHead(t, r, ana)}); err != nil || res.Status != PublishPublished {
+				t.Fatalf("ana's publish: %+v, %v", res, err)
+			}
+			for path, want := range map[string]string{"a/y.md": body("y", "y"), "a/n.md": body("n", "n"), "b/x.md": body("x", "ana's x")} {
+				if got, err := r.Read("", path); err != nil || string(got) != want {
+					t.Errorf("%s reads %.20q, %v", path, got, err)
+				}
+			}
+		})
+	}
+}
+
 // TestPublish_ConflictDeleteVsEditHasEmptyVersion proves a side without the
 // file reports an empty version.
 func TestPublish_ConflictDeleteVsEditHasEmptyVersion(t *testing.T) {
