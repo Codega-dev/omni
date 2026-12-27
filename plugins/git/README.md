@@ -46,6 +46,7 @@ it never trusts identity from the request body.
 | `git.publish` | `{ worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }` | `{ status: "published", commit, trunk_before, trunk_after }`, `{ status: "moved", head }`, `{ status: "trunk_moved", trunk }` or `{ status: "conflict", trunk, files: [{path, base_version, draft_version, trunk_version}] }` |
 | `git.log` | `{ worktree?, path, limit? }` | `{ history: [{sha, date, message}] }` (newest first) |
 | `git.show` | `{ worktree?, sha, path }` | `{ diff }` (unified, truncated past 32 KB) |
+| `git.contains` | `{ commit }` | `{ status: "contained"\|"not_contained"\|"unknown", trunk }` |
 
 - **Versions.** A version is the git blob id of a file's exact bytes
   (`git hash-object`). `git.read` returns it; passing `version` reads that
@@ -168,6 +169,9 @@ it never trusts identity from the request body.
   its details (locally and on origin). A push failure is an error, main is
   reset and the draft and details are kept. `git.worktrees.merge` runs the
   same code with neither check.
+- **Published or not.** `git.contains` tells whether a commit is in trunk's
+  history. A publish is always a merge, so a draft's last `head` tells a
+  published draft from a discarded one after both are deleted.
 - **Roles.** `git_reader` browses; `git_writer` and `git_publisher` are both
   `invoke git.*` today, so existing writers keep `git.worktrees.merge` and
   `git.worktrees.delete` and gain `git.publish`. Follow-up: narrowing

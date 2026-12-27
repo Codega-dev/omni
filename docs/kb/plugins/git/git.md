@@ -101,6 +101,18 @@ rejected. Commit authorship comes from the server-vouched identity
   conflicted files; resolution is out of band. A failed push resets main to
   origin and returns an error; the draft is kept either way. A merge that
   lands publishes `git.changed`, as a pull that advances the branch does.
+- `git.contains { commit }` — `{ status, trunk }`: whether a commit is in the
+  default branch's history. `contained`: it is. `not_contained`: the commit is
+  known and origin's default branch does not have it. `unknown`: no commit
+  with that id is known (mistyped, or gone some time after its draft was
+  deleted). `trunk` is the commit it was checked against. Publishing and
+  merging keep a draft's commits, so a draft's last `head` is `contained` once
+  it is published, also after the draft is deleted. A draft with no commit of
+  its own sits on a commit of the default branch and so is always
+  `contained`; one merged outside omni by squash or rebase is not. The clone
+  answers `contained` itself; the other two fetch origin first, and if that
+  fails the call is an error, never a `not_contained`. `commit` is a full
+  40-character id; anything else is an error. Granted to `git_reader`.
 - `git.publish { worktree, expect_head, expect_trunk?, message?,
   delete_after? }` — the guarded merge (default `delete_after` true). It
   merges only if the draft is still at `expect_head` (else `{status:"moved",

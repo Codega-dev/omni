@@ -19,6 +19,7 @@ invoke git.drafts.list
 invoke git.drafts.meta.read
 invoke git.log
 invoke git.show
+invoke git.contains
 invoke git.stat
 invoke git.export
 invoke git.views.describe

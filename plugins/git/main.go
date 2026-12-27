@@ -34,6 +34,7 @@
 //	                      -> { status: "published"|"moved"|"trunk_moved"|"conflict", ... } (see gitrepo.PublishResult)
 //	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message, author}] }
 //	git.show              { worktree?, sha, path }      -> { diff }
+//	git.contains          { commit }                          -> { status: "contained"|"not_contained"|"unknown", trunk }
 //
 // git.commit applies several writes and removes as one commit and one push
 // under the repo lock, refusing the whole commit with status "stale" if any
@@ -190,6 +191,7 @@ func main() {
 	p.Handle("git.publish", srv.publish)
 	p.Handle("git.log", srv.log)
 	p.Handle("git.show", srv.show)
+	p.Handle("git.contains", srv.contains)
 	p.Handle("git.stat", srv.stat)
 	p.Handle("git.export", srv.export)
 	p.Handle("git.views.describe", serveGitViews)
@@ -776,6 +778,24 @@ func (s *server) show(_ context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	return jsonResp(map[string]any{"diff": diff})
+}
+
+// contains serves git.contains: whether a commit is in the default branch's
+// history (see gitrepo.Contains). An unknown commit is an answer, not an error.
+//
+// **On error:** a malformed request or id, or origin could not be asked.
+func (s *server) contains(_ context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Commit string `json:"commit"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := s.repo.Contains(req.Commit)
+	if err != nil {
+		return nil, err
+	}
+	return jsonResp(res)
 }
 
 // authorOverride prefers an explicit author forwarded by a trusted calling
