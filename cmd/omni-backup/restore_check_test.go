@@ -315,6 +315,17 @@ func TestTestRestorePass_NoUsableBackupRecordsNothing(t *testing.T) {
 	}
 }
 
+func TestAsPostgresCmd_RunuserWhenRoot(t *testing.T) {
+	name, args := asPostgresCmd(pgBin("pg_ctl"), []string{"-D", "/scratch", "start"}, true)
+	if name != "runuser" || len(args) < 4 || args[0] != "-u" || args[1] != "postgres" || args[2] != "--" {
+		t.Fatalf("root: %s %v", name, args)
+	}
+	name, args = asPostgresCmd("psql", []string{"-c", "SELECT 1"}, false)
+	if name != "psql" || len(args) != 2 {
+		t.Fatalf("non-root: %s %v", name, args)
+	}
+}
+
 func TestPgBackRestRestoreFunc_CommandLine(t *testing.T) {
 	r := &fakeRunner{}
 	withRunner(t, r)

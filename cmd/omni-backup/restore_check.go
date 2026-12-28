@@ -22,10 +22,7 @@ var (
 	// runScratchCmd runs one command as postgres: directly when not root,
 	// via runuser when root.
 	runScratchCmd = func(name string, args ...string) ([]byte, error) {
-		if os.Geteuid() == 0 {
-			args = append([]string{"-u", "postgres", "--", name}, args...)
-			name = "runuser"
-		}
+		name, args = asPostgresCmd(name, args, os.Geteuid() == 0)
 		out, err := exec.Command(name, args...).CombinedOutput()
 		if err != nil {
 			return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -165,6 +162,15 @@ func runScratchCtl(scratch string, port int) error {
 	}
 	_, err := runScratchCmd(pgBin("pg_ctl"), args...)
 	return err
+}
+
+// asPostgresCmd rewrites a command to run as postgres via runuser
+// when root (pg_ctl, initdb and psql refuse to run as root).
+func asPostgresCmd(name string, args []string, root bool) (string, []string) {
+	if !root {
+		return name, args
+	}
+	return "runuser", append([]string{"-u", "postgres", "--", name}, args...)
 }
 
 func waitScratchReady(scratch string, port int) error {
