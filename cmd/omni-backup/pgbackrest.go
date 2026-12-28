@@ -34,6 +34,13 @@ var (
 	// runCmd runs one command and returns its combined output. Tests
 	// replace it to capture command lines and script answers.
 	runCmd = func(name string, args ...string) ([]byte, error) {
+		// pgBackRest refuses to run as root, and the agent is root: run it
+		// as postgres (the owner of the data directory and spool). The
+		// config file is root:postgres 0640, so postgres can read it.
+		if name == "pgbackrest" && os.Geteuid() == 0 {
+			args = append([]string{"-u", "postgres", "--", name}, args...)
+			name = "runuser"
+		}
 		out, err := exec.Command(name, args...).CombinedOutput()
 		if err != nil {
 			return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -69,6 +76,8 @@ var (
 	// pgBackRest uploads it. Owned by postgres (the archive_command runs
 	// as postgres), so the agent creates it with that ownership.
 	pgBackRestSpoolDir = func() string { return filepath.Join(cfg.PgDataDir, "..", "pgbackrest-spool") }
+	// pgBackRestLogDir is where pgBackRest writes its logs (as postgres).
+	pgBackRestLogDir = func() string { return filepath.Join(cfg.PgDataDir, "..", "pgbackrest-log") }
 )
 
 // pgBackRestConfig renders pgBackRest's configuration: stanza omni, S3
@@ -94,7 +103,7 @@ func pgBackRestConfig(s3URL, s3Region string) string {
 	fmt.Fprintf(&b, "spool-path=%s\n", pgBackRestSpoolDir())
 	fmt.Fprintf(&b, "archive-push-queue-max=%d\n", pgBackRestQueueGiB<<30)
 	fmt.Fprintf(&b, "repo1-retention-full=2\n")
-	fmt.Fprintf(&b, "log-path=%s\n", filepath.Join(cfg.PgDataDir, "..", "pgbackrest-log"))
+	fmt.Fprintf(&b, "log-path=%s\n", pgBackRestLogDir())
 	fmt.Fprintf(&b, "\n")
 	fmt.Fprintf(&b, "[%s]\n", pgBackRestStanza)
 	fmt.Fprintf(&b, "pg1-path=%s\n", cfg.PgDataDir)
@@ -141,16 +150,22 @@ func pgBackRestRun(args ...string) ([]byte, error) {
 // pgBackRestSpoolDirOwned ensures the spool directory exists, owned by
 // postgres:postgres.
 func pgBackRestSpoolDirOwned() error {
-	dir := pgBackRestSpoolDir()
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
-	}
+	var uid, gid = -1, -1
 	if u, err := user.Lookup("postgres"); err == nil {
-		if uid, err1 := strconv.Atoi(u.Uid); err1 == nil {
-			if gid, err2 := strconv.Atoi(u.Gid); err2 == nil {
-				if err := os.Chown(dir, uid, gid); err != nil {
-					return fmt.Errorf("chown spool %s: %w", dir, err)
-				}
+		if v, err := strconv.Atoi(u.Uid); err == nil {
+			uid = v
+		}
+		if v, err := strconv.Atoi(u.Gid); err == nil {
+			gid = v
+		}
+	}
+	for _, dir := range []string{pgBackRestSpoolDir(), pgBackRestLogDir()} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return err
+		}
+		if uid >= 0 && gid >= 0 {
+			if err := os.Chown(dir, uid, gid); err != nil {
+				return fmt.Errorf("chown %s: %w", dir, err)
 			}
 		}
 	}
@@ -192,6 +207,16 @@ var pgBackRestSetupOK atomic.Bool
 // newS3Client returns a private B2 client for the S3 sign-in. Setup can run
 // from the background pass, so it never shares the dump tiers' client.
 var newS3Client = func() pgBackRestB2 { return b2.New(cfg.B2KeyID, cfg.B2AppKey, cfg.B2Bucket) }
+
+// newSweepClient returns an authorized B2 client of its own for the
+// hidden-version sweep. Tests replace it.
+var newSweepClient = func() (hiddenVersionStore, error) {
+	c := b2.New(cfg.B2KeyID, cfg.B2AppKey, cfg.B2Bucket)
+	if err := c.Authorize(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
 
 // pgBackRestSetup writes the config, ensures the spool directory, ensures
 // PostgreSQL has archiving on, then creates or upgrades the stanza. It is
@@ -352,12 +377,18 @@ func pgBackRestBackup(kind string, version string) error {
 }
 
 // pgBackRestExpire runs expire, then sweeps hidden B2 versions.
-func pgBackRestExpire(client *b2.Client) error {
+func pgBackRestExpire() error {
 	if _, err := pgBackRestRun("--stanza="+pgBackRestStanza, "expire"); err != nil {
 		return err
 	}
-	if client == nil {
+	if pgBackRestClient == nil {
 		return nil
+	}
+	// A private, separately authorized client: the dump loop's client is
+	// not safe for concurrent use and re-authorizes under its own feet.
+	client, err := newSweepClient()
+	if err != nil {
+		return fmt.Errorf("sweep sign-in: %w", err)
 	}
 	return sweepHiddenVersions(client, cfg.B2Prefix+"/pgbackrest/")
 }
@@ -420,7 +451,7 @@ func pgBackRestWALCheck(st *localState, now time.Time) {
 		st.LastBackupAt["wal"] = start.UTC().Format(time.RFC3339)
 		return
 	}
-	deadline := start.Add(walDeadline)
+	deadline := time.Now().Add(walDeadline)
 	for {
 		archived, _ := walArchivedFunc()
 		if archived != "" && archived >= switched {
@@ -511,9 +542,9 @@ func pgBackRestLatestBackups() (full, any time.Time, err error) {
 	return full, any, err
 }
 
-// pgBackRestClient is the B2 client the daily expire sweep uses; the
-// agent sets it after Authorize. Nil in tests that do not exercise the
-// sweep.
+// pgBackRestClient is set by the agent once signed in; it only marks that
+// the sweep and setup retries are wanted (the sweep signs in with its own
+// client). Nil in tests that do not exercise them.
 var pgBackRestClient *b2.Client
 
 // pgBackRestSchedule runs the periodic pgBackRest duties: a 5-minute WAL
@@ -547,7 +578,7 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 	pgBackRestBaseBackup(st, now, backoff)
 	// Daily expire + hidden-version sweep, after an expire.
 	if pgBackRestExpireDue(st, now) {
-		if err := pgBackRestExpire(pgBackRestClient); err != nil {
+		if err := pgBackRestExpire(); err != nil {
 			log.Printf("pgbackrest: expire: %v", err)
 		} else {
 			st.LastPgBackRestExpire = now.UTC().Format(time.RFC3339)

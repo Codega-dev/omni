@@ -45,7 +45,7 @@ bucket, over the S3 API.
   region taken from the host (`s3.<region>.backblazeb2.com`). Every
   `pgbackrest` call, and the archive command, passes `--config` with that
   file.
-- **Archiving:** asynchronous, with a spool directory `postgres` owns.
+- **Archiving:** asynchronous, with a spool directory `postgres` owns. pgBackRest itself is run as `postgres` (it refuses to run as root), via `runuser`; the spool and log directories sit beside the data directory (`/var/lib/pgsql/18/pgbackrest-spool`, `-log`).
   PostgreSQL runs `archive_command` as `postgres`; the agent makes sure
   `archive_mode = on`, the pgBackRest archive command and
   `archive_timeout = 300`. Only `archive_mode` needs a restart: the agent
