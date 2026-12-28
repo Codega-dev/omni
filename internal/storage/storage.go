@@ -115,6 +115,28 @@ type KeyMinter interface {
 	MintKey(ctx context.Context, opt UploadOptions) (key string, upload PresignedURL, err error)
 }
 
+// PermanentDeleter is an optional interface for storage backends that can
+// remove every stored version of an object, not just hide it. Delete on a
+// versioned bucket writes a delete marker and leaves the bytes stored (and
+// billed) until lifecycle rules reclaim them; DeletePermanently removes
+// each version and delete marker by its version id, so the bytes are gone.
+// Backends without versions (local, reference backends) do not implement it.
+type PermanentDeleter interface {
+	Storage
+	DeletePermanently(ctx context.Context, key string) error
+}
+
+// DeletePermanently removes key from st, using the backend's
+// DeletePermanently when it has one and falling back to Delete otherwise.
+// A backend without permanent deletion still removes the object as far as
+// its Delete goes (for local storage, that is the bytes themselves).
+func DeletePermanently(ctx context.Context, st Storage, key string) error {
+	if pd, ok := st.(PermanentDeleter); ok {
+		return pd.DeletePermanently(ctx, key)
+	}
+	return st.Delete(ctx, key)
+}
+
 // Credentials is the secrets the storage backends authenticate with, keyed by
 // secrets-file name (B2_KEY_ID, AWS_ACCESS_KEY_ID, ...). The server fills it
 // from its secrets file; an adapter reads only the names it documents, and
