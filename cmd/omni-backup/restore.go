@@ -156,6 +156,12 @@ var performRestoreFunc = performRestore
 // box it must do nothing: replacing a database in use would throw away
 // everything written since the last backup. When it cannot tell, it does not
 // restore.
+//
+// Order on an empty database: pgBackRest first (newest usable backup of the
+// live server's major version), then the newest dump, then blank. An
+// info error other than status 1/2 (B2 unreachable, bad credentials,
+// malformed output) and a dump listing/download error stop the start:
+// a new server never starts blank because B2 was unreachable.
 func restoreIfNeeded(client blobStore, st *localState) error {
 	inUse, err := databaseInUseFunc()
 	if err != nil {
@@ -165,6 +171,52 @@ func restoreIfNeeded(client blobStore, st *localState) error {
 		log.Println("restore: the database already holds data, nothing to restore")
 		return nil
 	}
+	done, err := tryPgBackRestRestore(st)
+	if err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
+	return restoreDump(client, st)
+}
+
+// tryPgBackRestRestore attempts a physical restore from the newest
+// usable pgBackRest backup. It returns nil when there is no pgBackRest
+// binary, no usable backup (status 1/2), or the physical restore
+// failed — in each case the caller falls back to the newest dump.
+// An error from info (other than "no backup") is returned so the
+// start fails. A failed physical restore has already put the fresh
+// data directory back and started the unit.
+func tryPgBackRestRestore(st *localState) (bool, error) {
+	if !pgBackRestExists() {
+		return false, nil
+	}
+	// info and restore need the config rendered first.
+	if err := renderPgBackRestConfigFunc(); err != nil {
+		return false, fmt.Errorf("render pgbackrest config: %w", err)
+	}
+	b, ok, err := newestUsableBackupFunc()
+	if err != nil {
+		return false, fmt.Errorf("newest usable pgbackrest backup: %w", err)
+	}
+	if !ok {
+		return false, nil
+	}
+	log.Printf("restore: physical restore from pgbackrest backup %s", b.Label)
+	if err := physicalRestore(b); err != nil {
+		log.Printf("restore: physical restore failed (%v); falling back to the newest dump", err)
+		return false, nil
+	}
+	st.LastRestoreAt = time.Now()
+	log.Println("restore: complete")
+	return true, nil
+}
+
+// restoreDump restores the newest dump across all tiers, or starts
+// blank when there is none. A listing or download error stops the
+// start.
+func restoreDump(client blobStore, st *localState) error {
 	// Find the most recent backup across all tiers.
 	var latest *b2.File
 	for _, t := range gfsTiers {

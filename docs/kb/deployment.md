@@ -402,7 +402,31 @@ restarts without a stale file bind-mount, and never races the bind.
 
 `omni-backup.service` is `Type=notify` and ordered `Before=omni.service` — it sends
 `READY=1` only after its startup database-restore check completes, so the server
-always starts against a consistent database. Plugins run as their own nologin service
+always starts against a consistent database.
+
+### A new server's restore order
+
+On a new server, `omni provision` first runs `initdb` and starts
+PostgreSQL, then starts `omni-backup`, which restores before reporting
+READY. On an empty database the order is:
+
+1. **pgBackRest first.** If pgBackRest is present, the agent renders its
+   config, stops the PostgreSQL unit, moves the fresh data directory
+   aside, and restores the newest usable base backup of the live
+   server's major version into a new data directory, replaying archived
+   WAL and promoting. If any step fails, it puts the fresh directory
+   back, starts the unit, and falls back to the dump.
+2. **Then the newest dump.** The newest dump across the retention
+   tiers is downloaded and loaded.
+3. **Then blank.** With neither a usable pgBackRest backup nor a
+   dump, the server starts with an empty database.
+
+A database that already holds tables is never restored over: the
+agent does nothing and starts the server against the data already
+there. A B2 error while listing backups or downloading a dump — and
+any pgBackRest `info` error other than "no backup" (status 1 or 2) —
+stops the start instead of reporting READY, so a new server never
+starts blank because B2 was unreachable. Plugins run as their own nologin service
 accounts (`omni-git`, `omni-wiki`, `omni-search`), each reading its own
 `/etc/omni/<plugin>-plugin.secrets` and ini directly; only the search and relay
 units also load their secrets file as an `EnvironmentFile`, so the database
