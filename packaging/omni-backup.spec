@@ -20,6 +20,9 @@ Requires:       systemd
 # postgresql18 (PGDG client) provides pg_dump, pg_restore, and psql.
 # PGDG 18 is required for --compress=zstd support in pg_dump.
 Requires:       postgresql18
+# pgBackRest archives WAL and takes base backups to the S3-compatible
+# B2 repository (see docs/kb/backup-and-recovery.md).
+Requires:       pgbackrest
 # A restore may need the files of an older TimescaleDB package.
 Requires:       dnf-plugins-core
 Requires:       cpio

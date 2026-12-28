@@ -51,7 +51,16 @@ type Config struct {
 	StateFile  string
 	// BackupSock is the on-demand pre-migration backup socket
 	// (BACKUP_SOCK ini key).
-	BackupSock string
+	BackupSock       string
+	PgBackRestConfig string
+	PgDataDir        string
+	PgUnit           string
+	// PgBackRestConfig is where pgBackRest's config file lives
+	// (PGBACKREST_CONFIG ini key, default /etc/pgbackrest/pgbackrest.conf).
+	// PgDataDir is the PostgreSQL data directory pgBackRest backs up
+	// (PGDATA ini key, default /var/lib/pgsql/18/data).
+	// PgUnit is the systemd unit name (PG_UNIT ini key, default
+	// postgresql-18.service).
 	// AuditArchiveRetentionYears is the total off-site retention window
 	// for cold audit months in years (AUDIT_ARCHIVE_RETENTION_YEARS ini
 	// key, default 7 matching the hot-DB detach window). 1..30
@@ -106,15 +115,18 @@ func loadConfigFrom(values map[string]string, keyID, appKey string) (Config, err
 	}
 
 	c := Config{
-		B2KeyID:    keyID,
-		B2AppKey:   appKey,
-		B2Bucket:   bucket,
-		PGHost:     withDefault(get("PGHOST"), "/var/run/postgresql"),
-		PGUser:     withDefault(get("PGUSER"), "postgres"),
-		PGDatabase: withDefault(get("PGDATABASE"), "omni"),
-		PathsDir:   withDefault(get("PATHS_DIR"), "/etc/omni-backup/paths.d"),
-		StateFile:  withDefault(get("STATE_FILE"), "/var/lib/omni-backup/state.json"),
-		BackupSock: withDefault(get("BACKUP_SOCK"), "/run/omni-backup/omni-backup.sock"),
+		B2KeyID:          keyID,
+		B2AppKey:         appKey,
+		B2Bucket:         bucket,
+		PGHost:           withDefault(get("PGHOST"), "/var/run/postgresql"),
+		PGUser:           withDefault(get("PGUSER"), "postgres"),
+		PGDatabase:       withDefault(get("PGDATABASE"), "omni"),
+		PathsDir:         withDefault(get("PATHS_DIR"), "/etc/omni-backup/paths.d"),
+		StateFile:        withDefault(get("STATE_FILE"), "/var/lib/omni-backup/state.json"),
+		BackupSock:       withDefault(get("BACKUP_SOCK"), "/run/omni-backup/omni-backup.sock"),
+		PgBackRestConfig: withDefault(get("PGBACKREST_CONFIG"), "/etc/pgbackrest/pgbackrest.conf"),
+		PgDataDir:        withDefault(get("PGDATA"), "/var/lib/pgsql/18/data"),
+		PgUnit:           withDefault(get("PG_UNIT"), pgUnitDefault()),
 		// Archive retention: ini years in 1..30, else the 7-year default.
 		AuditArchiveRetentionYears: 7,
 	}
