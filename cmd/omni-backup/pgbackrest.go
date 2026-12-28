@@ -77,24 +77,23 @@ var (
 // and a 4 GiB queue limit (a long B2 outage drops WAL instead of filling
 // the disk; the next base backup starts a new usable range).
 func pgBackRestConfig(s3URL, s3Region string) string {
+	host, region := s3HostRegion(s3URL, s3Region)
 	var b strings.Builder
 	fmt.Fprintf(&b, "[global]\n")
 	fmt.Fprintf(&b, "repo1-type=s3\n")
 	fmt.Fprintf(&b, "repo1-s3-bucket=%s\n", cfg.B2Bucket)
 	fmt.Fprintf(&b, "repo1-s3-key=%s\n", cfg.B2KeyID)
 	fmt.Fprintf(&b, "repo1-s3-key-secret=%s\n", cfg.B2AppKey)
-	fmt.Fprintf(&b, "repo1-s3-endpoint=%s\n", s3URL)
-	fmt.Fprintf(&b, "repo1-s3-region=%s\n", s3Region)
+	fmt.Fprintf(&b, "repo1-s3-endpoint=%s\n", host)
+	fmt.Fprintf(&b, "repo1-s3-region=%s\n", region)
 	fmt.Fprintf(&b, "repo1-path=%s/pgbackrest\n", strings.TrimSuffix(cfg.B2Prefix, "/"))
-	fmt.Fprintf(&b, "repo1-bundle=yes\n")
-	fmt.Fprintf(&b, "repo1-block-incremental=yes\n")
-	fmt.Fprintf(&b, "repo1-compression=zstd\n")
-	fmt.Fprintf(&b, "archive-async=yes\n")
+	fmt.Fprintf(&b, "repo1-bundle=y\n")
+	fmt.Fprintf(&b, "repo1-block=y\n")
+	fmt.Fprintf(&b, "compress-type=zst\n")
+	fmt.Fprintf(&b, "archive-async=y\n")
 	fmt.Fprintf(&b, "spool-path=%s\n", pgBackRestSpoolDir())
-	fmt.Fprintf(&b, "repo1-archive-push-queue-max=%d\n", pgBackRestQueueGiB<<30)
+	fmt.Fprintf(&b, "archive-push-queue-max=%d\n", pgBackRestQueueGiB<<30)
 	fmt.Fprintf(&b, "repo1-retention-full=2\n")
-	fmt.Fprintf(&b, "repo1-retention-full-type=count\n")
-	fmt.Fprintf(&b, "repo1-retention-archive=7\n")
 	fmt.Fprintf(&b, "log-path=%s\n", filepath.Join(cfg.PgDataDir, "..", "pgbackrest-log"))
 	fmt.Fprintf(&b, "\n")
 	fmt.Fprintf(&b, "[%s]\n", pgBackRestStanza)
@@ -102,8 +101,26 @@ func pgBackRestConfig(s3URL, s3Region string) string {
 	fmt.Fprintf(&b, "pg1-socket-path=%s\n", cfg.PGHost)
 	fmt.Fprintf(&b, "pg1-port=5432\n")
 	fmt.Fprintf(&b, "pg1-user=postgres\n")
-	fmt.Fprintf(&b, "pg1-db-user=postgres\n")
 	return b.String()
+}
+
+// s3HostRegion turns B2's s3ApiUrl (https://s3.<region>.backblazeb2.com)
+// into what pgBackRest wants: the bare host as endpoint, and the region.
+// B2's sign-in may not carry a region; then it is the second label of the
+// host.
+func s3HostRegion(s3URL, region string) (host, reg string) {
+	host = strings.TrimSpace(s3URL)
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	host = strings.TrimRight(host, "/")
+	reg = region
+	if reg == "" {
+		if parts := strings.Split(host, "."); len(parts) >= 3 && parts[0] == "s3" {
+			reg = parts[1]
+		}
+	}
+	return host, reg
 }
 
 // pgBackRestConfigPath returns the path of pgBackRest's config file.
@@ -113,7 +130,12 @@ func pgBackRestConfigPath() string { return cfg.PgBackRestConfig }
 // WAL segment. It carries no secret: pgBackRest reads the S3 credentials
 // from its config file.
 func pgBackRestArchiveCommand() string {
-	return fmt.Sprintf("pgbackrest --stanza=%s archive-push --archive-async %%p", pgBackRestStanza)
+	return fmt.Sprintf("pgbackrest --config=%s --stanza=%s archive-push %%p", pgBackRestConfigPath(), pgBackRestStanza)
+}
+
+// pgBackRestRun runs pgbackrest against the agent's config file.
+func pgBackRestRun(args ...string) ([]byte, error) {
+	return runCmd("pgbackrest", append([]string{"--config=" + pgBackRestConfigPath()}, args...)...)
 }
 
 // pgBackRestSpoolDirOwned ensures the spool directory exists, owned by
@@ -163,37 +185,47 @@ type pgBackRestB2 interface {
 	S3Endpoint() (string, string)
 }
 
-// pgBackRestSetup writes the config, ensures the spool directory, creates
-// or upgrades the stanza, and ensures PostgreSQL has archiving on. It is
-// called after the restore check, before READY, and is best-effort: a
-// failure logs and the agent continues.
-func pgBackRestSetup(client pgBackRestB2) {
+// pgBackRestSetupOK is set once setup has fully succeeded. Until then the
+// background pass retries setup with the pgBackRest back-off.
+var pgBackRestSetupOK atomic.Bool
+
+// newS3Client returns a private B2 client for the S3 sign-in. Setup can run
+// from the background pass, so it never shares the dump tiers' client.
+var newS3Client = func() pgBackRestB2 { return b2.New(cfg.B2KeyID, cfg.B2AppKey, cfg.B2Bucket) }
+
+// pgBackRestSetup writes the config, ensures the spool directory, ensures
+// PostgreSQL has archiving on, then creates or upgrades the stanza. It is
+// called after the restore check, before READY, and again from the
+// background pass until it succeeds. It is best-effort: a failure is
+// returned for the caller to log and retry, and never stops the agent.
+func pgBackRestSetup(client pgBackRestB2) error {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
-		return
+		return nil
 	}
 	if err := client.AuthorizeS3(); err != nil {
-		log.Printf("pgbackrest: authorize for S3 endpoint: %v", err)
-		return
+		return fmt.Errorf("authorize for S3 endpoint: %w", err)
 	}
 	s3URL, s3Region := client.S3Endpoint()
 	if s3URL == "" {
-		log.Printf("pgbackrest: sign-in returned no S3 address")
-		return
+		return fmt.Errorf("sign-in returned no S3 address")
 	}
 	if err := writePgBackRestConfig(pgBackRestConfig(s3URL, s3Region)); err != nil {
-		log.Printf("pgbackrest: write config: %v", err)
-		return
+		return fmt.Errorf("write config: %w", err)
 	}
 	if err := pgBackRestSpoolDirOwned(); err != nil {
 		log.Printf("pgbackrest: spool dir: %v", err)
 	}
-	if err := ensurePgBackRestStanza(); err != nil {
-		log.Printf("pgbackrest: stanza: %v", err)
-	}
+	// Online stanza-create checks that archive_mode is on and the archive
+	// command is pgBackRest's, so the settings come first.
 	if err := ensureArchiveSettings(); err != nil {
-		log.Printf("pgbackrest: archive settings: %v", err)
+		return fmt.Errorf("archive settings: %w", err)
 	}
+	if err := ensurePgBackRestStanza(); err != nil {
+		return fmt.Errorf("stanza: %w", err)
+	}
+	pgBackRestSetupOK.Store(true)
+	return nil
 }
 
 // writePgBackRestConfig writes the config atomically (tmp file + rename),
@@ -227,13 +259,13 @@ func writePgBackRestConfig(content string) error {
 // ensurePgBackRestStanza creates the stanza when missing and upgrades it
 // when the cluster identity changed (e.g. a box restored from a dump).
 func ensurePgBackRestStanza() error {
-	if _, err := runCmd("pgbackrest", "--stanza="+pgBackRestStanza, "info"); err == nil {
+	if _, err := pgBackRestRun("--stanza="+pgBackRestStanza, "info"); err == nil {
 		return nil
 	}
-	if out, err := runCmd("pgbackrest", "--stanza="+pgBackRestStanza, "stanza-create"); err != nil {
+	if out, err := pgBackRestRun("--stanza="+pgBackRestStanza, "stanza-create"); err != nil {
 		// A stanza may exist but be stale (cluster identity changed):
 		// upgrade it.
-		if _, err2 := runCmd("pgbackrest", "--stanza="+pgBackRestStanza, "stanza-upgrade"); err2 == nil {
+		if _, err2 := pgBackRestRun("--stanza="+pgBackRestStanza, "stanza-upgrade"); err2 == nil {
 			log.Printf("pgbackrest: stanza %s upgraded", pgBackRestStanza)
 			return nil
 		}
@@ -274,8 +306,14 @@ func ensureArchiveSettings() error {
 	if ok {
 		return nil
 	}
-	log.Printf("pgbackrest: archive settings are archive_mode=%s archive_command=%q archive_timeout=%d; want on, %q, %d — restarting %s",
-		mode, cmd, to, pgBackRestArchiveCommand(), pgBackRestArchiveTO, cfg.PgUnit)
+	needRestart := mode != "on"
+	if needRestart {
+		log.Printf("pgbackrest: archive_mode is %s (changing it needs a restart); archive_command=%q archive_timeout=%d; want on, %q, %d — restarting %s",
+			mode, cmd, to, pgBackRestArchiveCommand(), pgBackRestArchiveTO, cfg.PgUnit)
+	} else {
+		log.Printf("pgbackrest: archive_command=%q archive_timeout=%d; want %q, %d — reloading the configuration (no restart needed)",
+			cmd, to, pgBackRestArchiveCommand(), pgBackRestArchiveTO)
+	}
 	// One -c per statement: a multi-statement -c is one implicit
 	// transaction, and ALTER SYSTEM cannot run inside a transaction.
 	for _, stmt := range []string{
@@ -286,6 +324,13 @@ func ensureArchiveSettings() error {
 		if _, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-c", stmt); err != nil {
 			return fmt.Errorf("set archive settings (%s): %w", stmt, err)
 		}
+	}
+	if !needRestart {
+		// archive_command and archive_timeout only need a reload.
+		if _, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-c", "SELECT pg_reload_conf()"); err != nil {
+			return fmt.Errorf("reload configuration: %w", err)
+		}
+		return nil
 	}
 	if _, err := runCmd("systemctl", "restart", cfg.PgUnit); err != nil {
 		return fmt.Errorf("restart %s: %w", cfg.PgUnit, err)
@@ -300,7 +345,7 @@ func ensureArchiveSettings() error {
 func pgBackRestBackup(kind string, version string) error {
 	args := []string{"--stanza=" + pgBackRestStanza, "backup", "--type=" + kind,
 		"--annotation=timescaledb:" + version}
-	if _, err := runCmd("pgbackrest", args...); err != nil {
+	if _, err := pgBackRestRun(args...); err != nil {
 		return err
 	}
 	return nil
@@ -308,7 +353,7 @@ func pgBackRestBackup(kind string, version string) error {
 
 // pgBackRestExpire runs expire, then sweeps hidden B2 versions.
 func pgBackRestExpire(client *b2.Client) error {
-	if _, err := runCmd("pgbackrest", "--stanza="+pgBackRestStanza, "expire"); err != nil {
+	if _, err := pgBackRestRun("--stanza="+pgBackRestStanza, "expire"); err != nil {
 		return err
 	}
 	if client == nil {
@@ -323,10 +368,12 @@ func pgBackRestExpire(client *b2.Client) error {
 // Variables so tests drive the confirmation without a database.
 var (
 	walSwitchFunc = func() (string, error) {
-		// pg_switch_wal returns the LSN of the new segment; the segment
-		// just finished is the one holding the LSN before the switch.
+		// pg_switch_wal returns the end+1 location of the segment it
+		// finished (or, when nothing was written since the last switch, the
+		// start of the current one), so one byte before it lies in the
+		// segment that must be archived.
 		out, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-At", "-c",
-			"SELECT pg_walfile_name(pg_switch_wal() - '1 byte'::pg_lsn)")
+			"SELECT pg_walfile_name(pg_switch_wal() - 1::numeric)")
 		if err != nil {
 			return "", err
 		}
@@ -452,7 +499,7 @@ func pgBackRestBaseBackup(st *localState, now time.Time, backoff *backupBackoff)
 // pgBackRestLatestBackups returns the times of the newest full and newest
 // backup of any kind, as reported by `pgbackrest info`.
 func pgBackRestLatestBackups() (full, any time.Time, err error) {
-	out, err := runCmd("pgbackrest", "--stanza="+pgBackRestStanza, "info", "--output=json")
+	out, err := pgBackRestRun("--stanza="+pgBackRestStanza, "info", "--output=json")
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
@@ -475,6 +522,23 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
 		return
+	}
+	// Setup that failed at start (or was skipped) is retried here with the
+	// pgBackRest back-off, until it succeeds.
+	if pgBackRestClient != nil && !pgBackRestSetupOK.Load() {
+		if backoff != nil && !backoff.allowed(now) {
+			return
+		}
+		if err := pgBackRestSetup(newS3Client()); err != nil {
+			log.Printf("pgbackrest: setup: %v (will retry)", err)
+			if backoff != nil {
+				backoff.recordFailure(now)
+			}
+			return
+		}
+		if backoff != nil {
+			backoff.recordSuccess()
+		}
 	}
 	// WAL check every 5 minutes, driven by the caller cadence.
 	if pgBackRestWALDue(st, now) {

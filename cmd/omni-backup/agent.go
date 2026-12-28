@@ -52,7 +52,9 @@ func runAgent() error {
 	// the stanza, ensure archiving. Best-effort — failures log and the
 	// agent still signals READY.
 	pgBackRestClient = client
-	pgBackRestSetup(client)
+	if err := pgBackRestSetup(newS3Client()); err != nil {
+		log.Printf("pgbackrest: setup: %v (the background pass retries)", err)
+	}
 	if err := saveState(st); err != nil {
 		log.Printf("save state: %v", err)
 	}

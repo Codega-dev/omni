@@ -5,9 +5,6 @@ After=postgresql-18.service network-online.target
 Wants=network-online.target
 # Ordering: restore completes (READY=1 sent) before any omni service starts.
 Before=omni.service omni-git-plugin.service omni-wiki-plugin.service omni-search-plugin.service
-# pgBackRest archiving writes WAL to the S3 repository; the unit needs
-# network access for that, like the dump tiers.
-Wants=network-online.target
 
 [Service]
 Type=notify

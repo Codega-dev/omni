@@ -86,16 +86,16 @@ func TestPgBackRestConfig_Renders(t *testing.T) {
 	for _, want := range []string{
 		"[global]", "repo1-type=s3", "repo1-s3-bucket=bucket",
 		"repo1-s3-key=kid", "repo1-s3-key-secret=appkey",
-		"repo1-s3-endpoint=https://s3.example.com", "repo1-s3-region=us-west-004",
-		"repo1-path=backups/dom/pgbackrest", "repo1-compression=zstd",
-		"repo1-bundle=yes", "repo1-block-incremental=yes",
-		"archive-async=yes", "spool-path=",
-		"repo1-archive-push-queue-max=4294967296",
-		"repo1-retention-archive=7", "log-path=",
+		"repo1-s3-endpoint=s3.example.com\n", "repo1-s3-region=us-west-004",
+		"repo1-path=backups/dom/pgbackrest", "compress-type=zst",
+		"repo1-bundle=y", "repo1-block=y",
+		"archive-async=y", "spool-path=",
+		"archive-push-queue-max=4294967296",
+		"repo1-retention-full=2", "log-path=",
 		"[omni]", "pg1-path=" + filepath.Join(dir, "data"),
-		"pg1-socket-path=/var/run/postgresql",
+		"pg1-socket-path=/var/run/postgresql", "pg1-user=postgres",
 	} {
-		if strings.Contains(got, "pg1-host") || strings.Contains(got, "pg1-archive") || strings.Contains(got, "repo1-archive-async") || strings.Contains(got, "repo1-archive-spool") || strings.Contains(got, "repo1-retention-wal") || strings.Contains(got, "repo1-log-path") {
+		if strings.Contains(got, "pg1-host") || strings.Contains(got, "pg1-archive") || strings.Contains(got, "repo1-archive-async") || strings.Contains(got, "repo1-archive-spool") || strings.Contains(got, "repo1-retention-wal") || strings.Contains(got, "repo1-log-path") || strings.Contains(got, "pg1-db-user") || strings.Contains(got, "repo1-compression") || strings.Contains(got, "repo1-block-incremental") || strings.Contains(got, "repo1-archive-push-queue-max") || strings.Contains(got, "://") {
 			t.Errorf("config uses invalid option names:\n%s", got)
 		}
 		if !strings.Contains(got, want) {
@@ -146,13 +146,13 @@ func TestPgBackRestSetup_NoSecretsOnCommandLine(t *testing.T) {
 	r := &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
 		switch {
 		case name == "pgbackrest" && contains(args, "info"):
-			return []byte(`{"stanza-info":[]}`), nil
+			return []byte(`[]`), nil
 		case name == "pgbackrest" && contains(args, "stanza-create"):
 			return nil, errors.New("exists")
 		case name == "pgbackrest" && contains(args, "stanza-upgrade"):
 			return nil, nil
 		case contains(args, "current_setting"):
-			return []byte("on|pgbackrest --stanza=omni archive-push --archive-async %p|300"), nil
+			return []byte("on|" + pgBackRestArchiveCommand() + "|300"), nil
 		}
 		return nil, nil
 	}}
@@ -227,7 +227,7 @@ func TestEnsureArchiveSettings_NoRestartWhenOn(t *testing.T) {
 	})
 	r := &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
 		if contains(args, "current_setting") {
-			return []byte("on|pgbackrest --stanza=omni archive-push --archive-async %p|300"), nil
+			return []byte("on|" + pgBackRestArchiveCommand() + "|300"), nil
 		}
 		return nil, nil
 	}}
@@ -256,21 +256,22 @@ func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 	// Fake pgbackrest state held only in this closure: info reports
 	// exactly the backups the fake has taken, with their fake times.
 	var taken []takenBackup
-	var info []struct{ Type, Time string }
+	var info []struct {
+		Type string
+		Time time.Time
+	}
 	now := time.Time{}
 	r := &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
 		switch {
 		case name == "pgbackrest" && contains(args, "--output=json"):
-			var entries []map[string]string
+			// Real pgBackRest shape: a top-level array of stanzas whose
+			// "backup" entries carry epoch-second timestamps.
+			entries := []map[string]any{}
 			for _, b := range info {
-				entries = append(entries, map[string]string{"type": b.Type, "time": b.Time})
+				entries = append(entries, map[string]any{"type": b.Type,
+					"timestamp": map[string]any{"start": b.Time.Unix(), "stop": b.Time.Unix()}})
 			}
-			if entries == nil {
-				entries = []map[string]string{}
-			}
-			doc, _ := json.Marshal(map[string]any{"stanza-info": []map[string]any{
-				{"backupInfo": entries},
-			}})
+			doc, _ := json.Marshal([]map[string]any{{"name": "omni", "backup": entries}})
 			return doc, nil
 		case name == "pgbackrest" && contains(args, "backup"):
 			kind := ""
@@ -280,7 +281,10 @@ func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 				}
 			}
 			taken = append(taken, takenBackup{kind: kind, cmd: strings.Join(args, " ")})
-			info = append(info, struct{ Type, Time string }{kind, now.UTC().Format(time.RFC3339)})
+			info = append(info, struct {
+				Type string
+				Time time.Time
+			}{kind, now})
 			return nil, nil
 		case contains(args, "extversion"):
 			return []byte("2.32.0"), nil
@@ -486,7 +490,7 @@ func TestPgBackRestScheduleAsync_NoOverlapNoLock(t *testing.T) {
 	walArchivedFunc = func() (string, error) { return "00000001000000000000000A", nil }
 	withRunner(t, &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
 		if contains(args, "--output=json") {
-			return []byte(`{"stanza-info":[{"backupInfo":[]}]}`), nil
+			return []byte(`[{"name":"omni","backup":[]}]`), nil
 		}
 		return nil, nil
 	}})

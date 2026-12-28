@@ -8,9 +8,14 @@ import (
 	"time"
 )
 
-type fakeS3Client struct{ url, region string }
+var errTest = errors.New("test failure")
 
-func (f fakeS3Client) AuthorizeS3() error           { return nil }
+type fakeS3Client struct {
+	url, region string
+	err         error
+}
+
+func (f fakeS3Client) AuthorizeS3() error           { return f.err }
 func (f fakeS3Client) S3Endpoint() (string, string) { return f.url, f.region }
 
 // TestPgBackRestSetup_FullStartNoSecrets captures every command line and
@@ -28,13 +33,13 @@ func TestPgBackRestSetup_FullStartNoSecrets(t *testing.T) {
 	r := &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
 		switch {
 		case name == "pgbackrest" && contains(args, "info") && contains(args, "--output=json"):
-			return []byte(`{"stanza-info":[{"backupInfo":[]}]}`), nil
+			return []byte(`[{"name":"omni","backup":[]}]`), nil
 		case name == "pgbackrest" && contains(args, "info"):
 			return nil, errors.New("no stanza")
 		case name == "pgbackrest" && contains(args, "stanza-create"):
 			return nil, nil
 		case contains(args, "current_setting"):
-			return []byte("on|pgbackrest --stanza=omni archive-push --archive-async %p|300"), nil
+			return []byte("on|" + pgBackRestArchiveCommand() + "|300"), nil
 		case contains(args, "extversion"):
 			return []byte("2.32.0"), nil
 		}

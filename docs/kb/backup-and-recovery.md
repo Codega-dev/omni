@@ -39,16 +39,23 @@ bucket, over the S3 API.
   after the restore check — stanza `omni`, the existing data directory and
   socket, the existing B2 key. The file is written atomically, only when
   it changed, owner `root`, group `postgres`, mode `0640` — the key lives
-  there, never on a command line or in a log. The S3 address and region
-  come from B2's sign-in answer (`s3ApiUrl` / `s3ApiRegion`, API version 3
-  of `b2_authorize_account`), not from a setting.
+  there, never on a command line or in a log. The S3 address comes from
+  B2's sign-in answer (`s3ApiUrl`, API version 3 of `b2_authorize_account`),
+  not from a setting; the config carries its host as the endpoint and the
+  region taken from the host (`s3.<region>.backblazeb2.com`). Every
+  `pgbackrest` call, and the archive command, passes `--config` with that
+  file.
 - **Archiving:** asynchronous, with a spool directory `postgres` owns.
   PostgreSQL runs `archive_command` as `postgres`; the agent makes sure
   `archive_mode = on`, the pgBackRest archive command and
-  `archive_timeout = 300`, restarting the PostgreSQL unit once (logging
-  why first) only when a value needs it. The stanza is created when
-  missing and upgraded when the cluster's identity changed (a box
-  restored from a dump).
+  `archive_timeout = 300`. Only `archive_mode` needs a restart: the agent
+  restarts the PostgreSQL unit once (logging why first) when it was off,
+  and just reloads the configuration for the other two. The order is
+  config, archive settings, then the stanza (creating a stanza online
+  needs archiving on): created when missing and upgraded when the
+  cluster's identity changed (a box restored from a dump). A setup that
+  fails is logged and retried by the background pass with the back-off,
+  until it works.
 - **Queue limit:** 4 GiB. With the limit, a long B2 outage drops change
   log instead of filling the disk; the next base backup starts a new
   usable range.
@@ -68,7 +75,9 @@ bucket, over the S3 API.
   and hidden versions are still billed. Once a day, after an expire, the
   agent deletes for good the hidden versions under `<prefix>/pgbackrest/`
   and nowhere else, listing file versions through the B2 API with paging.
-  A visible version is never deleted by this sweep.
+  A visible version is never deleted by this sweep. The state key
+  `lastPgBackRestExpire` in `state.json` records the last expire (and so
+  the last sweep); both run again 24 hours after it.
 - **Failure:** any pgBackRest failure is logged and retried with the
   existing back-off. It never stops the dump tiers, the audit archive or
   the path backups, and never keeps the agent from signalling READY. A

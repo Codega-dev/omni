@@ -41,6 +41,14 @@ type Client struct {
 	uploadToken string
 }
 
+// NewWithAuthURL is New with another sign-in address: a fake B2 in a test,
+// or a different B2 realm.
+func NewWithAuthURL(keyID, appKey, bucket, authURL string) *Client {
+	c := New(keyID, appKey, bucket)
+	c.authURL = authURL
+	return c
+}
+
 // File is one entry returned by List / LatestFile.
 type File struct {
 	FileID          string `json:"fileId"`
