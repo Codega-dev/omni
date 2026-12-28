@@ -10,28 +10,208 @@ import (
 	"time"
 )
 
-func withSeams(t *testing.T) {
-	t.Helper()
-	old := struct {
-		bk, run, wait, live, size, free, ctl, restore, place, info func2
-	}{}
-	_ = old
-	// Save and restore the package seams this file touches.
-	orig := saveSeams()
-	t.Cleanup(restoreSeams)
-	_ = orig
-}
-
-type func2 = any
-
-func saveSeams() struct{} { return struct{}{} }
-func restoreSeams()       {}
-
 func setScratch(t *testing.T, dir string) {
 	t.Helper()
 	old := scratchDirFunc
 	scratchDirFunc = func() string { return dir }
 	t.Cleanup(func() { scratchDirFunc = old })
+}
+
+// restoreStub installs the runTestRestore seams, recording calls.
+type restoreStub struct {
+	scratch    string
+	live       []string
+	scratchTbl string
+	replay     string
+	waitErr    error
+	free       uint64
+	size       int64
+	liveSeen   bool
+	restoreArg []string
+	stopped    bool
+}
+
+func (s *restoreStub) install(t *testing.T) {
+	t.Helper()
+	oldLive, oldSize, oldFree := liveTablesFunc, dbSizeFunc, freeBytesFunc
+	oldInfo, oldRestore, oldPlace, oldWait := newestUsableBackupFunc, pgBackRestRestoreFunc, placeTimescaleFunc, scratchWaitFunc
+	oldPsql, oldRun := scratchPsql, runScratchCmd
+	liveTablesFunc = func() ([]string, error) { s.liveSeen = true; return s.live, nil }
+	dbSizeFunc = func() (int64, error) { return s.size, nil }
+	freeBytesFunc = func(string) (uint64, error) { return s.free, nil }
+	newestUsableBackupFunc = func() (usableBackup, bool, error) { return usableBackup{Label: "L1"}, true, nil }
+	pgBackRestRestoreFunc = func(label, sc string) error { s.restoreArg = []string{label, sc}; return nil }
+	placeTimescaleFunc = func(string) (func(), error) { return func() {}, nil }
+	scratchWaitFunc = func(string, int) error { return s.waitErr }
+	scratchPsql = func(_ string, _ int, _, sql string) (string, error) {
+		if strings.Contains(sql, "pg_last_xact_replay") {
+			return s.replay, nil
+		}
+		if strings.Contains(sql, "pg_tables") {
+			return s.scratchTbl, nil
+		}
+		return "", nil
+	}
+	runScratchCmd = func(name string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "-D "+s.scratch+" stop -m immediate" {
+			s.stopped = true
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() {
+		liveTablesFunc, dbSizeFunc, freeBytesFunc = oldLive, oldSize, oldFree
+		newestUsableBackupFunc, pgBackRestRestoreFunc, placeTimescaleFunc, scratchWaitFunc = oldInfo, oldRestore, oldPlace, oldWait
+		scratchPsql, runScratchCmd = oldPsql, oldRun
+	})
+}
+
+func TestRunTestRestore_FailureStopsAndRemovesScratch(t *testing.T) {
+	dir := t.TempDir()
+	scratch := filepath.Join(dir, "test-restore")
+	setScratch(t, scratch)
+	if err := os.MkdirAll(scratch, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, "stale"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	withCfg(t, func(c *Config) { c.PGDatabase = "omni" })
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	stub := &restoreStub{scratch: scratch, live: []string{"alpha"}, scratchTbl: "alpha", replay: "1766950000", waitErr: errors.New("recovery timeout"), free: 1000, size: 100}
+	stub.install(t)
+	st := &localState{LastBackupAt: map[string]string{"wal": now.Format(time.RFC3339)}}
+	ran, err := runTestRestore(st, now)
+	if !ran || err == nil {
+		t.Fatalf("ran=%v err=%v want failure", ran, err)
+	}
+	if !stub.stopped {
+		t.Error("failure: scratch server not stopped")
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Error("failure: scratch dir not removed")
+	}
+}
+
+func TestRunTestRestore_TableCreatedDuringRestoreNotRequired(t *testing.T) {
+	scratch := filepath.Join(t.TempDir(), "test-restore")
+	setScratch(t, scratch)
+	withCfg(t, func(c *Config) { c.PGDatabase = "omni" })
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	// liveTables snapshot is taken before the restore; "newtable" only
+	// exists in the scratch copy, so it must not be required.
+	stub := &restoreStub{scratch: scratch, live: []string{"alpha"}, scratchTbl: "alpha\nnewtable", replay: "", free: 1000, size: 100}
+	stub.install(t)
+	st := &localState{LastBackupAt: map[string]string{"wal": now.Format(time.RFC3339)}}
+	ran, err := runTestRestore(st, now)
+	if !ran || err != nil {
+		t.Fatalf("ran=%v err=%v", ran, err)
+	}
+	if !stub.liveSeen {
+		t.Error("live tables not recorded before restore")
+	}
+}
+
+func TestRunScratchCtl_RunsAsPostgres(t *testing.T) {
+	oldRun, oldNice := runScratchCmd, scratchNicePrefix
+	var gotName string
+	var gotArgs []string
+	runScratchCmd = func(name string, args ...string) ([]byte, error) {
+		// Emulate the real runScratchCmd root wrapping.
+		n, a := asPostgresCmd(name, args, true)
+		gotName, gotArgs = n, a
+		return nil, nil
+	}
+	scratchNicePrefix = func() []string { return nil }
+	t.Cleanup(func() { runScratchCmd, scratchNicePrefix = oldRun, oldNice })
+	if err := runScratchCtl("/scratch", 55432); err != nil {
+		t.Fatal(err)
+	}
+	if gotName != "runuser" || len(gotArgs) < 4 || gotArgs[0] != "-u" || gotArgs[1] != "postgres" || gotArgs[2] != "--" || gotArgs[3] != pgBin("pg_ctl") {
+		t.Fatalf("got %s %v", gotName, gotArgs)
+	}
+	joined := strings.Join(gotArgs, " ")
+	for _, want := range []string{"-D /scratch", "start", "-p 55432", "-k /scratch", "listen_addresses=''", "archive_mode=off", "shared_buffers=64MB"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("cmd %q missing %q", joined, want)
+		}
+	}
+}
+
+func TestScratchPsql_RunsAsPostgres(t *testing.T) {
+	oldRun := runScratchCmd
+	var gotName string
+	var gotArgs []string
+	runScratchCmd = func(name string, args ...string) ([]byte, error) {
+		n, a := asPostgresCmd(name, args, true)
+		gotName, gotArgs = n, a
+		return []byte(" f\n"), nil
+	}
+	t.Cleanup(func() { runScratchCmd = oldRun })
+	v, err := scratchPsql("/scratch", 55432, "omni", "SELECT pg_is_in_recovery()")
+	if err != nil || v != "f" {
+		t.Fatalf("v=%q err=%v", v, err)
+	}
+	if gotName != "runuser" || len(gotArgs) < 4 || gotArgs[0] != "-u" || gotArgs[1] != "postgres" || gotArgs[2] != "--" || gotArgs[3] != pgBin("psql") {
+		t.Fatalf("got %s %v", gotName, gotArgs)
+	}
+	joined := strings.Join(gotArgs, " ")
+	for _, want := range []string{"-h /scratch", "-p 55432", "-U postgres", "-d omni", "SELECT pg_is_in_recovery()"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("cmd %q missing %q", joined, want)
+		}
+	}
+}
+
+func TestRunTestRestore_DoesNotHoldBackupMuDuringRestore(t *testing.T) {
+	scratch := filepath.Join(t.TempDir(), "test-restore")
+	setScratch(t, scratch)
+	withCfg(t, func(c *Config) { c.PGDatabase = "omni" })
+	stub := &restoreStub{scratch: scratch, live: []string{"alpha"}, scratchTbl: "alpha", replay: "", free: 1000, size: 100}
+	stub.install(t)
+	oldRestore := pgBackRestRestoreFunc
+	unlocked := false
+	pgBackRestRestoreFunc = func(label, sc string) error {
+		if backupMu.TryLock() {
+			unlocked = true
+			backupMu.Unlock()
+		}
+		return oldRestore(label, sc)
+	}
+	st := &localState{LastBackupAt: map[string]string{"wal": time.Now().Format(time.RFC3339)}}
+	if _, err := runTestRestore(st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !unlocked {
+		t.Error("backupMu held during restore")
+	}
+}
+
+func TestRecordRestoreCheck_Concurrent(t *testing.T) {
+	withCfg(t, func(c *Config) { c.StateFile = filepath.Join(t.TempDir(), "state.json") })
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	st := &localState{LastBackupAt: map[string]string{}}
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			defer func() { done <- struct{}{} }()
+			if i%2 == 0 {
+				recordRestoreCheckPass(st, now)
+			} else {
+				recordRestoreCheckFailure(st, now, errors.New("boom"))
+			}
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+	// Lock is free afterwards and state is in one of the two recorded forms.
+	if !backupMu.TryLock() {
+		t.Fatal("backupMu still held")
+	}
+	backupMu.Unlock()
+	if st.RestoreCheckedAt != "" && st.RestoreCheckError != "" {
+		t.Errorf("mixed state %+v", st)
+	}
 }
 
 func TestBackupsProven(t *testing.T) {
@@ -58,6 +238,9 @@ func TestBackupsProven(t *testing.T) {
 		t.Error("unparseable wal: proven")
 	}
 	// A failed test restore after a passed one: RestoreCheckedAt cleared.
+	// Point the state file at a temp dir so saveState cannot write
+	// into the package directory.
+	withCfg(t, func(c *Config) { c.StateFile = filepath.Join(t.TempDir(), "state.json") })
 	st := mk(now.Format(time.RFC3339), now.Format(time.RFC3339))
 	recordRestoreCheckFailure(st, now, errors.New("boom"))
 	if backupsProven(st, now) {

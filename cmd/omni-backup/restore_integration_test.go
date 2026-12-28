@@ -12,13 +12,22 @@ import (
 
 func requireIntegration(t *testing.T) string {
 	t.Helper()
-	if _, err := exec.LookPath("pgbackrest"); err != nil {
+	pbr, err := exec.LookPath("pgbackrest")
+	if err != nil {
 		t.Skip("pgbackrest not found in PATH")
 	}
+	if info, err := os.Stat(pbr); err != nil || info.Mode()&0111 == 0 {
+		t.Skip("pgbackrest not executable: " + pbr)
+	}
 	bin := "/usr/pgsql-18/bin"
-	for _, name := range []string{"initdb", "pg_ctl", "psql", "pg_switch_wal"} {
-		if _, err := os.Stat(filepath.Join(bin, name)); err != nil {
+	for _, name := range []string{"initdb", "pg_ctl", "psql"} {
+		p := filepath.Join(bin, name)
+		info, err := os.Stat(p)
+		if err != nil {
 			t.Skip(name + " not found in " + bin)
+		}
+		if info.IsDir() || info.Mode()&0111 == 0 {
+			t.Skip(name + " not executable in " + bin)
 		}
 	}
 	return bin
@@ -102,18 +111,27 @@ func TestRestoreIntegration_PgBackRest(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore: %v: %s", err, out)
 	}
-	_ = exec.Command(filepath.Join(bin, "pg_ctl"), "-D", restore, "-o", fmt.Sprintf("-p %d -k %s -c listen_addresses='' -c archive_mode=off", port2, restore), "-l", filepath.Join(root, "log2"), "start").Run()
+	// Start the restored cluster through the step 2 code paths:
+	// scratchServerArgs for the overrides, runScratchCtl for the start
+	// (as postgres via runuser when root), scratchPsql for queries.
+	if err := runScratchCtl(restore, port2); err != nil {
+		t.Fatalf("start restored cluster: %v", err)
+	}
 	t.Cleanup(func() {
 		_ = exec.Command(filepath.Join(bin, "pg_ctl"), "-D", restore, "stop", "-m", "immediate").Run()
 	})
 	deadline = time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		if v := itPsql(t, bin, restore, port2, "SELECT pg_is_in_recovery()"); v == "f" {
+		if v, err := scratchPsql(restore, port2, "postgres", "SELECT pg_is_in_recovery()"); err == nil && v == "f" {
 			break
 		}
 		time.Sleep(time.Second)
 	}
-	if got := itPsql(t, bin, restore, port2, "SELECT v FROM marker WHERE id=2"); got != "after" {
+	got, err := scratchPsql(restore, port2, "postgres", "SELECT v FROM marker WHERE id=2")
+	if err != nil {
+		t.Fatalf("query restored cluster: %v", err)
+	}
+	if got != "after" {
 		t.Fatalf("row after base backup: got %q, want after", got)
 	}
 }
