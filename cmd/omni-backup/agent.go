@@ -39,10 +39,11 @@ func runAgent() error {
 	}
 
 	// Restore check must finish before signaling READY=1 so that omni.service
-	// and the plugin services start against a consistent database. The
-	// pgBackRest config is rendered here, before restoreIfNeeded, so its
-	// info/restore can find the repository; pgBackRestSetup below (after
-	// the restore) only ensures the stanza and archive settings.
+	// and the plugin services start against a consistent database.
+	// restoreIfNeeded renders the pgBackRest config itself before its
+	// info/restore, so they can find the repository; pgBackRestSetup
+	// below (after the restore) only ensures the stanza and archive
+	// settings.
 	if err := restoreIfNeeded(client, st); err != nil {
 		// Stop here rather than go on: with an empty database the server
 		// would start blank and its backups would become the newest ones.

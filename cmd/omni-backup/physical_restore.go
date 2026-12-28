@@ -141,7 +141,25 @@ func freshAsidePath() string { return cfg.PgDataDir + ".fresh" }
 // unit started, so the caller can fall back to the newest dump.
 // On success the moved-aside fresh directory is removed.
 func physicalRestore(b usableBackup) error {
+	// Read the installed TimescaleDB version while the unit is still
+	// running: the query goes through the live server, which the stop
+	// below takes down. A backup needing a newer TimescaleDB than the
+	// box has fails here, before anything is moved.
+	var installed string
+	if b.TimescaleDB != "" {
+		v, err := installedTimescaleVersionFunc()
+		if err != nil {
+			return fmt.Errorf("read the installed TimescaleDB version: %w", err)
+		}
+		if newerVersion(b.TimescaleDB, v) {
+			return fmt.Errorf("the backup needs TimescaleDB %s and this server has %s: update the TimescaleDB package, then start omni-backup again", b.TimescaleDB, v)
+		}
+		installed = v
+	}
 	if err := pgUnitStopFunc(); err != nil {
+		// The stop failed, so the unit may still be running; start it
+		// anyway so every failure case leaves the unit started.
+		_ = pgUnitStartFunc()
 		return fmt.Errorf("stop %s: %w", cfg.PgUnit, err)
 	}
 	if err := renameDataDirFunc(cfg.PgDataDir, freshAsidePath()); err != nil {
@@ -168,21 +186,12 @@ func physicalRestore(b usableBackup) error {
 	if err := livePgBackRestRestoreFunc(b.Label); err != nil {
 		return fail(fmt.Errorf("pgbackrest restore %s: %w", b.Label, err))
 	}
-	if b.TimescaleDB != "" {
-		installed, err := installedTimescaleVersionFunc()
+	if b.TimescaleDB != "" && b.TimescaleDB != installed {
+		remove, err := placeTimescaleFunc(b.TimescaleDB)
 		if err != nil {
-			return fail(fmt.Errorf("read the installed TimescaleDB version: %w", err))
+			return fail(fmt.Errorf("place TimescaleDB %s: %w", b.TimescaleDB, err))
 		}
-		if newerVersion(b.TimescaleDB, installed) {
-			return fail(fmt.Errorf("the backup needs TimescaleDB %s and this server has %s: update the TimescaleDB package, then start omni-backup again", b.TimescaleDB, installed))
-		}
-		if b.TimescaleDB != installed {
-			remove, err := placeTimescaleFunc(b.TimescaleDB)
-			if err != nil {
-				return fail(fmt.Errorf("place TimescaleDB %s: %w", b.TimescaleDB, err))
-			}
-			defer remove()
-		}
+		defer remove()
 	}
 	if err := pgUnitStartFunc(); err != nil {
 		return fail(fmt.Errorf("start %s: %w", cfg.PgUnit, err))

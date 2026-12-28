@@ -137,25 +137,34 @@ func TestPhysicalRestore_SuccessOrder(t *testing.T) {
 	if h.dumpRestored {
 		t.Fatal("dump was downloaded on a successful physical restore")
 	}
-	// The named steps, in order (mkdir sits between move and restore;
-	// unplace is the deferred cleanup of place).
-	want := []string{"render-config", "stop", "rename", "restore", "place", "start", "wait", "extupdate", "remove"}
-	var got []string
-	for _, ev := range h.events {
-		for _, w := range want {
-			if strings.HasPrefix(ev, w) {
-				got = append(got, w)
-				break
-			}
-		}
+	// The exact calls, in order: render-config, stop, move the fresh
+	// directory to <dir>.fresh, mkdir the new data directory, restore
+	// the backup's label, place the backup's TimescaleDB version,
+	// start, wait, extension update, remove the moved-aside directory,
+	// then the deferred unplace.
+	want := []string{
+		"render-config",
+		"stop",
+		"rename " + dir + " -> " + dir + ".fresh",
+		"mkdir " + dir,
+		"restore 20260103-120000F",
+		"place 2.32.0",
+		"start",
+		"wait",
+		"extupdate",
+		"remove " + dir + ".fresh",
+		"unplace",
 	}
-	if len(got) != len(want) {
-		t.Fatalf("events %v, want subsequence %v", h.events, want)
+	if len(h.events) != len(want) {
+		t.Fatalf("events %v, want exactly %v", h.events, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("events %v, want subsequence %v", h.events, want)
+		if h.events[i] != want[i] {
+			t.Fatalf("events %v, want exactly %v", h.events, want)
 		}
+	}
+	if h.startN != 1 || h.stopN != 1 {
+		t.Fatalf("startN=%d stopN=%d, want 1 each", h.startN, h.stopN)
 	}
 	// The moved-aside fresh directory is gone and the new one is in place.
 	if _, err := os.Stat(filepath.Join(dir, "sentinel")); err == nil {
@@ -181,6 +190,9 @@ func TestPhysicalRestore_FailureFallsBackToDump(t *testing.T) {
 			}
 			if !h.dumpRestored {
 				t.Fatalf("events %v: dump was not restored after %s failure", h.events, failAt)
+			}
+			if h.startN < 1 {
+				t.Fatalf("events %v: unit was not started after %s failure", h.events, failAt)
 			}
 			if !h.running {
 				t.Fatalf("events %v: unit not running after %s failure", h.events, failAt)
@@ -215,6 +227,11 @@ func TestPhysicalRestore_NewestTimescaleStopsWithExistingMessage(t *testing.T) {
 	}
 	if !h.running {
 		t.Error("unit not running after the failure")
+	}
+	// The version is read before the unit is stopped, so a too-new
+	// backup fails without stopping or moving anything.
+	if h.stopN != 0 || h.renameN != 0 {
+		t.Errorf("events %v: unit stopped or directory moved before the version check", h.events)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sentinel")); err != nil {
 		t.Errorf("fresh sentinel missing: %v", err)
