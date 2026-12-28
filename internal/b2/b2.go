@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 )
 
 // Client is a minimal Backblaze B2 native API client.
@@ -30,6 +31,8 @@ type Client struct {
 
 	apiURL      string
 	dlURL       string
+	s3URL       string
+	s3Region    string
 	authToken   string
 	accountID   string
 	bucketID    string
@@ -111,8 +114,17 @@ func readAPI(name string, resp *http.Response, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-func (c *Client) Authorize() error {
+func (c *Client) Authorize() error { return c.authorize(0) }
+
+// authorize signs in, requesting API version apiVersion. Version 0 is the
+// default (pre-v3) answer; version 3 additionally returns s3ApiUrl and
+// s3ApiRegion, which pgBackRest's S3 repository needs. Both go through the
+// same resolution.
+func (c *Client) authorize(apiVersion int) error {
 	req, _ := http.NewRequest("GET", c.authURL, nil)
+	if apiVersion > 0 {
+		req.URL.RawQuery = "apiVersion=" + strconv.Itoa(apiVersion)
+	}
 	req.SetBasicAuth(c.keyID, c.appKey)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -128,6 +140,8 @@ func (c *Client) Authorize() error {
 		DownloadURL        string `json:"downloadUrl"`
 		AuthorizationToken string `json:"authorizationToken"`
 		AccountID          string `json:"accountId"`
+		S3ApiURL           string `json:"s3ApiUrl"`
+		S3ApiRegion        string `json:"s3ApiRegion"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
@@ -136,8 +150,21 @@ func (c *Client) Authorize() error {
 	c.dlURL = out.DownloadURL
 	c.authToken = out.AuthorizationToken
 	c.accountID = out.AccountID
+	c.s3URL = out.S3ApiURL
+	c.s3Region = out.S3ApiRegion
 	return c.resolveBucketID()
 }
+
+// AuthorizeS3 signs in requesting API version 3, whose answer carries
+// s3ApiUrl and s3ApiRegion — the address and region pgBackRest's S3
+// repository uses. It is the same sign-in as Authorize, only the API
+// version is requested.
+func (c *Client) AuthorizeS3() error { return c.authorize(3) }
+
+// S3Endpoint returns the S3 API address and region from the last sign-in
+// (empty until a version-3 sign-in). The address is B2's per-region S3
+// endpoint; pgBackRest gets it verbatim.
+func (c *Client) S3Endpoint() (url, region string) { return c.s3URL, c.s3Region }
 
 // resolveBucketID is part of signing in, so it does not go through send: a
 // 401 here must not sign in again.
@@ -290,6 +317,46 @@ func (c *Client) DeleteFile(fileID, fileName string) error {
 		return fmt.Errorf("b2 delete %s: %w", fileName, err)
 	}
 	return nil
+}
+
+// FileVersion is one version of a file, as returned by
+// b2_list_file_versions. IsLatest marks the visible (current) version;
+// older versions are hidden but still billed until deleted.
+type FileVersion struct {
+	FileID     string `json:"fileId"`
+	FileName   string `json:"fileName"`
+	IsLatest   bool   `json:"isLatest"`
+	UploadTime int64  `json:"uploadTimestamp"`
+}
+
+// ListFileVersions lists every version of every file under prefix, paging
+// with nextFileName until the answer is exhausted. Unlike List (which
+// returns only the latest version of each name), this sees the hidden
+// versions a delete only hid.
+func (c *Client) ListFileVersions(prefix string) ([]FileVersion, error) {
+	var all []FileVersion
+	startName := ""
+	for {
+		var out struct {
+			Files        []FileVersion `json:"files"`
+			NextFileName string        `json:"nextFileName"`
+		}
+		body := func() any {
+			m := map[string]any{"bucketId": c.bucketID, "prefix": prefix, "maxFileCount": 1000}
+			if startName != "" {
+				m["startFileName"] = startName
+			}
+			return m
+		}
+		if err := c.api("b2_list_file_versions", body, &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Files...)
+		if out.NextFileName == "" {
+			return all, nil
+		}
+		startName = out.NextFileName
+	}
 }
 
 // LatestFile returns the most recently uploaded file whose name starts with

@@ -48,6 +48,11 @@ func runAgent() error {
 	if err := restorePaths(client); err != nil {
 		log.Printf("restore paths: %v (continuing)", err)
 	}
+	// pgBackRest setup after the restore check: write its config, create
+	// the stanza, ensure archiving. Best-effort — failures log and the
+	// agent still signals READY.
+	pgBackRestClient = client
+	pgBackRestSetup(client)
 	if err := saveState(st); err != nil {
 		log.Printf("save state: %v", err)
 	}
@@ -72,6 +77,11 @@ func runAgent() error {
 	// on-demand socket path never consults it.
 	backoff := &backupBackoff{}
 	runBackupPass := func(now time.Time) {
+		// pgBackRest WAL checks and base backups run outside backupMu:
+		// a base backup must not hold backupMu in a way that makes a
+		// schema change wait for it. Only the state updates below are
+		// serialized.
+		pgBackRestSchedule(st, now, backoff)
 		// Shared with the on-demand endpoint: one backup writer
 		// at a time, so a triggered pre-migration backup and a
 		// scheduled tier backup never interleave state.

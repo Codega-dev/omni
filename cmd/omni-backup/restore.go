@@ -33,8 +33,9 @@ type localState struct {
 	// (RFC3339). AuditArchived maps detached partition tables to the B2
 	// keys holding their verified CSVs, so a re-upload never strands
 	// hidden B2 versions and a restart never re-archives.
-	LastAuditArchive string            `json:"lastAuditArchive"`
-	AuditArchived    map[string]string `json:"auditArchived"`
+	LastPgBackRestExpire string            `json:"lastPgBackRestExpire,omitempty"`
+	LastAuditArchive     string            `json:"lastAuditArchive"`
+	AuditArchived        map[string]string `json:"auditArchived"`
 	// PreMigration names the most recent on-demand pre-migration
 	// backup: the full dump taken immediately before a schema
 	// migration, and the restore point that undoes it. The
