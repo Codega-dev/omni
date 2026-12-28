@@ -17,7 +17,7 @@ serving.
   A dump from an older client against the 18 server fails, so the PGDG client
   is required on the box (the `omni-backup` RPM requires `postgresql18`).
 - **Store:** a B2 bucket, keyed `<prefix>/db/<tier>/<UTC timestamp>.dump`.
-- **Schedule:** a GFS (grandfather-father-son) rotation across five tiers, so you keep
+- **Schedule:** a GFS (grandfather-father-son) rotation across six tiers, so you keep
   fine-grained recent backups and coarse long-term ones without unbounded storage.
 - **Restore:** on startup, and only when the database holds no tables of its own, the
   agent finds the newest dump across all tiers and creates the database from it
@@ -34,17 +34,21 @@ half-restored database.
 
 ## Retention tiers
 
-The agent runs a one-minute ticker and, for each tier that's due, takes a dump,
-uploads it (skipping the upload when the dump's hash is unchanged), and prunes that
-tier past its window:
+The agent runs a one-minute ticker and, for each tier that's due, stores the
+pass's single dump under that tier's own key, and prunes that tier past its
+window. A due tier always stores its own copy, even when the dump is
+byte-identical to another tier's: the tiers prune independently, so a tier that
+borrows another's object loses it at that tier's age. Pruning never deletes
+the newest object of a tier, whatever its age.
 
 | Tier | Taken every | Kept for |
 |---|---|---|
 | `5min` | 5 minutes | 1 hour |
-| `hourly` | 1 hour | 1 day |
-| `daily` | 1 day | 30 days |
-| `monthly` | 1 month | 1 year |
-| `yearly` | 1 year | forever |
+| `hourly` | 1 hour | 24 hours |
+| `daily` | 1 day | 7 days |
+| `weekly` | 7 days | 28 days |
+| `monthly` | 1 month (30 days) | 1 year (365 days) |
+| `yearly` | 1 year (365 days) | 7 years |
 
 With the `5min` tier, the worst-case data loss (recovery-point objective) is roughly
 five minutes.
@@ -87,7 +91,9 @@ with a known key newer than the RPO needs no new bytes. State files
 from before this tracking carry times but no keys; readers treat a
 keyless backup as "unknown" and fall through to a triggered dump
 rather than citing blind — the first post-upgrade backup mints keys
-and the fast path engages from then on.
+and the fast path engages from then on. A tier with a time but no key
+is due immediately on the next pass, so a tier whose upload was once
+skipped as identical to another tier's gets its own stored copy.
 
 Concurrency is a mutex shared with the ticker loop: a trigger
 arriving mid-tier-backup waits, and vice versa. State writes are
@@ -118,9 +124,8 @@ Per-customer isolation: every droplet scopes `B2_PREFIX = backups/<domain>`
 (`omni deploy` sets it; `omni provision` rewrites an unscoped `backups` via
 `ensureBackupIni`), so DB dumps, pre-migration dumps, audit archives, and
 backed-up paths never collide in `codega-backup`. The backup socket is
-`root:omni-app` `0660` so `omni.service` can dial it; an unchanged tier still
-records `LastBackupAt` so `/health/backup` reports `200` on a freshly
-restored database, and the agent runs one tick immediately after `READY=1`.
+`root:omni-app` `0660` so `omni.service` can dial it; the agent runs one tick
+immediately after `READY=1`.
 
 ## Backing up files alongside the database
 

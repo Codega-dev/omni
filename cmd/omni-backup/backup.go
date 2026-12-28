@@ -9,19 +9,38 @@ import (
 	"time"
 )
 
-// backupPass runs the due GFS tiers once. The first tier that fails ends
-// the pass (no further dump is taken) and backs the next attempt off;
-// a tier that succeeds resets the wait. Audit archive and path backups
+// backupPass runs the due GFS tiers once. One pass takes at most one dump:
+// tiers due together each store that same dump under their own key. The
+// first tier whose upload fails ends the pass and backs the next attempt
+// off; a tier that succeeds resets the wait. Audit archive and path backups
 // still run afterwards — they are not part of the tier back-off.
+//
+// A tier with a time in LastBackupAt but no key in LastBackupKey has no
+// stored copy of its own (an older build skipped its upload as identical
+// to another tier's) and is due now, whatever its interval says.
 func backupPass(client blobStore, st *localState, backoff *backupBackoff, now time.Time) {
+	var due []tier
 	for _, t := range gfsTiers {
-		if !shouldRun(t, st.LastBackupAt[t.name], now) {
+		last, hasTime := st.LastBackupAt[t.name]
+		if hasTime && st.LastBackupKey[t.name] == "" {
+			due = append(due, t)
 			continue
 		}
-		if !backoff.allowed(now) {
-			break
+		if shouldRun(t, last, now) {
+			due = append(due, t)
 		}
-		if err := backupTier(client, st, t, now); err != nil {
+	}
+	if len(due) == 0 || !backoff.allowed(now) {
+		return
+	}
+	data, err := dumpDB()
+	if err != nil {
+		log.Printf("backup: dump: %v", err)
+		backoff.recordFailure(now)
+		return
+	}
+	for _, t := range due {
+		if err := backupTier(client, st, t, data, now); err != nil {
 			log.Printf("backup/%s: %v", t.name, err)
 			backoff.recordFailure(now)
 			break
@@ -57,24 +76,18 @@ func sha256hex(data []byte) string {
 	return fmt.Sprintf("%x", h)
 }
 
-func backupTier(client blobStore, st *localState, t tier, now time.Time) error {
-	data, err := dumpDB()
-	if err != nil {
-		return err
-	}
+// backupTier stores the given dump under the tier's own key and records
+// it in state. A due tier always stores its own copy, even when the dump
+// is byte-identical to another tier's: the tiers prune independently, so
+// a tier that borrows another's object loses it at that tier's age.
+func backupTier(client blobStore, st *localState, t tier, data []byte, now time.Time) error {
 	hash := sha256hex(data)
-	if hash == st.LastDumpHash {
-		log.Printf("backup/%s: database unchanged, skipping upload", t.name)
-		st.LastBackupAt[t.name] = now.UTC().Format(time.RFC3339)
-		return nil
-	}
 	key := fmt.Sprintf("%s/db/%s/%s.dump",
 		cfg.B2Prefix, t.name, now.UTC().Format("2006-01-02T1504"))
 	if err := client.Upload(key, data); err != nil {
 		return fmt.Errorf("upload: %w", err)
 	}
 	log.Printf("backup/%s: uploaded %s (%d bytes)", t.name, key, len(data))
-	st.LastDumpHash = hash
 	st.LastBackupAt[t.name] = now.UTC().Format(time.RFC3339)
 	// The key+hash is what lets a migration cite this tier backup
 	// as its covering backup without taking a new dump. Maps stay

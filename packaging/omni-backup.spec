@@ -30,12 +30,13 @@ the omni stack. On startup it checks Backblaze B2 for a database backup newer
 than the local state and, if found, restores the PostgreSQL database before
 signalling systemd READY=1 — so dependent services see a consistent database.
 
-It then enters a timed loop that produces snapshots at five tiers:
+It then enters a timed loop that produces snapshots at six tiers:
   5-minute   kept 1 hour
-  hourly     kept 1 day
-  daily      kept 30 days
-  monthly    kept 1 year
-  yearly     kept forever
+  hourly     kept 24 hours
+  daily      kept 7 days
+  weekly     kept 28 days
+  monthly    kept 1 year (365 days)
+  yearly     kept 7 years
 
 Config files (SSH keys, deploy credentials) are registered by dropping a .conf
 file in /etc/omni-backup/paths.d/; each line is an absolute local path. Files

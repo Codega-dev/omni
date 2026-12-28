@@ -21,7 +21,6 @@ type localState struct {
 	LastRestoreAt time.Time         `json:"lastRestoreAt"`
 	LastBackupAt  map[string]string `json:"lastBackupAt"`
 	PathMtimes    map[string]string `json:"pathMtimes"`
-	LastDumpHash  string            `json:"lastDumpHash"`
 	// LastBackupKey names the B2 object each tier last uploaded
 	// (tier → key), and LastBackupHash its dump sha256. Times say
 	// a backup happened; only the key lets a migration cite the
@@ -183,7 +182,6 @@ func restoreIfNeeded(client blobStore, st *localState) error {
 		return err
 	}
 	st.LastRestoreAt = time.Now()
-	st.LastDumpHash = sha256hex(data)
 	log.Println("restore: complete")
 	return nil
 }

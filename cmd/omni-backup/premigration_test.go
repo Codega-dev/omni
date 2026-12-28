@@ -239,7 +239,7 @@ func TestBackupTier_RecordsKeyAndHash(t *testing.T) {
 	st := testState()
 
 	now := time.Now()
-	if err := backupTier(store, st, tier{name: "hourly", interval: time.Hour}, now); err != nil {
+	if err := backupTier(store, st, tier{name: "hourly", interval: time.Hour}, []byte("tier-bytes"), now); err != nil {
 		t.Fatalf("tier: %v", err)
 	}
 	key := st.LastBackupKey["hourly"]
