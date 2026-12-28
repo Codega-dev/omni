@@ -26,10 +26,13 @@ RestartSec=5s
 # takes a second or two.
 # Worst case is a physical pgBackRest restore that fails part-way (stop,
 # restore, start, recovery wait) followed by a dump restore of the
-# production size: the 1.4 GB database takes up to 2m to replay and its
-# 106 MB dump takes minutes to download and load, plus TimescaleDB
-# placement. 3600 covers that failed-then-fallback start with room to
-# spare; a single successful restore of either kind takes far less.
+# production size: stop + restore + start, a recovery wait of up to
+# liveRecoveryTimeout (30m — replaying up to 7 days of WAL), then the
+# 106 MB dump's download and load (minutes), plus TimescaleDB placement
+# (minutes). 30m + 30m margin for the dump restore and placement is
+# 3600s, so TimeoutStartSec=3600 covers that failed-then-fallback start
+# with room to spare; a single successful restore of either kind takes
+# far less.
 TimeoutStartSec=3600
 
 # Static unit: started by omni-provision.service as the restore step, never

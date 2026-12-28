@@ -67,16 +67,21 @@ var (
 		}
 		return nil
 	}
+	// liveRecoveryTimeout bounds how long a physical restore may replay
+	// archived WAL before the agent falls back to the dump. Replaying up
+	// to 7 days of WAL on the 1.4 GB database can take longer than the
+	// 2 minutes this used to allow.
+	liveRecoveryTimeout = 30 * time.Minute
 	// waitLiveRecoveryFunc waits until pg_is_in_recovery() is false.
 	waitLiveRecoveryFunc = func() error {
-		deadline := time.Now().Add(2 * time.Minute)
+		deadline := time.Now().Add(liveRecoveryTimeout)
 		for time.Now().Before(deadline) {
 			if v, err := livePsql("SELECT pg_is_in_recovery()"); err == nil && v == "f" {
 				return nil
 			}
 			time.Sleep(2 * time.Second)
 		}
-		return fmt.Errorf("restored server did not finish recovery within 2m")
+		return fmt.Errorf("restored server did not finish recovery within %s", liveRecoveryTimeout)
 	}
 	// liveExtensionUpdateFunc runs ALTER EXTENSION timescaledb UPDATE
 	// against the live database.
