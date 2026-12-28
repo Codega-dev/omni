@@ -58,8 +58,7 @@ only: no handler writes them any more. `ChatTurnRequests` (written only
 by the plugin: `user_id`, `digest`, `system_prompt`, `turn_system`,
 `tools`, `tools_digest`, `reasoning_effort`, timestamps) — see
 `chat.dsl`. All three are `@personal(user_id)`; a client is granted
-nothing on `ChatTurnRequests`. The fragment also declares the `chat.*`
-channel family (granted access).
+nothing on `ChatTurnRequests`.
 
 A saved turn writes core's tables: the Conversations ticket (state and
 model), TicketComments (the thread: the person's message and the
@@ -185,8 +184,8 @@ only; `chat.dsl` is unchanged.
 ## Permissions
 
 `permissions.txt` is what the plugin holds under its own key: `write
-aicalls` (and the `chat.*` channel grant the fragment declares), and for the ticket
-path `read tickets`, `read conversations`, `write conversations`,
+aicalls`, and for the ticket path `read tickets`,
+`read conversations`, `write conversations`,
 `transition conversations`, `read ticketcomments`, `write
 ticketcomments`, `read ticketcommentturns`, `write ticketcommentturns`,
 `read ticketattachments` and `write ticketattachments` — plus `read

@@ -524,16 +524,14 @@ A client shows its microphone only when `voice` is true.
 What this plugin may touch is declared in
 [`plugins/chat/permissions.txt`](../../../../plugins/chat/permissions.txt):
 the fragment's approval grants the plugin its own tables, and the
-manifest states the spend side (`write aicalls`) and the channel
-grant (`write channel:chat.*`, the fragment's `chat.*` family) so the
-static check sees them. The [`roles.txt`](../../../../plugins/chat/roles.txt)
+manifest states the spend side (`write aicalls`) so the static check
+sees it. The [`roles.txt`](../../../../plugins/chat/roles.txt)
 template `[chat_user]` carries `invoke chat.models`,
 `invoke chat.conversation.create`, `invoke chat.conversation.stop`,
 `invoke chat.conversations.import`, the `chat.openai.*` handlers,
 `invoke transcribe`, read, write, delete and subscribe on
-`chatsessions` and `chatmessages` (kept for the import),
-`subscribe channel:chat.*`, and `read workflowstates`, by which a
-client lists the person's conversations.
+`chatsessions` and `chatmessages` (kept for the import), and
+`read workflowstates`, by which a client lists the person's conversations.
 
 ## Operator steps
 

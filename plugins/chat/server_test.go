@@ -345,10 +345,3 @@ func TestModelsListsVision(t *testing.T) {
 		}
 	})
 }
-
-// ---- stream deltas ------------------------------------------------------------
-
-// TestTurnStart_PublishesOrderedDeltasAndTerminal pins the live channel
-// beside the row: one chunk envelope per throttled tick on
-// chat.<session_id> addressed to the session owner, then a terminal
-// envelope, while the row still lands done with the full text.

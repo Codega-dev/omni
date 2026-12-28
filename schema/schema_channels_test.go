@@ -41,7 +41,7 @@ func TestNoShippedChannelIsOpen(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"doc.*", "doc.wiki.*", "wiki.changed", "chat.*"} {
+	for _, name := range []string{"doc.*", "doc.wiki.*", "wiki.changed"} {
 		if !seen[name] {
 			t.Errorf("channel %s was not found among %v", name, seen)
 		}
