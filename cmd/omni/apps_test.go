@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +50,14 @@ type publishDB struct {
 	// failCommit makes the transaction Begin hands out refuse its
 	// commit, standing in for a database that rejects the publish.
 	failCommit bool
+
+	// The cleanup's answers: the versions and live pointers it reads,
+	// and the file rows keyed by version id.
+	versions     []appVersionInfo
+	liveByGroup  map[string]string
+	fileRows     map[string][]appFileRow
+	failVersions bool
+	failLive     bool
 }
 
 func (d *publishDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
@@ -97,6 +107,26 @@ func (d *publishDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 func (d *publishDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
 	d.stmts = append(d.stmts, sql)
 	d.args = append(d.args, args)
+	if strings.Contains(sql, "FROM webappversions") && strings.Contains(sql, "created_at") {
+		if d.failVersions {
+			return nil, fmt.Errorf("versions lookup failed")
+		}
+		return &appVersionRows{versions: d.versions}, nil
+	}
+	if strings.Contains(sql, "FROM webapps") && strings.Contains(sql, "live_version_id IS NOT NULL") {
+		if d.failLive {
+			return nil, fmt.Errorf("live pointer lookup failed")
+		}
+		return &liveRows{live: d.liveByGroup}, nil
+	}
+	if strings.Contains(sql, "FROM webappfiles") && strings.Contains(sql, "id::text") {
+		if d.fileRows != nil {
+			if vid, ok := args[0].(string); ok {
+				return &fileIDRows{rows: d.fileRows[vid]}, nil
+			}
+		}
+		return &fileIDRows{}, nil
+	}
 	if strings.Contains(sql, "FROM webappfiles") {
 		files := d.files
 		if d.filesByVersion != nil {
@@ -111,9 +141,126 @@ func (d *publishDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows,
 	return nil, pgx.ErrNoRows
 }
 
+// appVersionRows streams the cleanup's version rows.
+type appVersionRows struct {
+	versions []appVersionInfo
+	i        int
+}
+
+func (r *appVersionRows) Close()                        {}
+func (r *appVersionRows) Err() error                    { return nil }
+func (r *appVersionRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+func (r *appVersionRows) FieldDescriptions() []pgconn.FieldDescription {
+	return nil
+}
+func (r *appVersionRows) RawValues() [][]byte    { return nil }
+func (r *appVersionRows) Values() ([]any, error) { return nil, nil }
+func (r *appVersionRows) Conn() *pgx.Conn        { return nil }
+func (r *appVersionRows) Next() bool {
+	if r.i >= len(r.versions) {
+		return false
+	}
+	r.i++
+	return true
+}
+
+func (r *appVersionRows) Scan(dest ...any) error {
+	v := r.versions[r.i-1]
+	*dest[0].(*string) = v.ID
+	*dest[1].(*string) = v.GroupID
+	*dest[2].(*string) = v.Label
+	*dest[3].(*time.Time) = v.CreatedAt
+	var pub sql.NullTime
+	if !v.PublishedAt.IsZero() {
+		pub = sql.NullTime{Time: v.PublishedAt, Valid: true}
+	}
+	*dest[4].(*sql.NullTime) = pub
+	return nil
+}
+
+// liveRows streams the cleanup's live-pointer rows.
+type liveRows struct {
+	live map[string]string
+	keys []string
+	i    int
+}
+
+func (r *liveRows) Close()                        {}
+func (r *liveRows) Err() error                    { return nil }
+func (r *liveRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+func (r *liveRows) FieldDescriptions() []pgconn.FieldDescription {
+	return nil
+}
+func (r *liveRows) RawValues() [][]byte    { return nil }
+func (r *liveRows) Values() ([]any, error) { return nil, nil }
+func (r *liveRows) Conn() *pgx.Conn        { return nil }
+func (r *liveRows) Next() bool {
+	if r.keys == nil {
+		for k := range r.live {
+			r.keys = append(r.keys, k)
+		}
+		sort.Strings(r.keys)
+	}
+	if r.i >= len(r.keys) {
+		return false
+	}
+	r.i++
+	return true
+}
+
+func (r *liveRows) Scan(dest ...any) error {
+	k := r.keys[r.i-1]
+	*dest[0].(*string) = k
+	*dest[1].(*string) = r.live[k]
+	return nil
+}
+
+// fileIDRows streams the cleanup's webappfiles id/key rows.
+type fileIDRows struct {
+	rows []appFileRow
+	i    int
+}
+
+func (r *fileIDRows) Close()                        {}
+func (r *fileIDRows) Err() error                    { return nil }
+func (r *fileIDRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+func (r *fileIDRows) FieldDescriptions() []pgconn.FieldDescription {
+	return nil
+}
+func (r *fileIDRows) RawValues() [][]byte    { return nil }
+func (r *fileIDRows) Values() ([]any, error) { return nil, nil }
+func (r *fileIDRows) Conn() *pgx.Conn        { return nil }
+func (r *fileIDRows) Next() bool {
+	if r.i >= len(r.rows) {
+		return false
+	}
+	r.i++
+	return true
+}
+
+func (r *fileIDRows) Scan(dest ...any) error {
+	row := r.rows[r.i-1]
+	*dest[0].(*string) = row.ID
+	*dest[1].(*string) = row.StorageKey
+	return nil
+}
+
 func (d *publishDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	d.stmts = append(d.stmts, sql)
 	d.args = append(d.args, args)
+	if strings.Contains(sql, "DELETE FROM webappfiles") {
+		if id, ok := args[0].(string); ok {
+			for vid, rows := range d.fileRows {
+				kept := rows[:0]
+				for _, r := range rows {
+					if r.ID != id {
+						kept = append(kept, r)
+					}
+				}
+				d.fileRows[vid] = kept
+			}
+		}
+	}
 	if strings.Contains(sql, "INSERT INTO oauthclients") {
 		if id, ok := args[0].(string); ok {
 			d.clientID = id
@@ -209,14 +356,16 @@ func (r *publishRows) Scan(dest ...any) error {
 // the key's body.
 type publishStore struct {
 	storage.Storage
-	server *httptest.Server
-	keys   map[string]string
+	server    *httptest.Server
+	keys      map[string]string
+	downloads int
 }
 
 func (s *publishStore) PresignedDownload(_ context.Context, key string, _ time.Duration) (storage.PresignedURL, error) {
 	if _, ok := s.keys[key]; !ok {
 		return storage.PresignedURL{}, fmt.Errorf("unknown key %q", key)
 	}
+	s.downloads++
 	return storage.PresignedURL{
 		URL:    s.server.URL + "/bytes?key=" + url.QueryEscape(key),
 		Method: "GET",
@@ -291,6 +440,7 @@ func publishRig(t *testing.T, admit bool) (*appPublisher, *publishDB, *liveApps,
 		live:    live,
 		log:     slog.Default(),
 	}
+	p.cleanupHook = func() {}
 	return p, db, live, appsDir
 }
 

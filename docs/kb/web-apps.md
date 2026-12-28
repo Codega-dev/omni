@@ -91,8 +91,13 @@ to that id, uploads every regular file under `-dir` (nested included) by
 requesting, PUTting and confirming each file, then calls `POST /apps/publish`
 and prints the version id and the reply's `url`.
 
-To roll back, publish again with an earlier build directory, or call
-`POST /apps/publish` with the earlier version id.
+To roll back, publish a kept version again by its id: `POST /apps/publish`
+with the earlier version id makes it live at once, using the copy already
+on disk. A version whose files have been deleted is gone for good —
+publishing it answers 400 — so rebuild it from git and upload it again.
+So a label should name the commit of every repository that went into the
+build: it is the only way back to an older build once its files are
+deleted.
 
 On success, in order: the version's confirmed files are downloaded out of
 the app bucket into a staging directory, each file's bytes checked against
@@ -107,6 +112,37 @@ group's `WebApps` row with the new `live_version_id` and stamps
 
 A failed publish leaves the previous version live: the stage is discarded,
 the transaction never commits, and serving is untouched.
+
+### Keeping old versions' files
+
+A version's files are its `webappfiles` rows and objects in storage, plus
+its staged directory under `OMNI_APPS_DIR/<version_id>`. omni deletes them
+for versions that no longer need them, so old builds do not accumulate
+forever. A version keeps its files when:
+
+- it is the group's live version;
+- it is the previously live one — of the other published versions, the one
+  with the newest `published_at`;
+- it was published and stopped being live less than 24 hours ago; or
+- it was never published and was created less than 24 hours ago.
+
+A group with published versions but no live pointer keeps its two newest
+published ones. Everything else is deleted: each storage object is deleted
+permanently, its `webappfiles` row goes, and the staged directory is
+removed. The `webappversions` row always stays, so the version's history
+survives. The 24 hours count from the replacement — the moment a newer
+version went live — not from the version's own publish, because that is
+when a rollback to it stops being a quick, safe fallback: while a
+replacement is fresh, rolling back is likely; a day later it is a
+rebuild. (`published_at` is re-stamped on every publish, so a version
+that was published again counts from its latest time live.)
+
+Cleanup runs in the background after every successful publish, once after
+the boot restore, and every hour; a publish and a cleanup never overlap.
+A publish whose staged directory is already complete — every file present
+at the size its row says, and no other file — uses that directory and
+downloads nothing. Publishing a version whose files were deleted answers
+400, saying the app has to be built and uploaded again.
 
 ---
 

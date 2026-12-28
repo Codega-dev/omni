@@ -154,6 +154,14 @@ type appPublisher struct {
 	log              *slog.Logger
 	appsDomain       string
 	allowedRedirects string
+	// mu serialises a publish with the cleanup (see appcleanup.go):
+	// a cleanup never deletes a version's files while a publish stages
+	// them, and a publish never stages while a cleanup runs.
+	mu sync.Mutex
+	// cleanupHook, when set, replaces the background cleanup a
+	// successful publish schedules (tests observe it instead of
+	// running a real cleanup).
+	cleanupHook func()
 }
 
 // appFile is one row of a version's file set as the publish route sees
@@ -247,6 +255,8 @@ func appPublishHandler(p *appPublisher) http.Handler {
 // an *appPublishFailure carrying the HTTP status and message, in the refusal
 // order documented on appPublishHandler.
 func (p *appPublisher) publish(ctx context.Context, userID, versionID, requestAddr, source string) (string, string, string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.appsDir == "" {
 		return "", "", "", &appPublishFailure{Status: http.StatusServiceUnavailable, Message: "OMNI_APPS_DIR is not set; publishing is disabled"}
 	}
@@ -295,6 +305,9 @@ func (p *appPublisher) publish(ctx context.Context, userID, versionID, requestAd
 	files, err := queryVersionFiles(ctx, p.db, versionID)
 	if err != nil {
 		return "", "", "", &appPublishFailure{Status: http.StatusInternalServerError, Message: "file lookup failed"}
+	}
+	if len(files) == 0 {
+		return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: "this version's files have been deleted; build the app and upload it again"}
 	}
 	if err := validateVersionFiles(files); err != nil {
 		return "", "", "", &appPublishFailure{Status: http.StatusBadRequest, Message: err.Error()}
@@ -346,6 +359,7 @@ func (p *appPublisher) publish(ctx context.Context, userID, versionID, requestAd
 	if groupApp {
 		replyURL = appOrigin + "/"
 	}
+	p.scheduleCleanup()
 	return versionID, groupID, replyURL, nil
 }
 
@@ -603,6 +617,9 @@ func appPathSafe(p string) bool {
 // ships it, so a fresh server's first publish finds only its parent. The
 // publish route and the boot restore share it.
 func stageVersionFiles(ctx context.Context, appsDir, versionID string, files []appFile, st storage.Storage) (string, error) {
+	if dest := filepath.Join(appsDir, versionID); stagedDirComplete(dest, files) {
+		return dest, nil
+	}
 	if err := os.MkdirAll(appsDir, 0o755); err != nil {
 		return "", err
 	}

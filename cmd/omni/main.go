@@ -1518,8 +1518,11 @@ func main() {
 	// listeners. Until it finishes, "/" serves the OMNI_WEBAPP_DIR
 	// fallback (or 404s when there is none); a failed restore is logged
 	// with the version id and retried on the next boot (see apps.go).
-	go restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger,
-		appHostRegistry, cfg.OAuthRedirectBase)
+	go func() {
+		restoreLiveApp(context.Background(), pool, rootLive, cfg.AppsDir, appStore, obs.Logger,
+			appHostRegistry, cfg.OAuthRedirectBase)
+		webAppPublisher.cleanupLoop(context.Background())
+	}()
 
 	// Optional TLS listener — when TLS_CERT_FILE, TLS_KEY_FILE, and HTTPS_PORT are
 	// all set, a second listener handles external HTTPS traffic. The plain-HTTP

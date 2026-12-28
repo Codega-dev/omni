@@ -85,6 +85,7 @@ func groupAppRig(t *testing.T, handle, domain, origin, allowed, admitPath string
 		appsDomain:       domain,
 		allowedRedirects: allowed,
 	}
+	p.cleanupHook = func() {}
 	return p, db, live, appsDir
 }
 

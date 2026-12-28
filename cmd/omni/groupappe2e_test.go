@@ -295,6 +295,7 @@ func TestGroupAppEndToEnd(t *testing.T) {
 		log:        slog.Default(),
 		appsDomain: appHostDomain,
 	}
+	pub.cleanupHook = func() {}
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO webappfiles(group_id, version_id, path, filename, mime_type, size_bytes, storage_key, confirmed_at)
 		 VALUES ($1::uuid, $2::uuid, 'index.html', 'index.html', 'text/html', $3, 'apps/e2e-v1/index.html', now())`,
