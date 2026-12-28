@@ -82,8 +82,13 @@ var (
 	}
 
 	scratchPortFunc = func() int { return 55432 }
-	scratchDirFunc  = func() string {
-		return filepath.Join(filepath.Dir(cfg.StateFile), "test-restore")
+	// scratchDirFunc puts the scratch cluster beside the data directory
+	// (in the postgres-owned parent of cfg.PgDataDir), not under the
+	// state file's directory: /var/lib/omni-backup is root:omni-app 0750,
+	// which postgres cannot enter, so every scratch step run as postgres
+	// would fail with permission denied there.
+	scratchDirFunc = func() string {
+		return filepath.Join(filepath.Dir(cfg.PgDataDir), "test-restore")
 	}
 
 	// placeTimescaleFunc / newestUsableBackupFunc / pgBackRestRestoreFunc
