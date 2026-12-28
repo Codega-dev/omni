@@ -235,7 +235,7 @@ func TestBackupAlert_OneNoticePerOutage(t *testing.T) {
 			r.resourceType != "backups" || r.scope != "user" || r.resourceID != "" || r.broadcastID == "" {
 			t.Fatalf("bad error row: %+v", r)
 		}
-		if r.body != "The last good backup was taken on 2026-06-20 14:00 UTC. New data is not being backed up." {
+		if r.body != "The newest backup is over 15 minutes old. The last good backup was taken on 2026-06-20 14:00 UTC. New data is not being backed up." {
 			t.Fatalf("body = %q", r.body)
 		}
 	}
@@ -387,5 +387,36 @@ func TestBackupAlert_PublishesInsertedAndUpdated(t *testing.T) {
 	}
 	if !inserted || !updated {
 		t.Fatalf("events = %v, want inserted and updated", f.events)
+	}
+}
+
+func TestBackupAlert_ReasonDiffersByCause(t *testing.T) {
+	now := time.Date(2026, 6, 20, 14, 30, 0, 0, time.UTC)
+	// Stopped change log: wal 16 minutes old, daily dump one minute old.
+	walState := writeState(t, t.TempDir(), `{"lastBackupAt":{"wal":"2026-06-20T14:14:00Z","daily":"2026-06-20T14:29:00Z"}}`)
+	f := &alertFake{users: []string{"u1"}}
+	a := newAlerter(f, walState, now)
+	a.check(context.Background())
+	a.check(context.Background()) // one outage, one notice
+	if len(f.rows) != 1 {
+		t.Fatalf("wal outage rows = %d, want 1", len(f.rows))
+	}
+	if !strings.Contains(f.rows[0].body, "The change log has not been archived for over 15 minutes.") {
+		t.Fatalf("wal notice body = %q", f.rows[0].body)
+	}
+	// Old base backup: wal fresh, base 49 hours old.
+	baseState := writeState(t, t.TempDir(), `{"lastBackupAt":{"wal":"2026-06-20T14:29:00Z","base":"2026-06-18T13:30:00Z"}}`)
+	f2 := &alertFake{users: []string{"u1"}}
+	a2 := newAlerter(f2, baseState, now)
+	a2.check(context.Background())
+	a2.check(context.Background())
+	if len(f2.rows) != 1 {
+		t.Fatalf("base outage rows = %d, want 1", len(f2.rows))
+	}
+	if !strings.Contains(f2.rows[0].body, "The newest full or incremental backup is over 48 hours old.") {
+		t.Fatalf("base notice body = %q", f2.rows[0].body)
+	}
+	if f.rows[0].body == f2.rows[0].body {
+		t.Fatal("wal and base notices have the same body")
 	}
 }
