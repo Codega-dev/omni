@@ -221,9 +221,14 @@ func TestPhysicalRestore_FailureFallsBackToDump(t *testing.T) {
 func TestPhysicalRestore_NewestTimescaleStopsWithExistingMessage(t *testing.T) {
 	h := &physHarness{installed: "2.32.0", backup: usableBackup{Label: "L1", TimescaleDB: "2.32.3"}}
 	dir := setupPhys(t, h)
-	err := physicalRestore(h.backup)
+	backup := &File{FileName: "db/5min/x.dump", UploadTimestamp: 1 << 40}
+	err := restoreIfNeeded(restoreStore{latest: backup}, &localState{})
 	if err == nil || !strings.Contains(err.Error(), "the backup needs TimescaleDB 2.32.3 and this server has 2.32.0: update the TimescaleDB package, then start omni-backup again") {
 		t.Fatalf("err = %v, want the existing newer-TimescaleDB message", err)
+	}
+	// The real start path must stop, not fall back to a dump.
+	if h.dumpRestored {
+		t.Errorf("events %v: dump restored after too-new TimescaleDB", h.events)
 	}
 	if !h.running {
 		t.Error("unit not running after the failure")
@@ -304,6 +309,11 @@ func TestRestoreIfNeeded_InfoStatus1And2GoToDump(t *testing.T) {
 			backup := &File{FileName: "db/5min/x.dump", UploadTimestamp: 1 << 40}
 			if err := restoreIfNeeded(restoreStore{latest: backup}, &localState{}); err != nil || !restored {
 				t.Errorf("status %d: err=%v restored=%v, want dump restore", code, err, restored)
+			}
+			// No dump: blank start.
+			restored = false
+			if err := restoreIfNeeded(restoreStore{}, &localState{}); err != nil || restored {
+				t.Errorf("status %d no dump: err=%v restored=%v, want blank start", code, err, restored)
 			}
 		})
 	}

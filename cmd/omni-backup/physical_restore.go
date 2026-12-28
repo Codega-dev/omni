@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -10,6 +11,11 @@ import (
 	"strings"
 	"time"
 )
+
+// errTimescaleTooNew marks a physical-restore failure that must stop the
+// start, not fall back to the dump: the backup needs a newer TimescaleDB
+// than this server has. tryPgBackRestRestore propagates it.
+var errTimescaleTooNew = errors.New("timescaledb version too new")
 
 // Physical restore into the live data directory. Used only by
 // restoreIfNeeded, on an empty database, before the dump fallback.
@@ -152,7 +158,7 @@ func physicalRestore(b usableBackup) error {
 			return fmt.Errorf("read the installed TimescaleDB version: %w", err)
 		}
 		if newerVersion(b.TimescaleDB, v) {
-			return fmt.Errorf("the backup needs TimescaleDB %s and this server has %s: update the TimescaleDB package, then start omni-backup again", b.TimescaleDB, v)
+			return fmt.Errorf("%w: the backup needs TimescaleDB %s and this server has %s: update the TimescaleDB package, then start omni-backup again", errTimescaleTooNew, b.TimescaleDB, v)
 		}
 		installed = v
 	}

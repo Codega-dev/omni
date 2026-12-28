@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -185,9 +186,10 @@ func restoreIfNeeded(client blobStore, st *localState) error {
 // usable pgBackRest backup. It returns nil when there is no pgBackRest
 // binary, no usable backup (status 1/2), or the physical restore
 // failed — in each case the caller falls back to the newest dump.
-// An error from info (other than "no backup") is returned so the
-// start fails. A failed physical restore has already put the fresh
-// data directory back and started the unit.
+// An error from info (other than "no backup"), and a backup needing a
+// newer TimescaleDB than this server has, is returned so the start
+// fails. A failed physical restore has already put the fresh data
+// directory back and started the unit.
 func tryPgBackRestRestore(st *localState) (bool, error) {
 	if !pgBackRestExists() {
 		return false, nil
@@ -205,6 +207,12 @@ func tryPgBackRestRestore(st *localState) (bool, error) {
 	}
 	log.Printf("restore: physical restore from pgbackrest backup %s", b.Label)
 	if err := physicalRestore(b); err != nil {
+		if errors.Is(err, errTimescaleTooNew) {
+			// The backup needs a newer TimescaleDB than this box has:
+			// stop with the existing message, do not fall back to a
+			// dump that would mask the upgrade needed.
+			return false, err
+		}
 		log.Printf("restore: physical restore failed (%v); falling back to the newest dump", err)
 		return false, nil
 	}
