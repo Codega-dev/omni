@@ -355,6 +355,9 @@ The daemon resolves the `pg_dump` / `psql` / `pg_restore` client binaries from
 | `PATHS_DIR` | Directory of `*.conf` path-lists to back up alongside the DB. | `/etc/omni-backup/paths.d` |
 | `STATE_FILE` | Local backup/restore state. | `/var/lib/omni-backup/state.json` |
 | `BACKUP_SOCK` | Unix socket for on-demand pre-migration backups (`POST /backup`). Mode `0770`; the migrator's user needs group access. Must match the server's `OMNI_BACKUP_SOCK`. | `/var/run/omni-backup.sock` |
+| `PGBACKREST_CONFIG` | pgBackRest config file the agent writes (root:postgres, 0640, key inside). | `/etc/pgbackrest/pgbackrest.conf` |
+| `PGDATA` | PostgreSQL data directory pgBackRest backs up. | `/var/lib/pgsql/18/data` |
+| `PG_UNIT` | systemd unit name for the PostgreSQL server. | `postgresql-18.service` |
 
 ## Migrator backup policy
 

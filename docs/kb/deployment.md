@@ -176,6 +176,7 @@ old distro one, and every part of the packaging assumes it:
 | Client package (`pg_dump`/`psql`/`pg_restore`) | `postgresql18` | `postgresql` |
 | TimescaleDB | `timescaledb-2-postgresql-18`, `timescaledb-2-loader-postgresql-18` (Timescale repo, >= 2.32.0) | source-built 2.17.2 |
 | pgvector | `pgvector_18` (PGDG, >= 0.8.0) | — (the distro 0.6.2 is too old for search) |
+| pgBackRest | `pgbackrest` (PGDG 2.60) — WAL archiving and base backups to B2 over S3 | — |
 | Binaries | `/usr/pgsql-18/bin` | `/usr/bin` |
 | Data dir | `/var/lib/pgsql/18/data` | `/var/lib/pgsql/data` |
 | initdb | `/usr/pgsql-18/bin/postgresql-18-setup initdb` | `postgresql-setup --initdb` |

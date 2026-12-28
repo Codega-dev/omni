@@ -23,6 +23,58 @@ serving.
   agent finds the newest dump across all tiers and creates the database from it
   before the server starts.
 
+## pgBackRest: WAL archiving and base backups
+
+Alongside the logical dump tiers, the agent runs **pgBackRest 2.60** (the
+`omni-backup` RPM requires `pgbackrest`, from the PGDG repository) for
+point-in-time recovery: base backups plus archived WAL to the same B2
+bucket, over the S3 API.
+
+- **Repository:** S3 in the existing bucket at `<prefix>/pgbackrest`,
+  zstd compression, bundles and block incremental on. Retention keeps two
+  full copies with the incrementals that depend on them and the change log
+  (WAL) for them, so the last 7 days are always covered; pgBackRest
+  expires the rest.
+- **Config:** the agent writes pgBackRest's configuration itself at start,
+  after the restore check — stanza `omni`, the existing data directory and
+  socket, the existing B2 key. The file is written atomically, only when
+  it changed, owner `root`, group `postgres`, mode `0640` — the key lives
+  there, never on a command line or in a log. The S3 address and region
+  come from B2's sign-in answer (`s3ApiUrl` / `s3ApiRegion`, API version 3
+  of `b2_authorize_account`), not from a setting.
+- **Archiving:** asynchronous, with a spool directory `postgres` owns.
+  PostgreSQL runs `archive_command` as `postgres`; the agent makes sure
+  `archive_mode = on`, the pgBackRest archive command and
+  `archive_timeout = 300`, restarting the PostgreSQL unit once (logging
+  why first) only when a value needs it. The stanza is created when
+  missing and upgraded when the cluster's identity changed (a box
+  restored from a dump).
+- **Queue limit:** 4 GiB. With the limit, a long B2 outage drops change
+  log instead of filling the disk; the next base backup starts a new
+  usable range.
+- **Base backups:** a full one when none exists or the newest full is 7
+  days old, otherwise an incremental when the newest backup of either
+  kind is 24 hours old. Each carries an annotation `timescaledb` with the
+  installed extension version, which a restore needs. Success sets
+  `lastBackupAt["base"]` in `state.json`; a base backup runs outside
+  `backupMu`, so a schema change never waits for it.
+- **WAL confirmation:** every 5 minutes the agent asks PostgreSQL to
+  finish the current change log segment and checks `pg_stat_archiver`
+  that it, or a later one, was archived. When it was — or when nothing
+  was written since the last confirmation — `lastBackupAt["wal"]`
+  becomes the time the check began. A segment not there within a minute
+  leaves the time alone and is logged.
+- **Hidden versions:** deleting through S3 only hides an object on B2,
+  and hidden versions are still billed. Once a day, after an expire, the
+  agent deletes for good the hidden versions under `<prefix>/pgbackrest/`
+  and nowhere else, listing file versions through the B2 API with paging.
+  A visible version is never deleted by this sweep.
+- **Failure:** any pgBackRest failure is logged and retried with the
+  existing back-off. It never stops the dump tiers, the audit archive or
+  the path backups, and never keeps the agent from signalling READY. A
+  machine without pgBackRest or without the PostgreSQL unit (development)
+  runs as it does today and says so once.
+
 The agent is `Type=notify` and ordered `Before=omni.service`: it signals `READY=1`
 only after the startup restore check completes, so the server never serves against a
 half-restored database.
@@ -119,6 +171,9 @@ its environment. See [Configuration](configuration.md) for the full table.
 | `PGHOST` / `PGUSER` / `PGDATABASE` | dump target | `/var/run/postgresql` / `postgres` / `omni` |
 | `PATHS_DIR` | directory of `*.conf` path-lists to back up alongside the DB | `/etc/omni-backup/paths.d` |
 | `STATE_FILE` | local backup/restore state (`0644`, `0750 root:omni-app` parent so `omni.service` can read it) | `/var/lib/omni-backup/state.json` |
+| `PGBACKREST_CONFIG` | pgBackRest config file the agent writes (root:postgres, 0640) | `/etc/pgbackrest/pgbackrest.conf` |
+| `PGDATA` | PostgreSQL data directory pgBackRest backs up | `/var/lib/pgsql/18/data` |
+| `PG_UNIT` | systemd unit name for the PostgreSQL server | `postgresql-18.service` |
 
 Per-customer isolation: every droplet scopes `B2_PREFIX = backups/<domain>`
 (`omni deploy` sets it; `omni provision` rewrites an unscoped `backups` via
