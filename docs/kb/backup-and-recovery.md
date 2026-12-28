@@ -239,28 +239,32 @@ authoritative record of when each tier last succeeded. The server reads that sam
 file (the two processes share it on disk), so monitoring reflects the dumps actually
 being taken.
 
-**`GET /health/backup`** reads `state.json` and reports whether a fresh dump has
-landed: `200` when the newest dump across all tiers is within **15 minutes** (three
-missed 5-minute cycles — a genuine stall, not jitter), `503` when stale, never run,
-or the state is unreadable. It's the signal to alert on; a `503`, or a climbing `ageSeconds`, means dumps have stalled.
+**`GET /health/backup`** reads `state.json` and reports whether backups are
+fresh. When the state records a `wal` time (the change log is in B2 up to this
+time), freshness is the newer of `wal` and `5min` within **15 minutes** — a
+fresh daily dump does not hide a change log that has stopped. When the state
+records a `base` time (the newest full or incremental copy), backups are also
+stale once `base` is over **48 hours** old. A state with neither keeps the
+original rule: the newest time of any tier within 15 minutes. `200` when
+fresh, `503` when stale, never run, or the state is unreadable. A `503`
+carries `reason`, a short plain sentence naming what is stale; a healthy
+response has no `reason`. A failed test restore is reported as
+`restoreCheckError` when set, but does not make backups stale, since dumps
+continue. It's the signal to alert on; a `503`, or a climbing `ageSeconds`, means backups have stalled.
 
 ```json
 { "healthy": true, "lastBackupAt": "2026-06-20T14:00:31Z",
   "lastBackupTier": "5min", "ageSeconds": 22 }
 ```
 
-Because the endpoint reads the daemon's own state rather than Postgres WAL state, a
-green `/health/backup` means a recent *dump* exists — not merely that WAL archiving
-is alive.
-
 **Stale-backup alerts.** The server itself watches the same file. Once a minute
 (first check five minutes after start, so a fresh box can take its first backup)
-it decides fresh or stale with the same rule as `/health/backup` (15 minutes).
-When backups go stale, every enabled human `system_admin` of the root group
+it decides fresh or stale with the same rule as `/health/backup`. When backups go stale, every enabled human `system_admin` of the root group
 gets a `Backups have stopped` notification (one row per recipient, shared
 `broadcast_id`, `source` = `system`, `resource_type` = `backups`) — once per
-outage: dismissing it or restarting the server does not bring it back. When a
-fresh backup lands, the open error copies are dismissed and the admins get
+outage: dismissing it or restarting the server does not bring it back. The
+notice body uses the same `reason` as the health route, so a stopped change
+log reads differently from a missing base backup. When backups are fresh again, the open error copies are dismissed and the admins get
 `Backups are running again`. A machine with no state file at all (no backup
 agent, e.g. development) stays silent.
 

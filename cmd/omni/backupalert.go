@@ -72,21 +72,21 @@ func (a *backupAlerter) check(ctx context.Context) {
 		a.log.Warn("backup alert: state file stat", "err", err)
 		return
 	}
-	_, newest, ok, stale, err := evaluateBackup(a.stateFile, a.now())
+	result, err := evaluateBackupResult(a.stateFile, a.now())
 	if err != nil {
 		a.log.Warn("backup alert: evaluate", "err", err)
 	}
-	if stale {
-		if ok || err != nil {
+	if result.stale {
+		if result.ok || err != nil {
 			// ok means we know the last success; err means we cannot tell
 			// (unreadable file) and there is nothing fresher to quote.
-			a.alertStale(ctx, newest, ok, err != nil)
+			a.alertStale(ctx, result.newest, result.ok, err != nil, result.reason)
 		} else {
-			a.alertStale(ctx, time.Time{}, false, false)
+			a.alertStale(ctx, time.Time{}, false, false, "")
 		}
 		return
 	}
-	a.alertFresh(ctx, newest)
+	a.alertFresh(ctx, result.newest)
 }
 
 func (a *backupAlerter) recipients(ctx context.Context) ([]string, error) {
@@ -135,7 +135,7 @@ func (a *backupAlerter) latestNotice(ctx context.Context, severity string) (time
 	return *ts, true, nil
 }
 
-func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known bool, unreadable bool) {
+func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known bool, unreadable bool, reason string) {
 	var lastErr time.Time
 	var hasErr bool
 	if t, found, err := a.latestNotice(ctx, "error"); err != nil {
@@ -164,7 +164,13 @@ func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known 
 	}
 	title := backupErrorTitle
 	body := backupErrorBodyNone
-	if known && !unreadable {
+	if reason != "" {
+		// Same sentence the health route reports, so the notice and
+		// the route tell the same story (a stopped change log vs. an
+		// old base backup vs. a missing dump).
+		body = fmt.Sprintf("%s The last good backup was taken on %s UTC. New data is not being backed up.",
+			reason, newest.UTC().Format("2006-01-02 15:04"))
+	} else if known && !unreadable {
 		body = fmt.Sprintf("The last good backup was taken on %s UTC. New data is not being backed up.",
 			newest.UTC().Format("2006-01-02 15:04"))
 	}

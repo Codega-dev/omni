@@ -14,22 +14,30 @@ import (
 // fifteen minutes is three missed cycles — a genuine stall, not jitter.
 const backupStaleAfter = 15 * time.Minute
 
+// baseBackupStaleAfter is how long since the newest full or incremental
+// (pgBackRest) base backup before backups report stale, whatever the
+// change-log (wal) or dump tiers say. Base backups are far less frequent
+// than dumps, so the window is two days.
+const baseBackupStaleAfter = 48 * time.Hour
+
 // defaultBackupStateFile mirrors omni-backup's STATE_FILE default. The backup
 // daemon writes its progress there; the server only reads it, so the two
 // processes agree on backup freshness through that one shared file.
 const defaultBackupStateFile = "/var/lib/omni-backup/state.json"
 
 // backupState is the slice of omni-backup's state.json that /health/backup
-// needs: the per-GFS-tier last-success timestamps (RFC3339).
+// needs: the per-GFS-tier last-success timestamps (RFC3339) plus the last
+// test-restore failure, if any.
 type backupState struct {
-	LastBackupAt map[string]string `json:"lastBackupAt"`
+	LastBackupAt    map[string]string `json:"lastBackupAt"`
+	RestoreCheckErr string            `json:"restoreCheckError,omitempty"`
 }
 
 // backupHealthHandler reports whether the omni-backup daemon is producing fresh
 // dumps. It reads the daemon's state file — the authoritative record of when
 // each tier last succeeded — rather than Postgres WAL state, so it tracks the
-// backup mechanism actually in use. 200 when the newest dump across all tiers is
-// within backupStaleAfter; 503 when stale, never run, or the state is
+// backup mechanism actually in use. 200 when backups are fresh by
+// evaluateBackup's rule; 503 when stale, never run, or the state is
 // unreadable. stateFile == "" falls back to the daemon's default path.
 func backupHealthHandler(stateFile string) http.HandlerFunc {
 	if stateFile == "" {
@@ -39,25 +47,30 @@ func backupHealthHandler(stateFile string) http.HandlerFunc {
 		resp := map[string]any{}
 		code := http.StatusOK
 
-		tier, newest, ok, stale, err := evaluateBackup(stateFile, time.Now())
+		result, err := evaluateBackupResult(stateFile, time.Now())
 		switch {
 		case err != nil:
 			resp["healthy"] = false
 			resp["error"] = err.Error()
 			code = http.StatusServiceUnavailable
-		case !ok:
+		case !result.ok:
 			resp["healthy"] = false
 			resp["error"] = "no backup has completed yet"
 			code = http.StatusServiceUnavailable
 		default:
-			age := time.Since(newest)
-			healthy := !stale
+			healthy := !result.stale
 			resp["healthy"] = healthy
-			resp["lastBackupAt"] = newest.UTC().Format(time.RFC3339)
-			resp["lastBackupTier"] = tier
-			resp["ageSeconds"] = int(age.Seconds())
+			resp["lastBackupAt"] = result.newest.UTC().Format(time.RFC3339)
+			resp["lastBackupTier"] = result.tier
+			resp["ageSeconds"] = int(result.newestAge.Seconds())
+			if result.restoreCheckErr != "" {
+				resp["restoreCheckError"] = result.restoreCheckErr
+			}
 			if !healthy {
 				code = http.StatusServiceUnavailable
+				if result.reason != "" {
+					resp["reason"] = result.reason
+				}
 			}
 		}
 		// The deploy scripts poll this from outside and read only the
@@ -95,41 +108,94 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// backupResult is the one freshness decision's outcome.
+type backupResult struct {
+	tier            string
+	newest          time.Time
+	newestAge       time.Duration
+	ok              bool
+	stale           bool
+	reason          string
+	restoreCheckErr string
+}
+
 // evaluateBackup is the one freshness decision: it reads the state file and
-// reports whether backups are stale (newest older than backupStaleAfter, no
-// successful backup known, or the file cannot be read). Both
-// backupHealthHandler and the backup alert loop call it, so the route and
-// the notices never disagree. A missing file is not an error: it means the
-// daemon has not taken its first dump (or is not running), which is "never
-// run" (ok=false), not stale-by-read-error. Callers that must distinguish
-// "no agent at all" from "stale" check file existence themselves.
+// reports whether backups are stale. Both backupHealthHandler and the backup
+// alert loop call it, so the route and the notices never disagree. A missing
+// file is not an error: it means the daemon has not taken its first dump (or
+// is not running), which is "never run" (ok=false), not stale-by-read-error.
+// Callers that must distinguish "no agent at all" from "stale" check file
+// existence themselves.
+//
+// When the state records a wal time (the change log is in B2 up to this
+// time), freshness is the newer of wal and 5min within backupStaleAfter,
+// whatever the other tiers say: a fresh daily dump must not hide a change
+// log that has stopped. When the state records a base time (the newest full
+// or incremental copy), backups are also stale once base is over
+// baseBackupStaleAfter old. A state with neither keeps the original rule:
+// the newest time of any tier within backupStaleAfter.
 func evaluateBackup(stateFile string, now time.Time) (tier string, newest time.Time, ok, stale bool, err error) {
-	tier, newest, ok, err = newestBackup(stateFile)
+	result, err := evaluateBackupResult(stateFile, now)
 	if err != nil {
 		return "", time.Time{}, false, true, err
 	}
-	if !ok {
+	if !result.ok {
 		return "", time.Time{}, false, true, nil
 	}
-	return tier, newest, true, now.Sub(newest) > backupStaleAfter, nil
+	return result.tier, result.newest, true, result.stale, nil
 }
 
-// newestBackup returns the most recent per-tier backup timestamp from the
-// daemon's state file. ok is false when no tier carries a valid timestamp. A
-// missing state file is not an error — it means the daemon hasn't taken its
-// first dump (or isn't running), which surfaces as "never run", not a 500.
-func newestBackup(stateFile string) (tier string, newest time.Time, ok bool, err error) {
-	data, rerr := os.ReadFile(stateFile)
-	if os.IsNotExist(rerr) {
-		return "", time.Time{}, false, nil
+// evaluateBackupResult is evaluateBackup's full form: it also carries the
+// reason a stale state is stale and the last test-restore failure, if any.
+func evaluateBackupResult(stateFile string, now time.Time) (backupResult, error) {
+	st, err := loadBackupState(stateFile)
+	if err != nil {
+		return backupResult{stale: true}, err
 	}
-	if rerr != nil {
-		return "", time.Time{}, false, rerr
+	tier, newest, ok := newestFromState(st)
+	if !ok {
+		return backupResult{stale: true, restoreCheckErr: st.RestoreCheckErr}, nil
 	}
-	var st backupState
-	if jerr := json.Unmarshal(data, &st); jerr != nil {
-		return "", time.Time{}, false, jerr
+	age := now.Sub(newest)
+	res := backupResult{
+		tier:            tier,
+		newest:          newest,
+		newestAge:       age,
+		ok:              true,
+		restoreCheckErr: st.RestoreCheckErr,
 	}
+	if wal, hasWal := parseTierTime(st.LastBackupAt["wal"]); hasWal {
+		// The newer of wal and 5min decides; other tiers are ignored
+		// for freshness (but still reported as newest for display).
+		freshest := wal
+		if five, hasFive := parseTierTime(st.LastBackupAt["5min"]); hasFive && five.After(wal) {
+			freshest = five
+		}
+		if now.Sub(freshest) > backupStaleAfter {
+			res.stale = true
+			res.reason = "The change log has not been archived for over 15 minutes."
+		}
+	} else if age > backupStaleAfter {
+		res.stale = true
+		res.reason = "The newest backup is over 15 minutes old."
+	}
+	// An old base backup is stale even when wal or dumps are fresh.
+	if base, hasBase := parseTierTime(st.LastBackupAt["base"]); hasBase && now.Sub(base) > baseBackupStaleAfter {
+		res.stale = true
+		res.reason = "The newest full or incremental backup is over 48 hours old."
+	}
+	return res, nil
+}
+
+// parseTierTime parses a per-tier timestamp; ok is false when the tier is
+// missing or its timestamp does not parse.
+func parseTierTime(ts string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, ts)
+	return t, err == nil
+}
+
+// newestFromState returns the most recent per-tier timestamp in the state.
+func newestFromState(st *backupState) (tier string, newest time.Time, ok bool) {
 	for name, ts := range st.LastBackupAt {
 		t, perr := time.Parse(time.RFC3339, ts)
 		if perr != nil {
@@ -139,5 +205,36 @@ func newestBackup(stateFile string) (tier string, newest time.Time, ok bool, err
 			newest, tier, ok = t, name, true
 		}
 	}
+	return tier, newest, ok
+}
+
+// loadBackupState reads and parses the state file. A missing file is not an
+// error: it means the daemon has not taken its first dump (or is not
+// running), which surfaces as "never run", not a 500.
+func loadBackupState(stateFile string) (*backupState, error) {
+	data, rerr := os.ReadFile(stateFile)
+	if os.IsNotExist(rerr) {
+		return &backupState{}, nil
+	}
+	if rerr != nil {
+		return nil, rerr
+	}
+	var st backupState
+	if jerr := json.Unmarshal(data, &st); jerr != nil {
+		return nil, jerr
+	}
+	return &st, nil
+}
+
+// newestBackup returns the most recent per-tier backup timestamp from the
+// daemon's state file. ok is false when no tier carries a valid timestamp. A
+// missing state file is not an error — it means the daemon hasn't taken its
+// first dump (or isn't running), which surfaces as "never run", not a 500.
+func newestBackup(stateFile string) (tier string, newest time.Time, ok bool, err error) {
+	st, err := loadBackupState(stateFile)
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	tier, newest, ok = newestFromState(st)
 	return tier, newest, ok, nil
 }
