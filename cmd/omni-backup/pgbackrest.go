@@ -126,10 +126,6 @@ func pgBackRestSpoolDirOwned() error {
 		return err
 	}
 	if u, err := user.Lookup("postgres"); err == nil {
-		if uid, err := user.LookupId(u.Uid); err == nil {
-			_ = uid
-		}
-		// chown via os.Chown needs numeric ids; look them up.
 		if uid, err1 := strconv.Atoi(u.Uid); err1 == nil {
 			if gid, err2 := strconv.Atoi(u.Gid); err2 == nil {
 				if err := os.Chown(dir, uid, gid); err != nil {
@@ -161,11 +157,19 @@ func pgBackRestDisabled() {
 	})
 }
 
+// pgBackRestB2 is the slice of the B2 client pgBackRest setup needs:
+// sign in requesting the S3 address, then read it. *b2.Client
+// satisfies it; tests substitute a fake.
+type pgBackRestB2 interface {
+	AuthorizeS3() error
+	S3Endpoint() (string, string)
+}
+
 // pgBackRestSetup writes the config, ensures the spool directory, creates
 // or upgrades the stanza, and ensures PostgreSQL has archiving on. It is
 // called after the restore check, before READY, and is best-effort: a
 // failure logs and the agent continues.
-func pgBackRestSetup(client *b2.Client) {
+func pgBackRestSetup(client pgBackRestB2) {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
 		return
@@ -319,7 +323,11 @@ var (
 		if err != nil {
 			return "", err
 		}
-		return strings.Fields(strings.TrimSpace(string(out)))[0], nil
+		f := strings.Fields(strings.TrimSpace(string(out)))
+		if len(f) == 0 {
+			return "", fmt.Errorf("pg_switch_wal: no segment in output")
+		}
+		return f[0], nil
 	}
 	walArchivedFunc = func() (string, error) {
 		out, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-At", "-c",
@@ -367,11 +375,10 @@ func pgBackRestWALCheck(st *localState, now time.Time) {
 			st.LastBackupAt["wal"] = start.UTC().Format(time.RFC3339)
 			return
 		}
-		if !now.Before(deadline) {
+		if !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(walPollInterval)
-		now = now.Add(walPollInterval)
 	}
 	log.Printf("pgbackrest: WAL segment %s not archived within %s; lastBackupAt[wal] unchanged", switched, walDeadline)
 }
