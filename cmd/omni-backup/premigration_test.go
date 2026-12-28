@@ -57,7 +57,11 @@ func (f *fakeStore) List(prefix string) ([]File, error) {
 			out = append(out, File{FileName: k, UploadTimestamp: time.Now().UnixMilli()})
 		}
 	}
-	out = append(out, f.listFiles...)
+	for _, f := range f.listFiles {
+		if strings.HasPrefix(f.FileName, prefix) {
+			out = append(out, f)
+		}
+	}
 	return out, nil
 }
 
@@ -168,6 +172,7 @@ func TestPreMigrationBackup_UploadFailure(t *testing.T) {
 }
 
 func TestPrunePreMigration_KeepsRecentDropsOld(t *testing.T) {
+	withCfg(t, func(c *Config) { c.B2Prefix = "backups" })
 	store := newFakeStore()
 	now := time.Now()
 	old := File{FileName: "backups/db/pre-migration/2020-01-01T0000.dump", UploadTimestamp: now.Add(-400 * 24 * time.Hour).UnixMilli()}

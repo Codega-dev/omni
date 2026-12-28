@@ -19,8 +19,14 @@ import (
 // stored copy of its own (an older build skipped its upload as identical
 // to another tier's) and is due now, whatever its interval says.
 func backupPass(client blobStore, st *localState, backoff *backupBackoff, now time.Time) {
+	proven := backupsProven(st, now)
 	var due []tier
+	var paused []tier
 	for _, t := range gfsTiers {
+		if proven && (t.name == "5min" || t.name == "hourly") {
+			paused = append(paused, t)
+			continue
+		}
 		last, hasTime := st.LastBackupAt[t.name]
 		if hasTime && st.LastBackupKey[t.name] == "" {
 			due = append(due, t)
@@ -28,6 +34,12 @@ func backupPass(client blobStore, st *localState, backoff *backupBackoff, now ti
 		}
 		if shouldRun(t, last, now) {
 			due = append(due, t)
+		}
+	}
+	// A paused tier still prunes, keeping its newest object.
+	for _, t := range paused {
+		if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil {
+			log.Printf("prune/%s: %v", t.name, err)
 		}
 	}
 	if len(due) == 0 || !backoff.allowed(now) {

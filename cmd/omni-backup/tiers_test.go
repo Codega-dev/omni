@@ -169,9 +169,9 @@ func TestPruneDBTier_KeepsNewest(t *testing.T) {
 	// Expired plus a newer expired object: delete all but newest.
 	store = newFakeStore()
 	store.listFiles = []File{
-		{FileName: "a.dump", UploadTimestamp: now.Add(-30 * 24 * time.Hour).UnixMilli()},
-		{FileName: "b.dump", UploadTimestamp: now.Add(-20 * 24 * time.Hour).UnixMilli()},
-		{FileName: "c.dump", UploadTimestamp: now.Add(-10 * 24 * time.Hour).UnixMilli()},
+		{FileName: "backups/db/daily/a.dump", UploadTimestamp: now.Add(-30 * 24 * time.Hour).UnixMilli()},
+		{FileName: "backups/db/daily/b.dump", UploadTimestamp: now.Add(-20 * 24 * time.Hour).UnixMilli()},
+		{FileName: "backups/db/daily/c.dump", UploadTimestamp: now.Add(-10 * 24 * time.Hour).UnixMilli()},
 	}
 	if err := pruneDBTier(store, tier{name: "daily", maxAge: 7 * 24 * time.Hour}, "backups/db/daily/", now); err != nil {
 		t.Fatal(err)
@@ -187,14 +187,14 @@ func TestPruneDBTier_KeepsNewest(t *testing.T) {
 	// Non-expired newest + expired older.
 	store = newFakeStore()
 	store.listFiles = []File{
-		{FileName: "a.dump", UploadTimestamp: now.Add(-30 * 24 * time.Hour).UnixMilli()},
-		{FileName: "c.dump", UploadTimestamp: now.Add(-time.Hour).UnixMilli()},
+		{FileName: "backups/db/daily/a.dump", UploadTimestamp: now.Add(-30 * 24 * time.Hour).UnixMilli()},
+		{FileName: "backups/db/daily/c.dump", UploadTimestamp: now.Add(-time.Hour).UnixMilli()},
 	}
 	if err := pruneDBTier(store, tier{name: "daily", maxAge: 7 * 24 * time.Hour}, "backups/db/daily/", now); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.deleted) != 1 || store.deleted[0] != "a.dump" {
-		t.Errorf("deleted %v, want [a.dump]", store.deleted)
+	if len(store.deleted) != 1 || store.deleted[0] != "backups/db/daily/a.dump" {
+		t.Errorf("deleted %v, want [backups/db/daily/a.dump]", store.deleted)
 	}
 }
 

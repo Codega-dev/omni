@@ -43,6 +43,13 @@ type localState struct {
 	// every applied schema names the exact artifact covering it.
 	// Nil until the first triggered backup.
 	PreMigration *PreMigrationRecord `json:"preMigration,omitempty"`
+	// RestoreCheckedAt is when the last test restore passed (RFC3339);
+	// RestoreCheckError is the last test-restore failure's message and
+	// RestoreCheckFailedAt its time (RFC3339). A pass clears the error
+	// and its time; a failure clears RestoreCheckedAt.
+	RestoreCheckedAt     string `json:"restoreCheckedAt,omitempty"`
+	RestoreCheckError    string `json:"restoreCheckError,omitempty"`
+	RestoreCheckFailedAt string `json:"restoreCheckFailedAt,omitempty"`
 }
 
 // PreMigrationRecord is one on-demand pre-migration backup.
