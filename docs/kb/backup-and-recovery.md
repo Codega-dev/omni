@@ -10,8 +10,10 @@ serving.
 ## Strategy
 
 - **Tool:** `omni-backup`, a Go daemon in this repo (`cmd/omni-backup`). It talks to
-  the **Backblaze B2 native API** directly over HTTP — not WAL-G, not WAL archiving.
-- **Method:** logical dumps. `pg_dump -Fc --compress=zstd:3` of the whole database.
+  the **Backblaze B2 native API** directly over HTTP for dump tiers, and to
+  **pgBackRest** (over the S3 API) for the change log (WAL) and base backups.
+- **Method:** logical dumps. `pg_dump -Fc --compress=zstd:3` of the whole database,
+  plus pgBackRest base backups with archived WAL for point-in-time recovery.
 - **Binaries:** `pg_dump`, `psql` and `pg_restore` resolve from
   `/usr/pgsql-18/bin` (PGDG PostgreSQL 18) when present, else from `$PATH`.
   A dump from an older client against the 18 server fails, so the PGDG client
@@ -114,6 +116,30 @@ the newest object of a tier, whatever its age.
 With the `5min` tier, the worst-case data loss (recovery-point objective) is roughly
 five minutes.
 
+## Test restore and the proven rule
+
+The agent periodically **tests** that a pgBackRest backup can actually come
+back. When pgBackRest is present, a usable base backup exists for the live
+server's PostgreSQL major version, and no test restore has passed in the last
+30 days, the agent restores the newest usable backup (`--set=<label>`) into a
+scratch directory under its state area, owned by `postgres` (mode `0700`),
+with archiving off, starts it on a separate port and socket directory, and
+checks that recovery finished, the last replayed change-log time is within
+15 minutes of the last WAL confirmation, and every table in `public` of the
+live database is present. A failed test restore is retried only once its
+failure is at least 24 hours old. The scratch server is always stopped and
+the directory removed; the live cluster is never touched. With no pgBackRest
+or no usable base backup, nothing is recorded.
+
+The **proven rule** is the safety net for the frequent dump tiers. Backups
+are *proven* only when a test restore passed within 35 days **and** the
+change log was confirmed within 15 minutes. While proven, the `5min` and
+`hourly` dump tiers pause — they still prune (keeping their newest object),
+but take no new dumps — because pgBackRest's base backups and archived WAL
+already cover those intervals. As soon as either condition lapses, the tiers
+resume. Daily, weekly, monthly, yearly and pre-migration dumps are
+unaffected. Anything missing or unparseable counts as not proven.
+
 ## Pre-migration backups
 
 Schema migrations take their own backup first. The agent listens on a
@@ -159,10 +185,11 @@ skipped as identical to another tier's gets its own stored copy.
 Concurrency is a mutex shared with the ticker loop: a trigger
 arriving mid-tier-backup waits, and vice versa. State writes are
 tmp-file + rename, so a crash can never leave a half-written
-`state.json` behind. Every backup this daemon takes is a full dump —
-there is no incremental path — so the pre-migration guarantee is
-structural: the only question is *which* full backup covers a given
-migration, and the recorded key answers it.
+`state.json` behind. Every dump this daemon takes is a full `pg_dump`; pgBackRest base
+backups are full or incremental, and the change log (WAL) is archived
+continuously, so point-in-time recovery is available. The pre-migration
+guarantee is structural: the only question is *which* full backup covers
+a given migration, and the recorded key answers it.
 
 ## Configuration
 
@@ -268,18 +295,64 @@ boxes on one backup folder overwrite each other.
 ### Restoring to a point in time
 
 Logical dumps restore to the moment each was *taken*, not to an arbitrary instant —
-the granularity is the tier interval (down to ~5 minutes for recent data). To recover
-to just before a bad change, restore the dump from the appropriate tier whose
-timestamp precedes it:
+the granularity is the tier interval (down to ~5 minutes for recent data). For an
+arbitrary instant, pgBackRest restores the newest base backup and replays archived
+WAL to a target time.
 
-1. List the dumps in B2 under `<prefix>/db/<tier>/` and pick the one just before the
-   incident.
-2. Download it and `pg_restore -d <db> --no-owner --no-acl` into a target database —
-   a scratch database on a spare name if you only need a few rows.
-3. For a full rollback, restore over `omni` (drop/create/restore, as the agent does);
-   for a partial recovery, `pg_dump`/`COPY` the wanted rows out of the scratch
-   database and apply them to the live one by hand. Do **not** overwrite the live
-   database to recover a single row.
+#### Into a scratch directory (a few rows out)
+
+Run everything as `postgres` (pgBackRest, `pg_ctl` and `psql` refuse root):
+
+```sh
+runuser -u postgres -- mkdir -p /var/lib/pgsql/18/scratch
+runuser -u postgres -- pgbackrest --config=/etc/pgbackrest/pgbackrest.conf \
+  --stanza=omni --pg1-path=/var/lib/pgsql/18/scratch \
+  --type=time --target='2026-12-28 10:00:00' --target-action=promote \
+  --archive-mode=off restore
+```
+
+Place the TimescaleDB files the backup was taken with (the agent's
+`placeTimescale`, or download the matching `timescaledb-2-postgresql-18`
+package and install its `.so`/`.sql` files beside the installed ones),
+then start the scratch server on its own port and socket directory, with
+archiving off:
+
+```sh
+runuser -u postgres -- /usr/pgsql-18/bin/pg_ctl -D /var/lib/pgsql/18/scratch \
+  -o "-p 55432 -k /var/lib/pgsql/18/scratch -c listen_addresses='' -c archive_mode=off" \
+  -l /var/lib/pgsql/18/scratch/log start
+```
+
+Copy rows out, then stop and remove the scratch directory:
+
+```sh
+runuser -u postgres -- /usr/pgsql-18/bin/pg_dump -h /var/lib/pgsql/18/scratch -p 55432 \
+  -U postgres -t public.<table> omni
+# or: runuser -u postgres -- psql -h /var/lib/pgsql/18/scratch -p 55432 -U postgres -d omni \
+#       -c "COPY public.<table> TO STDOUT"
+runuser -u postgres -- /usr/pgsql-18/bin/pg_ctl -D /var/lib/pgsql/18/scratch stop
+```
+
+Do **not** overwrite the live database to recover a single row.
+
+#### Over the live database
+
+Stop the unit, move the data directory aside, restore with
+`--type=time --target-action=promote` into the data directory, then start
+and update the extension:
+
+```sh
+systemctl stop postgresql-18
+mv /var/lib/pgsql/18/data /var/lib/pgsql/18/data.bak
+runuser -u postgres -- pgbackrest --config=/etc/pgbackrest/pgbackrest.conf \
+  --stanza=omni --pg1-path=/var/lib/pgsql/18/data \
+  --type=time --target='2026-12-28 10:00:00' --target-action=promote restore
+systemctl start postgresql-18
+runuser -u postgres -- /usr/pgsql-18/bin/psql -U postgres -d omni \
+  -c 'ALTER EXTENSION timescaledb UPDATE'
+```
+
+For how a new server restores itself, see [Deployment](deployment.md).
 
 ### Verifying restorability
 
@@ -287,7 +360,8 @@ The strongest guarantee that backups are good is that the deploy path restores f
 them on every box replacement: the agent's startup restore (`Type=notify`, before
 `omni.service`) re-creates the database from the newest dump and only signals `READY=1`
 if that succeeds — so a corrupt or unreadable dump fails the deploy loudly, before the
-server ever serves. Treat a failed `omni-backup` unit, a `503` from `/health/backup`
+server ever serves. The periodic test restore (above) proves the pgBackRest path the
+same way, without a deploy. Treat a failed `omni-backup` unit, a `503` from `/health/backup`
 (which now reflects real dump freshness), or a deploy that won't come up as an
 incident.
 
