@@ -78,6 +78,23 @@ var (
 	pgBackRestSpoolDir = func() string { return filepath.Join(cfg.PgDataDir, "..", "pgbackrest-spool") }
 	// pgBackRestLogDir is where pgBackRest writes its logs (as postgres).
 	pgBackRestLogDir = func() string { return filepath.Join(cfg.PgDataDir, "..", "pgbackrest-log") }
+
+	// postgresUserFunc looks up the postgres account. A variable so tests
+	// can make the lookup fail; callers must treat a lookup error as fatal
+	// rather than silently carrying on with the wrong ownership.
+	postgresUserFunc = func() (*user.User, error) { return user.Lookup("postgres") }
+	// chownFunc changes ownership. When not root, chown to any uid/gid
+	// other than the caller's own fails, so a non-root caller (dev
+	// workstations, tests) skips it: the caller created the file as
+	// itself, and the ownership is already as good as it can be. When
+	// root — the agent's production mode — the chown is required, and an
+	// error is returned to the caller, never discarded.
+	chownFunc = func(path string, uid, gid int) error {
+		if os.Geteuid() != 0 {
+			return nil
+		}
+		return os.Chown(path, uid, gid)
+	}
 )
 
 // pgBackRestConfig renders pgBackRest's configuration: stanza omni, S3
@@ -270,13 +287,19 @@ func writePgBackRestConfig(content string) error {
 	if err := os.Chmod(tmp, 0o640); err != nil {
 		return err
 	}
-	if u, err := user.Lookup("postgres"); err == nil {
-		if uid, err1 := strconv.Atoi(u.Uid); err1 == nil {
-			if gid, err2 := strconv.Atoi(u.Gid); err2 == nil {
-				_ = os.Chown(tmp, 0, gid) // owner root, group postgres
-				_ = uid
-			}
-		}
+	u, err := postgresUserFunc()
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("lookup postgres user: %w", err)
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("postgres gid %q: %w", u.Gid, err)
+	}
+	if err := chownFunc(tmp, 0, gid); err != nil { // owner root, group postgres
+		os.Remove(tmp)
+		return fmt.Errorf("chown %s: %w", tmp, err)
 	}
 	return os.Rename(tmp, path)
 }

@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -228,14 +227,29 @@ func runTestRestore(st *localState, now time.Time) (ran bool, err error) {
 	if err := os.MkdirAll(scratch, 0700); err != nil {
 		return true, fmt.Errorf("create scratch: %w", err)
 	}
-	if u, err := user.Lookup("postgres"); err == nil {
-		if uid, e1 := strconv.Atoi(u.Uid); e1 == nil {
-			if gid, e2 := strconv.Atoi(u.Gid); e2 == nil {
-				_ = os.Chown(scratch, uid, gid)
-			}
-		}
+	u, err := postgresUserFunc()
+	if err != nil {
+		os.RemoveAll(scratch)
+		return true, fmt.Errorf("lookup postgres user: %w", err)
 	}
-	_ = os.Chmod(scratch, 0700)
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		os.RemoveAll(scratch)
+		return true, fmt.Errorf("postgres uid %q: %w", u.Uid, err)
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		os.RemoveAll(scratch)
+		return true, fmt.Errorf("postgres gid %q: %w", u.Gid, err)
+	}
+	if err := chownFunc(scratch, uid, gid); err != nil {
+		os.RemoveAll(scratch)
+		return true, fmt.Errorf("chown scratch: %w", err)
+	}
+	if err := os.Chmod(scratch, 0700); err != nil {
+		os.RemoveAll(scratch)
+		return true, fmt.Errorf("chmod scratch: %w", err)
+	}
 
 	if err := pgBackRestRestoreFunc(b.Label, scratch); err != nil {
 		os.RemoveAll(scratch)
