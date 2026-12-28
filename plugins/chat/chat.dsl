@@ -11,23 +11,6 @@
 # assistant's ChatMessages row in place, and @personal delivers that row's
 # events to its owner only. The client refetches the row on each event.
 #
-# Beside the row, the worker publishes stream deltas on chat.<session_id>:
-# chunk envelopes {stream_id, seq, delta, done:false} on the same throttle
-# as the row rewrites, then a terminal {stream_id, seq, done:true}
-# envelope. Every envelope is addressed to the session owner (publish
-# recipientID), so the live text rides an ephemeral channel that can be
-# addressed to one person, while the row stays the transcript truth.
-
-# One ephemeral channel per chat session: the worker's live deltas for a
-# session's streaming turn. Granted access: publishing needs a write grant
-# on channel:chat.* (the fragment's approval grants the plugin its own),
-# and subscribing needs a subscribe grant (the chat_user role template
-# carries it). Per-envelope addressing (recipientID) narrows each event to
-# the session owner's subscriptions.
-channel chat.* "Live stream deltas for one chat session's turn" {
-  access granted
-}
-#
 # A plugin calls omni as itself and bypasses @personal, so every handler
 # checks that the session belongs to the caller and stamps user_id itself
 # on every row it writes. A client writes attachments on its own user rows

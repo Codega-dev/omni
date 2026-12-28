@@ -48,4 +48,3 @@ subscribe ticketcommentturns
 read ticketattachments
 write ticketattachments
 subscribe ticketattachments
-subscribe channel:chat.*

@@ -4,8 +4,8 @@
 # of who may do which (see docs/kb/subscriptions-and-events.md). A channel
 # no block declares is refused on both ends.
 #
-# Plugins declare their own channels in their schema fragments (chat.*,
-# git.changed, doc.wiki.*); garnish is a human client with no fragment, so the
+# Plugins declare their own channels in their schema fragments
+# (git.changed, doc.wiki.*); garnish is a human client with no fragment, so the
 # channel its collaborative editor rides on is configured here.
 #
 # The events of a session carry the text people are typing, and whoever may

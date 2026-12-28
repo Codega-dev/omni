@@ -101,28 +101,16 @@ func TestFragmentHasAttachmentAndTabColumns(t *testing.T) {
 	}
 }
 
-// TestVocabulary_DeclaresChatChannel pins the stream-delta channel
-// family: chat.* with granted access, so the worker's addressed chunk
-// publishes and the chat_user subscribes authorize under the channel
-// grants.
-func TestVocabulary_DeclaresChatChannel(t *testing.T) {
+// TestVocabulary_DeclaresNoChannel: a turn's live text reaches a client
+// through the comment's turn row, so the fragment declares no channel and
+// the plugin and its role template need no channel grant.
+func TestVocabulary_DeclaresNoChannel(t *testing.T) {
 	src := "table Users {\n  id uuid pk\n}\n" + vocabulary
 	schema, err := parser.Parse("chat.dsl", []byte(src))
 	if err != nil {
 		t.Fatalf("parse chat.dsl: %v", err)
 	}
 	for _, c := range schema.Channels {
-		if c.Name != "chat.*" {
-			t.Errorf("channel %q declared, want only the chat.* family", c.Name)
-			continue
-		}
-		if c.Access != ir.ChannelGranted {
-			t.Errorf("chat.* access = %q, want granted", c.Access)
-		}
-		if c.Description == "" {
-			t.Error("chat.* has no description")
-		}
-		return
+		t.Errorf("channel %q declared, want none", c.Name)
 	}
-	t.Error("chat.* not declared")
 }

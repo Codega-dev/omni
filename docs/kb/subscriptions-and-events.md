@@ -179,8 +179,8 @@ by prefix (`chat.*`), and its `access` line says who may use it:
 The grant resource is the declared name, pattern included (`channel:chat.*`), so
 one grant covers the family. Plugins declare their channels in their schema
 fragment and are granted both actions on approval; a human role gets its grants
-through the rule editor or a plugin's role template (the chat plugin's
-`chat_user` carries `subscribe channel:chat.*`). See
+through the rule editor or a plugin's role template (the wiki plugin's
+templates carry `subscribe channel:wiki.changed`). See
 [Schema DSL](schema-dsl.md#channel-blocks) for the block grammar.
 
 When several declared names fit, the longest decides alone: with `doc.*` and
