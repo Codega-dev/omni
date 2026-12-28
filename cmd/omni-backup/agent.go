@@ -77,11 +77,14 @@ func runAgent() error {
 	// on-demand socket path never consults it.
 	backoff := &backupBackoff{}
 	runBackupPass := func(now time.Time) {
-		// pgBackRest WAL checks and base backups run outside backupMu:
-		// a base backup must not hold backupMu in a way that makes a
-		// schema change wait for it. Only the state updates below are
-		// serialized.
-		pgBackRestSchedule(st, now, backoff)
+		// pgBackRest WAL checks and base backups run asynchronously and
+		// outside backupMu: a multi-hour base backup, or the WAL poll
+		// waiting up to a minute, must not delay the dump tiers, the
+		// audit archive or the path backups.
+		go func() {
+			defer func() { _ = recover() }()
+			pgBackRestSchedule(st, now, backoff)
+		}()
 		// Shared with the on-demand endpoint: one backup writer
 		// at a time, so a triggered pre-migration backup and a
 		// scheduled tier backup never interleave state.

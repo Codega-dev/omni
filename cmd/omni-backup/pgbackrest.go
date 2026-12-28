@@ -88,23 +88,20 @@ func pgBackRestConfig(s3URL, s3Region string) string {
 	fmt.Fprintf(&b, "repo1-bundle=yes\n")
 	fmt.Fprintf(&b, "repo1-block-incremental=yes\n")
 	fmt.Fprintf(&b, "repo1-compression=zstd\n")
-	fmt.Fprintf(&b, "repo1-archive-async=yes\n")
-	fmt.Fprintf(&b, "repo1-archive-spool=%s\n", pgBackRestSpoolDir())
-	fmt.Fprintf(&b, "repo1-archive-queue-limit=%d\n", pgBackRestQueueGiB)
+	fmt.Fprintf(&b, "archive-async=yes\n")
+	fmt.Fprintf(&b, "spool-path=%s\n", pgBackRestSpoolDir())
+	fmt.Fprintf(&b, "repo1-archive-push-queue-max=%d\n", pgBackRestQueueGiB<<30)
 	fmt.Fprintf(&b, "repo1-retention-full=2\n")
 	fmt.Fprintf(&b, "repo1-retention-full-type=count\n")
-	fmt.Fprintf(&b, "repo1-retention-wal=7\n")
-	fmt.Fprintf(&b, "repo1-log-path=%s\n", filepath.Join(cfg.PgDataDir, "..", "pgbackrest-log"))
+	fmt.Fprintf(&b, "repo1-retention-archive=7\n")
+	fmt.Fprintf(&b, "log-path=%s\n", filepath.Join(cfg.PgDataDir, "..", "pgbackrest-log"))
 	fmt.Fprintf(&b, "\n")
 	fmt.Fprintf(&b, "[%s]\n", pgBackRestStanza)
 	fmt.Fprintf(&b, "pg1-path=%s\n", cfg.PgDataDir)
-	fmt.Fprintf(&b, "pg1-host=/var/run/postgresql\n")
+	fmt.Fprintf(&b, "pg1-socket-path=%s\n", cfg.PGHost)
 	fmt.Fprintf(&b, "pg1-port=5432\n")
 	fmt.Fprintf(&b, "pg1-user=postgres\n")
 	fmt.Fprintf(&b, "pg1-db-user=postgres\n")
-	fmt.Fprintf(&b, "pg1-stanza=%s\n", pgBackRestStanza)
-	fmt.Fprintf(&b, "pg1-archive-async=yes\n")
-	fmt.Fprintf(&b, "pg1-archive-spool=%s\n", pgBackRestSpoolDir())
 	return b.String()
 }
 
@@ -366,18 +363,19 @@ func pgBackRestWALCheck(st *localState, now time.Time) {
 		log.Printf("pgbackrest: pg_switch_wal: %v", err)
 		return
 	}
+	if prev != "" && switched <= prev {
+		// Nothing written since the last confirmation: the segment
+		// finished by the switch was already archived before it.
+		if st.LastBackupAt == nil {
+			st.LastBackupAt = map[string]string{}
+		}
+		st.LastBackupAt["wal"] = start.UTC().Format(time.RFC3339)
+		return
+	}
 	deadline := start.Add(walDeadline)
 	for {
 		archived, _ := walArchivedFunc()
 		if archived != "" && archived >= switched {
-			if st.LastBackupAt == nil {
-				st.LastBackupAt = map[string]string{}
-			}
-			st.LastBackupAt["wal"] = start.UTC().Format(time.RFC3339)
-			return
-		}
-		if prev != "" && archived == prev && switched <= prev {
-			// Nothing written since the last confirmation.
 			if st.LastBackupAt == nil {
 				st.LastBackupAt = map[string]string{}
 			}
@@ -412,9 +410,15 @@ func pgBackRestBaseBackup(st *localState, now time.Time, backoff *backupBackoff)
 		pgBackRestDisabled()
 		return
 	}
+	if backoff != nil && !backoff.allowed(now) {
+		return
+	}
 	lastFull, lastAny, err := pgBackRestLatestBackups()
 	if err != nil {
 		log.Printf("pgbackrest: info: %v", err)
+		if backoff != nil {
+			backoff.recordFailure(now)
+		}
 		return
 	}
 	kind := ""
@@ -429,7 +433,13 @@ func pgBackRestBaseBackup(st *localState, now time.Time, backoff *backupBackoff)
 	version := pgBackRestTimescaleVersion()
 	if err := pgBackRestBackup(kind, version); err != nil {
 		log.Printf("pgbackrest: backup %s: %v", kind, err)
+		if backoff != nil {
+			backoff.recordFailure(now)
+		}
 		return
+	}
+	if backoff != nil {
+		backoff.recordSuccess()
 	}
 	if st.LastBackupAt == nil {
 		st.LastBackupAt = map[string]string{}

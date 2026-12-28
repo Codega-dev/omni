@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -85,5 +86,58 @@ func TestPgBackRestFailure_DoesNotBlockDumps(t *testing.T) {
 	backupPass(store, st, &backupBackoff{}, now)
 	if len(store.uploaded) == 0 {
 		t.Errorf("dump tiers stored nothing after pgBackRest failure; uploads=%v", store.uploaded)
+	}
+}
+
+// TestPgBackRestFailure_StillSignalsREADY: every pgBackRest command fails
+// during setup; the agent still reaches sdNotifyReady. runAgent's start
+// sequence is reproduced here with a fake notify socket: pgBackRestSetup
+// must return (logging), then sdNotifyReady writes READY=1.
+func TestPgBackRestFailure_StillSignalsREADY(t *testing.T) {
+	dir := t.TempDir()
+	withCfg(t, func(c *Config) {
+		c.B2KeyID, c.B2AppKey, c.B2Bucket, c.B2Prefix = "kid", "appkey", "b", "backups"
+		c.PgDataDir = dir + "/data"
+		c.PgBackRestConfig = dir + "/pgbackrest.conf"
+		c.PGHost, c.PGUser, c.PGDatabase, c.PgUnit = "/var/run/postgresql", "postgres", "omni", "postgresql-18.service"
+	})
+	r := &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
+		return nil, errors.New("pgbackrest: boom")
+	}}
+	withRunner(t, r)
+	oldAvail, oldExists := pgBackRestExists, pgUnitExists
+	pgBackRestExists = func() bool { return true }
+	pgUnitExists = func(string) bool { return true }
+	t.Cleanup(func() { pgBackRestExists, pgUnitExists = oldAvail, oldExists })
+
+	// Fake notify socket (unix datagram): sdNotifyReady writes READY=1 here.
+	sockPath := dir + "/notify"
+	addr := &net.UnixAddr{Name: sockPath, Net: "unixgram"}
+	ln, err := net.ListenUnixgram("unixgram", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ready := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _, err := ln.ReadFromUnix(buf)
+		if err == nil {
+			ready <- buf[:n]
+		}
+	}()
+	t.Setenv("NOTIFY_SOCKET", sockPath)
+
+	// Setup with every command failing must not abort the start sequence.
+	pgBackRestSetup(fakeS3Client{url: "https://s3.example.com", region: "us-west-004"})
+	sdNotifyReady()
+
+	select {
+	case got := <-ready:
+		if string(got) != "READY=1\n" {
+			t.Errorf("notify got %q, want READY=1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("READY not signalled after pgBackRest failure")
 	}
 }

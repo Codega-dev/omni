@@ -15,6 +15,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Client is a minimal Backblaze B2 native API client.
@@ -116,15 +117,19 @@ func readAPI(name string, resp *http.Response, out any) error {
 
 func (c *Client) Authorize() error { return c.authorize(0) }
 
-// authorize signs in, requesting API version apiVersion. Version 0 is the
-// default (pre-v3) answer; version 3 additionally returns s3ApiUrl and
-// s3ApiRegion, which pgBackRest's S3 repository needs. Both go through the
-// same resolution.
+// authorize signs in. The API version is selected by the endpoint path:
+// /b2api/v2/b2_authorize_account for the default answer and
+// /b2api/v3/b2_authorize_account for version 3, whose answer nests the
+// S3 address under apiInfo.storageApi (s3ApiUrl / s3ApiRegion).
 func (c *Client) authorize(apiVersion int) error {
-	req, _ := http.NewRequest("GET", c.authURL, nil)
+	url := c.authURL
 	if apiVersion > 0 {
-		req.URL.RawQuery = "apiVersion=" + strconv.Itoa(apiVersion)
+		// Swap the version segment of the auth URL: .../b2api/v2/... -> .../b2api/v3/...
+		if i := strings.Index(url, "/b2api/v"); i >= 0 {
+			url = url[:i] + "/b2api/v" + strconv.Itoa(apiVersion) + url[i+len("/b2api/v2"):]
+		}
 	}
+	req, _ := http.NewRequest("GET", url, nil)
 	req.SetBasicAuth(c.keyID, c.appKey)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -142,6 +147,12 @@ func (c *Client) authorize(apiVersion int) error {
 		AccountID          string `json:"accountId"`
 		S3ApiURL           string `json:"s3ApiUrl"`
 		S3ApiRegion        string `json:"s3ApiRegion"`
+		ApiInfo            struct {
+			StorageApi struct {
+				S3ApiURL    string `json:"s3ApiUrl"`
+				S3ApiRegion string `json:"s3ApiRegion"`
+			} `json:"storageApi"`
+		} `json:"apiInfo"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
@@ -151,7 +162,13 @@ func (c *Client) authorize(apiVersion int) error {
 	c.authToken = out.AuthorizationToken
 	c.accountID = out.AccountID
 	c.s3URL = out.S3ApiURL
+	if c.s3URL == "" {
+		c.s3URL = out.ApiInfo.StorageApi.S3ApiURL
+	}
 	c.s3Region = out.S3ApiRegion
+	if c.s3Region == "" {
+		c.s3Region = out.ApiInfo.StorageApi.S3ApiRegion
+	}
 	return c.resolveBucketID()
 }
 

@@ -79,6 +79,7 @@ func TestPgBackRestConfig_Renders(t *testing.T) {
 	withCfg(t, func(c *Config) {
 		c.B2Bucket, c.B2Prefix, c.B2KeyID, c.B2AppKey = "bucket", "backups/dom", "kid", "appkey"
 		c.PgDataDir = filepath.Join(dir, "data")
+		c.PGHost = "/var/run/postgresql"
 	})
 	got := pgBackRestConfig("https://s3.example.com", "us-west-004")
 	for _, want := range []string{
@@ -87,9 +88,15 @@ func TestPgBackRestConfig_Renders(t *testing.T) {
 		"repo1-s3-endpoint=https://s3.example.com", "repo1-s3-region=us-west-004",
 		"repo1-path=backups/dom/pgbackrest", "repo1-compression=zstd",
 		"repo1-bundle=yes", "repo1-block-incremental=yes",
-		"repo1-archive-async=yes", "repo1-archive-queue-limit=4",
+		"archive-async=yes", "spool-path=",
+		"repo1-archive-push-queue-max=4294967296",
+		"repo1-retention-archive=7", "log-path=",
 		"[omni]", "pg1-path=" + filepath.Join(dir, "data"),
+		"pg1-socket-path=/var/run/postgresql",
 	} {
+		if strings.Contains(got, "pg1-host") || strings.Contains(got, "pg1-archive") || strings.Contains(got, "repo1-archive-async") || strings.Contains(got, "repo1-archive-spool") || strings.Contains(got, "repo1-retention-wal") || strings.Contains(got, "repo1-log-path") {
+			t.Errorf("config uses invalid option names:\n%s", got)
+		}
 		if !strings.Contains(got, want) {
 			t.Errorf("config missing %q:\n%s", want, got)
 		}
@@ -338,10 +345,19 @@ func TestPgBackRestWALCheck_AdvancesOnArchivedAndStaysOnMissing(t *testing.T) {
 		t.Errorf("wal = %q, want %s", st.LastBackupAt["wal"], start.Format(time.RFC3339))
 	}
 
-	// Case 2: nothing written since last confirmation.
+	// Case 2: nothing written since last confirmation: the segment
+	// finished by the switch (0B) was already the last archived one
+	// before the switch, and no later segment appears afterwards.
+	// Only the early nothing-written branch can advance the time.
 	walSwitchFunc = func() (string, error) { return "00000001000000000000000B", nil }
-	archived := "00000001000000000000000B"
-	walArchivedFunc = func() (string, error) { return archived, nil }
+	calls := 0
+	walArchivedFunc = func() (string, error) {
+		calls++
+		if calls == 1 {
+			return "00000001000000000000000B", nil
+		}
+		return "", nil
+	}
 	st2 := &localState{LastBackupAt: map[string]string{}}
 	pgBackRestWALCheck(st2, start)
 	if st2.LastBackupAt["wal"] != start.Format(time.RFC3339) {
