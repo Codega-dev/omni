@@ -65,6 +65,20 @@ A file table's `delete<Name>(id, purge)` deletes the row and, with `purge: true`
 stored bytes first; if they cannot be deleted the row stays and the call fails.
 Without `purge` the bytes stay in the backend.
 
+There are two kinds of backend deletion. Plain `Delete` hides the object: on a
+versioned bucket (Backblaze buckets are versioned) it writes a delete marker,
+so the object is invisible but its bytes stay stored and billed until bucket
+lifecycle rules reclaim them — that hidden copy is the recovery window for a
+replaced file. `DeletePermanently` removes every stored version of the object,
+delete markers included, by listing the object's versions and deleting each by
+its version id, so the bytes are gone. It is an optional backend capability
+(`storage.PermanentDeleter`); the `storage.DeletePermanently` helper uses it
+when present and falls back to plain `Delete` otherwise. It requires the
+application key to list and delete file versions (`s3:ListObjectVersions` and
+deleting by version id); a key that can only hide objects cannot purge them.
+Deleting permanently is idempotent in effect — an object with no versions is
+success, and retrying after a partial failure finishes the job.
+
 (For `Files`: `requestUploadFiles`, `requestUpdateFiles`, `confirmUploadFiles`, `filesDownloadURL`.)
 
 ### File directives
