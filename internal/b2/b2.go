@@ -320,31 +320,66 @@ func (c *Client) DeleteFile(fileID, fileName string) error {
 }
 
 // FileVersion is one version of a file, as returned by
-// b2_list_file_versions. IsLatest marks the visible (current) version;
-// older versions are hidden but still billed until deleted.
+// b2_list_file_versions. Action is "upload", "hide" or "start": B2 does
+// not report which version is visible. An upload is visible only when it
+// is the newest upload for its name and no hide marker is newer than it;
+// older uploads and uploads hidden by a newer hide marker are hidden but
+// still billed until deleted.
 type FileVersion struct {
 	FileID     string `json:"fileId"`
 	FileName   string `json:"fileName"`
-	IsLatest   bool   `json:"isLatest"`
+	Action     string `json:"action"`
 	UploadTime int64  `json:"uploadTimestamp"`
 }
 
+// VisibleFileVersion returns, for each name, the single visible upload
+// version (if any). Hide and start markers are never visible.
+func VisibleFileVersion(versions []FileVersion) map[string]FileVersion {
+	visible := map[string]FileVersion{}
+	newestHide := map[string]int64{}
+	for _, v := range versions {
+		if v.Action == "hide" && v.UploadTime > newestHide[v.FileName] {
+			newestHide[v.FileName] = v.UploadTime
+		}
+	}
+	for _, v := range versions {
+		if v.Action != "upload" {
+			continue
+		}
+		cur, ok := visible[v.FileName]
+		if !ok || v.UploadTime > cur.UploadTime {
+			visible[v.FileName] = v
+		}
+	}
+	for name, v := range visible {
+		if h, ok := newestHide[name]; ok && h > v.UploadTime {
+			delete(visible, name)
+		}
+	}
+	return visible
+}
+
 // ListFileVersions lists every version of every file under prefix, paging
-// with nextFileName until the answer is exhausted. Unlike List (which
-// returns only the latest version of each name), this sees the hidden
-// versions a delete only hid.
+// with nextFileName/nextFileId until the answer is exhausted. B2 pages
+// through the versions of a single name with nextFileId, so both cursors
+// must be carried forward. Unlike List (which returns only the latest
+// version of each name), this sees the hidden versions a delete only hid.
 func (c *Client) ListFileVersions(prefix string) ([]FileVersion, error) {
 	var all []FileVersion
-	startName := ""
+	var startName, startID string
 	for {
 		var out struct {
 			Files        []FileVersion `json:"files"`
 			NextFileName string        `json:"nextFileName"`
+			NextFileID   string        `json:"nextFileId"`
 		}
 		body := func() any {
 			m := map[string]any{"bucketId": c.bucketID, "prefix": prefix, "maxFileCount": 1000}
 			if startName != "" {
 				m["startFileName"] = startName
+			}
+			if startID != "" {
+				m["startFileId"] = startID
 			}
 			return m
 		}
@@ -352,10 +387,13 @@ func (c *Client) ListFileVersions(prefix string) ([]FileVersion, error) {
 			return nil, err
 		}
 		all = append(all, out.Files...)
-		if out.NextFileName == "" {
+		if out.NextFileName == "" && out.NextFileID == "" {
 			return all, nil
 		}
-		startName = out.NextFileName
+		if out.NextFileName == startName && out.NextFileID == startID {
+			return all, nil // no progress: avoid looping forever
+		}
+		startName, startID = out.NextFileName, out.NextFileID
 	}
 }
 

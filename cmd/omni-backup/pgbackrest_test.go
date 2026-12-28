@@ -1,8 +1,8 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -245,14 +245,34 @@ func contains(args []string, s string) bool {
 
 func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 	withCfg(t, func(c *Config) { c.B2Prefix = "backups" })
+	// Fake pgbackrest state held only in this closure: info reports
+	// exactly the backups the fake has taken, with their fake times.
+	var taken []takenBackup
+	var info []struct{ Type, Time string }
+	now := time.Time{}
 	r := &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
 		switch {
 		case name == "pgbackrest" && contains(args, "--output=json"):
-			// Report the last backup we took (kept in a closure via a
-			// package-level var set by the backup handler).
-			return []byte(lastInfoJSON), nil
+			var entries []map[string]string
+			for _, b := range info {
+				entries = append(entries, map[string]string{"type": b.Type, "time": b.Time})
+			}
+			if entries == nil {
+				entries = []map[string]string{}
+			}
+			doc, _ := json.Marshal(map[string]any{"stanza-info": []map[string]any{
+				{"backupInfo": entries},
+			}})
+			return doc, nil
 		case name == "pgbackrest" && contains(args, "backup"):
-			recordBackup(args)
+			kind := ""
+			for _, a := range args {
+				if strings.HasPrefix(a, "--type=") {
+					kind = strings.TrimPrefix(a, "--type=")
+				}
+			}
+			taken = append(taken, takenBackup{kind: kind, cmd: strings.Join(args, " ")})
+			info = append(info, struct{ Type, Time string }{kind, now.UTC().Format(time.RFC3339)})
 			return nil, nil
 		case contains(args, "extversion"):
 			return []byte("2.32.0"), nil
@@ -265,24 +285,24 @@ func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 	pgUnitExists = func(string) bool { return true }
 	t.Cleanup(func() { pgBackRestExists, pgUnitExists = oldAvail, oldExists })
 
-	st := &localState{LastBackupAt: map[string]string{}, LastPgBackRestExpire: time.Now().Format(time.RFC3339)}
+	st := &localState{LastBackupAt: map[string]string{}}
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for day := 0; day < 15; day++ {
-		pgBackRestBaseBackup(st, start.Add(time.Duration(day)*24*time.Hour), &backupBackoff{})
+		now = start.Add(time.Duration(day) * 24 * time.Hour)
+		pgBackRestBaseBackup(st, now, &backupBackoff{})
 	}
-	type got struct{ day, kind string }
-	_ = got{}
-	want := map[int]string{0: "full", 7: "full", 14: "full"}
+	want := make(map[int]string, 15)
 	for d := 0; d < 15; d++ {
 		if d == 0 || d == 7 || d == 14 {
-			continue
+			want[d] = "full"
+		} else {
+			want[d] = "incr"
 		}
-		want[d] = "incr"
 	}
-	if len(backupsTaken) != 15 {
-		t.Fatalf("backups = %v, want 15", backupsTaken)
+	if len(taken) != 15 {
+		t.Fatalf("backups = %v, want 15", taken)
 	}
-	for i, b := range backupsTaken {
+	for i, b := range taken {
 		if b.kind != want[i] {
 			t.Errorf("day %d: kind %q, want %q", i, b.kind, want[i])
 		}
@@ -298,47 +318,6 @@ func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 type takenBackup struct {
 	kind string
 	cmd  string
-}
-
-var backupsTaken []takenBackup
-var lastInfoJSON = `{"stanza-info":[{"backupInfo":[]}]}`
-
-func recordBackup(args []string) {
-	kind := ""
-	for _, a := range args {
-		if strings.HasPrefix(a, "--type=") {
-			kind = strings.TrimPrefix(a, "--type=")
-		}
-	}
-	backupsTaken = append(backupsTaken, takenBackup{kind: kind, cmd: strings.Join(args, " ")})
-	// Feed info with the backup just taken at "now" approximated by a
-	// fixed timeline: the test drives days in order, so track day by
-	// counting backups. Day 0,7,14 are fulls; others incr.
-	// We approximate "newest full" / "newest any" from the count so far.
-	n := len(backupsTaken)
-	_ = n
-	// Build info JSON: fulls at days 0,7,14 (by index), any at latest day.
-	var fulls, any_ string
-	latest := fmt.Sprintf("2026-01-%02dT00:00:00Z", min(n, 15))
-	_ = any_
-	_ = fulls
-	// Simplest: emit a full at the latest full day and an incr at latest day.
-	day := n - 1
-	fullDay := 0
-	for d := day; d >= 0; d-- {
-		if d == 0 || d == 7 || d == 14 {
-			fullDay = d
-			break
-		}
-	}
-	lastInfoJSON = fmt.Sprintf(`{"stanza-info":[{"backupInfo":[{"type":"full","time":"2026-01-%02dT00:00:00Z"},{"type":"incr","time":%q}]}]}`, fullDay+1, latest)
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func TestPgBackRestWALCheck_AdvancesOnArchivedAndStaysOnMissing(t *testing.T) {
@@ -380,22 +359,13 @@ func TestPgBackRestWALCheck_AdvancesOnArchivedAndStaysOnMissing(t *testing.T) {
 }
 
 type fakeVersions struct {
-	versions []b2.FileVersion
-	pages    [][]b2.FileVersion // if set, ListFileVersions returns pages in order
+	versions []b2.FileVersion // the merged listing a paged ListFileVersions returns
 	seen     []string
 	deleted  []string
 }
 
 func (f *fakeVersions) ListFileVersions(prefix string) ([]b2.FileVersion, error) {
 	f.seen = append(f.seen, prefix)
-	if f.pages != nil {
-		if len(f.pages) == 0 {
-			return nil, nil
-		}
-		p := f.pages[0]
-		f.pages = f.pages[1:]
-		return p, nil
-	}
 	return f.versions, nil
 }
 
@@ -406,19 +376,42 @@ func (f *fakeVersions) DeleteFile(fileID, fileName string) error {
 
 func TestSweepHiddenVersions_OnlyHiddenUnderPrefix(t *testing.T) {
 	withCfg(t, func(c *Config) { c.B2Prefix = "backups/dom" })
+	// Realistic B2 answers: action + uploadTimestamp, newest first in the
+	// listing. "a" has an old hidden upload (1) and a visible one (2);
+	// "b" was hidden by a hide marker (4) so upload 3 is hidden too;
+	// "c" was hidden then re-uploaded, so 6 is visible and 5 hidden.
+	// (Paging through multiple B2 pages is covered in
+	// internal/b2's TestListFileVersions_Pages; the fake here returns
+	// the already-paged, merged listing.)
 	f := &fakeVersions{versions: []b2.FileVersion{
-		{FileID: "1", FileName: "backups/dom/pgbackrest/a", IsLatest: false},
-		{FileID: "2", FileName: "backups/dom/pgbackrest/a", IsLatest: true},
-		{FileID: "3", FileName: "backups/dom/pgbackrest/b", IsLatest: false},
-		{FileID: "4", FileName: "backups/dom/db/5min/x.dump", IsLatest: false},
-		{FileID: "5", FileName: "backups/dom/audit/m.csv", IsLatest: false},
-		{FileID: "6", FileName: "backups/dom/paths/etc/x", IsLatest: false},
+		{FileID: "2", FileName: "backups/dom/pgbackrest/a", Action: "upload", UploadTime: 200},
+		{FileID: "1", FileName: "backups/dom/pgbackrest/a", Action: "upload", UploadTime: 100},
+		{FileID: "4", FileName: "backups/dom/pgbackrest/b", Action: "hide", UploadTime: 400},
+		{FileID: "3", FileName: "backups/dom/pgbackrest/b", Action: "upload", UploadTime: 300},
+		{FileID: "6", FileName: "backups/dom/pgbackrest/c", Action: "upload", UploadTime: 600},
+		{FileID: "7", FileName: "backups/dom/pgbackrest/c", Action: "hide", UploadTime: 550},
+		{FileID: "5", FileName: "backups/dom/pgbackrest/c", Action: "upload", UploadTime: 500},
+		// Outside the prefix: a real scoped listing never returns
+		// these; if one slips in the sweep must not delete it.
+		{FileID: "8", FileName: "backups/dom/db/5min/x.dump", Action: "upload", UploadTime: 100},
+		{FileID: "9", FileName: "backups/dom/audit/m.csv", Action: "upload", UploadTime: 100},
+		{FileID: "10", FileName: "backups/dom/paths/etc/x", Action: "upload", UploadTime: 100},
 	}}
 	if err := sweepHiddenVersions(f, "backups/dom/pgbackrest/"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.deleted) != 2 || f.deleted[0] != "1|backups/dom/pgbackrest/a" || f.deleted[1] != "3|backups/dom/pgbackrest/b" {
-		t.Errorf("deleted = %v", f.deleted)
+	want := []string{
+		"1|backups/dom/pgbackrest/a",
+		"3|backups/dom/pgbackrest/b",
+		"5|backups/dom/pgbackrest/c",
+	}
+	if len(f.deleted) != len(want) {
+		t.Fatalf("deleted = %v, want %v", f.deleted, want)
+	}
+	for i := range want {
+		if f.deleted[i] != want[i] {
+			t.Errorf("deleted[%d] = %q, want %q (all %v)", i, f.deleted[i], want[i], f.deleted)
+		}
 	}
 	// The sweep lists only the pgbackrest prefix and touches nothing
 	// under db/, audit/ or paths/ (those versions are never even seen

@@ -278,10 +278,16 @@ func ensureArchiveSettings() error {
 	}
 	log.Printf("pgbackrest: archive settings are archive_mode=%s archive_command=%q archive_timeout=%d; want on, %q, %d — restarting %s",
 		mode, cmd, to, pgBackRestArchiveCommand(), pgBackRestArchiveTO, cfg.PgUnit)
-	if _, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-c",
-		fmt.Sprintf("ALTER SYSTEM SET archive_mode = 'on'; ALTER SYSTEM SET archive_command = '%s'; ALTER SYSTEM SET archive_timeout = %d",
-			pgBackRestArchiveCommand(), pgBackRestArchiveTO)); err != nil {
-		return fmt.Errorf("set archive settings: %w", err)
+	// One -c per statement: a multi-statement -c is one implicit
+	// transaction, and ALTER SYSTEM cannot run inside a transaction.
+	for _, stmt := range []string{
+		"ALTER SYSTEM SET archive_mode = 'on'",
+		fmt.Sprintf("ALTER SYSTEM SET archive_command = '%s'", pgBackRestArchiveCommand()),
+		fmt.Sprintf("ALTER SYSTEM SET archive_timeout = %d", pgBackRestArchiveTO),
+	} {
+		if _, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-c", stmt); err != nil {
+			return fmt.Errorf("set archive settings (%s): %w", stmt, err)
+		}
 	}
 	if _, err := runCmd("systemctl", "restart", cfg.PgUnit); err != nil {
 		return fmt.Errorf("restart %s: %w", cfg.PgUnit, err)
@@ -303,7 +309,7 @@ func pgBackRestBackup(kind string, version string) error {
 }
 
 // pgBackRestExpire runs expire, then sweeps hidden B2 versions.
-func pgBackRestExpire(client hiddenVersionStore) error {
+func pgBackRestExpire(client *b2.Client) error {
 	if _, err := runCmd("pgbackrest", "--stanza="+pgBackRestStanza, "expire"); err != nil {
 		return err
 	}
@@ -319,13 +325,16 @@ func pgBackRestExpire(client hiddenVersionStore) error {
 // Variables so tests drive the confirmation without a database.
 var (
 	walSwitchFunc = func() (string, error) {
-		out, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-At", "-c", "SELECT pg_switch_wal()")
+		// pg_switch_wal returns the LSN of the new segment; the segment
+		// just finished is the one holding the LSN before the switch.
+		out, err := runCmd(pgBin("psql"), "-h", cfg.PGHost, "-U", cfg.PGUser, "-w", "-d", cfg.PGDatabase, "-At", "-c",
+			"SELECT pg_walfile_name(pg_switch_wal() - '1 byte'::pg_lsn)")
 		if err != nil {
 			return "", err
 		}
 		f := strings.Fields(strings.TrimSpace(string(out)))
 		if len(f) == 0 {
-			return "", fmt.Errorf("pg_switch_wal: no segment in output")
+			return "", fmt.Errorf("pg_walfile_name(pg_switch_wal()): no segment in output")
 		}
 		return f[0], nil
 	}

@@ -28,10 +28,14 @@ func sweepHiddenVersions(store hiddenVersionStore, prefix string) error {
 	if err != nil {
 		return err
 	}
+	visible := b2.VisibleFileVersion(versions)
 	deleted := 0
 	for _, v := range versions {
-		if v.IsLatest {
-			continue
+		if v.Action != "upload" {
+			continue // hide/start markers are not billable uploads
+		}
+		if cur, ok := visible[v.FileName]; ok && cur.FileID == v.FileID {
+			continue // visible version: never deleted
 		}
 		if !strings.HasPrefix(v.FileName, prefix) {
 			continue // defense in depth: never touch anything outside the prefix
