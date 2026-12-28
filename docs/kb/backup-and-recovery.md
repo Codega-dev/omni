@@ -122,7 +122,11 @@ The agent periodically **tests** that a pgBackRest backup can actually come
 back. When pgBackRest is present, a usable base backup exists for the live
 server's PostgreSQL major version, and no test restore has passed in the last
 30 days, the agent restores the newest usable backup (`--set=<label>`) into a
-scratch directory under its state area, owned by `postgres` (mode `0700`),
+scratch directory at `/var/lib/pgsql/18/test-restore` — beside the data
+directory, owned by `postgres` (mode `0700`). It is there because the state
+directory, `/var/lib/omni-backup`, is `root:omni-app 0750`, which `postgres`
+cannot enter, so a scratch cluster there would fail with permission denied
+for every step run as `postgres`.
 with archiving off, starts it on a separate port and socket directory, and
 checks that recovery finished, the last replayed change-log time is within
 15 minutes of the last WAL confirmation, and every table in `public` of the
@@ -308,9 +312,9 @@ WAL to a target time.
 Run everything as `postgres` (pgBackRest, `pg_ctl` and `psql` refuse root):
 
 ```sh
-runuser -u postgres -- mkdir -p /var/lib/pgsql/18/scratch
+runuser -u postgres -- mkdir -p /var/lib/pgsql/18/test-restore
 runuser -u postgres -- pgbackrest --config=/etc/pgbackrest/pgbackrest.conf \
-  --stanza=omni --pg1-path=/var/lib/pgsql/18/scratch \
+  --stanza=omni --pg1-path=/var/lib/pgsql/18/test-restore \
   --type=time --target='2026-12-28 10:00:00' --target-action=promote \
   --archive-mode=off restore
 ```
@@ -322,19 +326,19 @@ then start the scratch server on its own port and socket directory, with
 archiving off:
 
 ```sh
-runuser -u postgres -- /usr/pgsql-18/bin/pg_ctl -D /var/lib/pgsql/18/scratch \
-  -o "-p 55432 -k /var/lib/pgsql/18/scratch -c listen_addresses='' -c archive_mode=off" \
-  -l /var/lib/pgsql/18/scratch/log start
+runuser -u postgres -- /usr/pgsql-18/bin/pg_ctl -D /var/lib/pgsql/18/test-restore \
+  -o "-p 55432 -k /var/lib/pgsql/18/test-restore -c listen_addresses='' -c archive_mode=off" \
+  -l /var/lib/pgsql/18/test-restore/log start
 ```
 
 Copy rows out, then stop and remove the scratch directory:
 
 ```sh
-runuser -u postgres -- /usr/pgsql-18/bin/pg_dump -h /var/lib/pgsql/18/scratch -p 55432 \
+runuser -u postgres -- /usr/pgsql-18/bin/pg_dump -h /var/lib/pgsql/18/test-restore -p 55432 \
   -U postgres -t public.<table> omni
-# or: runuser -u postgres -- psql -h /var/lib/pgsql/18/scratch -p 55432 -U postgres -d omni \
+# or: runuser -u postgres -- psql -h /var/lib/pgsql/18/test-restore -p 55432 -U postgres -d omni \
 #       -c "COPY public.<table> TO STDOUT"
-runuser -u postgres -- /usr/pgsql-18/bin/pg_ctl -D /var/lib/pgsql/18/scratch stop
+runuser -u postgres -- /usr/pgsql-18/bin/pg_ctl -D /var/lib/pgsql/18/test-restore stop
 ```
 
 Do **not** overwrite the live database to recover a single row.
