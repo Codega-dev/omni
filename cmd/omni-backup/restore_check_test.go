@@ -509,6 +509,61 @@ func TestAsPostgresCmd_RunuserWhenRoot(t *testing.T) {
 	}
 }
 
+func TestScratchDirFunc_BesideDataDir(t *testing.T) {
+	old := cfg
+	t.Cleanup(func() { cfg = old })
+	cfg.PgDataDir = "/var/lib/pgsql/18/data"
+	cfg.StateFile = "/var/lib/omni-backup/state.json"
+	got := scratchDirFunc()
+	if got != "/var/lib/pgsql/18/test-restore" {
+		t.Errorf("scratchDirFunc() = %q, want /var/lib/pgsql/18/test-restore", got)
+	}
+	if strings.HasPrefix(got, filepath.Dir(cfg.StateFile)+string(filepath.Separator)) {
+		t.Errorf("scratch %q is under the state file's directory %s", got, filepath.Dir(cfg.StateFile))
+	}
+}
+
+func TestRunTestRestore_ChownFailureRecordsError(t *testing.T) {
+	dir := t.TempDir()
+	scratch := filepath.Join(dir, "test-restore")
+	setScratch(t, scratch)
+	withCfg(t, func(c *Config) {
+		c.StateFile = filepath.Join(dir, "state.json")
+		c.PGDatabase = "omni"
+	})
+	oldChown := chownFunc
+	chownFunc = func(string, int, int) error { return errors.New("chown: permission denied") }
+	t.Cleanup(func() { chownFunc = oldChown })
+	oldLive, oldSize, oldFree := liveTablesFunc, dbSizeFunc, freeBytesFunc
+	liveTablesFunc = func() ([]string, error) { return []string{"alpha"}, nil }
+	dbSizeFunc = func() (int64, error) { return 100, nil }
+	freeBytesFunc = func(string) (uint64, error) { return 1000, nil }
+	oldInfo, oldRestore := newestUsableBackupFunc, pgBackRestRestoreFunc
+	newestUsableBackupFunc = func() (usableBackup, bool, error) { return usableBackup{Label: "L1"}, true, nil }
+	restored := false
+	pgBackRestRestoreFunc = func(string, string) error { restored = true; return nil }
+	t.Cleanup(func() {
+		liveTablesFunc, dbSizeFunc, freeBytesFunc = oldLive, oldSize, oldFree
+		newestUsableBackupFunc, pgBackRestRestoreFunc = oldInfo, oldRestore
+	})
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	st := &localState{LastBackupAt: map[string]string{}}
+	ran, err := runTestRestore(st, now)
+	if !ran || err == nil {
+		t.Fatalf("ran=%v err=%v, want a failed run", ran, err)
+	}
+	if restored {
+		t.Error("pgbackrest restore started despite the chown failure")
+	}
+	if _, serr := os.Stat(scratch); !os.IsNotExist(serr) {
+		t.Error("scratch directory left behind after chown failure")
+	}
+	recordRestoreCheckFailure(st, now, err)
+	if st.RestoreCheckError == "" || st.RestoreCheckedAt != "" {
+		t.Errorf("failure not recorded: %+v", st)
+	}
+}
+
 func TestPgBackRestRestoreFunc_CommandLine(t *testing.T) {
 	r := &fakeRunner{}
 	withRunner(t, r)

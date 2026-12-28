@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -131,6 +132,46 @@ func TestWritePgBackRestConfig_ModeAndNoRewrite(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "pgbackrest.conf")); string(b) != "a=2\n" {
 		t.Errorf("changed config not written: %q", b)
+	}
+}
+
+func TestWritePgBackRestConfig_ChownFailureLeavesNoFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pgbackrest.conf")
+	withCfg(t, func(c *Config) { c.PgBackRestConfig = path })
+	if err := writePgBackRestConfig("old=1\n"); err != nil {
+		t.Fatal(err)
+	}
+	oldChown := chownFunc
+	chownFunc = func(string, int, int) error { return errors.New("chown: permission denied") }
+	t.Cleanup(func() { chownFunc = oldChown })
+	if err := writePgBackRestConfig("new=1\n"); err == nil {
+		t.Fatal("chown failure: no error")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "old=1\n" {
+		t.Errorf("target changed on failure: %q", b)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Error(".tmp file left behind after chown failure")
+	}
+	// A failed postgres lookup is likewise an error, with no files left.
+	oldLookup := postgresUserFunc
+	postgresUserFunc = func() (*user.User, error) { return nil, errors.New("no such user") }
+	t.Cleanup(func() { postgresUserFunc = oldLookup })
+	if err := writePgBackRestConfig("new=1\n"); err == nil {
+		t.Fatal("lookup failure: no error")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "old=1\n" {
+		t.Errorf("target changed on lookup failure: %q", b)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Error(".tmp file left behind after lookup failure")
+	}
+}
+
+func TestLiveRecoveryTimeout_Is30Minutes(t *testing.T) {
+	if liveRecoveryTimeout != 30*time.Minute {
+		t.Errorf("liveRecoveryTimeout = %s, want 30m", liveRecoveryTimeout)
 	}
 }
 
