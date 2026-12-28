@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"example.com/omni/internal/b2"
@@ -488,6 +489,58 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 			st.LastPgBackRestExpire = now.UTC().Format(time.RFC3339)
 		}
 	}
+}
+
+// pgBackRestRunning is set while a scheduled pgBackRest pass is in flight,
+// so a long base backup is never overlapped by the next minute's pass.
+var pgBackRestRunning atomic.Bool
+
+// pgBackRestScheduleAsync runs pgBackRestSchedule in the background without
+// holding backupMu for its duration: a multi-hour base backup, or the WAL
+// poll waiting up to a minute, must not make a schema change (the on-demand
+// pre-migration backup) or the dump tiers wait. At most one pass runs at a
+// time; a call while one is in flight does nothing.
+//
+// The pass works on a private copy of the state keys it owns (lastBackupAt
+// "wal" and "base", lastPgBackRestExpire) and merges them into st under
+// backupMu when it ends, so st is only ever touched under backupMu. backoff
+// is the pgBackRest pass's own: it is read and written by the one running
+// pass only, and a pgBackRest failure never delays a dump tier.
+func pgBackRestScheduleAsync(st *localState, now time.Time, backoff *backupBackoff) {
+	if !pgBackRestRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer pgBackRestRunning.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("pgbackrest: schedule panic: %v", r)
+			}
+		}()
+		scratch := &localState{LastBackupAt: map[string]string{}}
+		backupMu.Lock()
+		for _, k := range []string{"wal", "base"} {
+			if v, ok := st.LastBackupAt[k]; ok {
+				scratch.LastBackupAt[k] = v
+			}
+		}
+		scratch.LastPgBackRestExpire = st.LastPgBackRestExpire
+		backupMu.Unlock()
+
+		pgBackRestSchedule(scratch, now, backoff)
+
+		backupMu.Lock()
+		defer backupMu.Unlock()
+		if st.LastBackupAt == nil {
+			st.LastBackupAt = map[string]string{}
+		}
+		for _, k := range []string{"wal", "base"} {
+			if v, ok := scratch.LastBackupAt[k]; ok {
+				st.LastBackupAt[k] = v
+			}
+		}
+		st.LastPgBackRestExpire = scratch.LastPgBackRestExpire
+	}()
 }
 
 // pgBackRestWALDue reports whether a WAL check is due (5 minutes since the

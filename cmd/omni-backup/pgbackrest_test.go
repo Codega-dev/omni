@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,5 +457,65 @@ func TestPgBackRestDisabled_LogsOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("logged %d times, want once: %v", n, *logLines)
+	}
+}
+
+// TestPgBackRestScheduleAsync_NoOverlapNoLock: a pass that is still running
+// is not started a second time, it does not hold backupMu (a schema change's
+// backup can take the lock meanwhile), and its keys reach st only under
+// backupMu. Run with -race.
+func TestPgBackRestScheduleAsync_NoOverlapNoLock(t *testing.T) {
+	oldAvail, oldExists := pgBackRestExists, pgUnitExists
+	pgBackRestExists = func() bool { return true }
+	pgUnitExists = func(string) bool { return true }
+	oldSwitch, oldArch := walSwitchFunc, walArchivedFunc
+	t.Cleanup(func() {
+		pgBackRestExists, pgUnitExists = oldAvail, oldExists
+		walSwitchFunc, walArchivedFunc = oldSwitch, oldArch
+	})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var switches int32
+	walSwitchFunc = func() (string, error) {
+		if atomic.AddInt32(&switches, 1) == 1 {
+			close(entered)
+		}
+		<-release
+		return "00000001000000000000000A", nil
+	}
+	walArchivedFunc = func() (string, error) { return "00000001000000000000000A", nil }
+	withRunner(t, &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
+		if contains(args, "--output=json") {
+			return []byte(`{"stanza-info":[{"backupInfo":[]}]}`), nil
+		}
+		return nil, nil
+	}})
+	withCfg(t, func(c *Config) { c.B2Prefix = "backups" })
+
+	st := &localState{LastBackupAt: map[string]string{}}
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	pgBackRestScheduleAsync(st, now, &backupBackoff{})
+	<-entered
+	// Second call while the first is in flight: ignored.
+	pgBackRestScheduleAsync(st, now.Add(time.Minute), &backupBackoff{})
+	// The running pass does not hold backupMu.
+	backupMu.Lock()
+	st.LastBackupAt["5min"] = "x" // a dump tier writing while the pass runs
+	backupMu.Unlock()
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for pgBackRestRunning.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("pass did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := atomic.LoadInt32(&switches); n != 1 {
+		t.Errorf("WAL switches = %d, want 1 (no overlap)", n)
+	}
+	backupMu.Lock()
+	defer backupMu.Unlock()
+	if st.LastBackupAt["wal"] != now.Format(time.RFC3339) || st.LastBackupAt["5min"] != "x" {
+		t.Errorf("state = %v, want wal merged and the tier key kept", st.LastBackupAt)
 	}
 }

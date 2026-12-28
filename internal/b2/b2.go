@@ -149,6 +149,8 @@ func (c *Client) authorize(apiVersion int) error {
 		S3ApiRegion        string `json:"s3ApiRegion"`
 		ApiInfo            struct {
 			StorageApi struct {
+				ApiURL      string `json:"apiUrl"`
+				DownloadURL string `json:"downloadUrl"`
 				S3ApiURL    string `json:"s3ApiUrl"`
 				S3ApiRegion string `json:"s3ApiRegion"`
 			} `json:"storageApi"`
@@ -157,18 +159,25 @@ func (c *Client) authorize(apiVersion int) error {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
 	}
-	c.apiURL = out.ApiURL
-	c.dlURL = out.DownloadURL
-	c.authToken = out.AuthorizationToken
-	c.accountID = out.AccountID
-	c.s3URL = out.S3ApiURL
-	if c.s3URL == "" {
-		c.s3URL = out.ApiInfo.StorageApi.S3ApiURL
+	// A version-3 answer nests the API and download addresses under
+	// apiInfo.storageApi; a version-2 answer has them at the top. Whatever
+	// the answer lacks keeps its current value, so a version-3 sign-in
+	// (for the S3 address) never blanks the endpoints the native calls use.
+	keep := func(dst *string, vals ...string) {
+		for _, v := range vals {
+			if v != "" {
+				*dst = v
+				return
+			}
+		}
 	}
-	c.s3Region = out.S3ApiRegion
-	if c.s3Region == "" {
-		c.s3Region = out.ApiInfo.StorageApi.S3ApiRegion
-	}
+	sa := out.ApiInfo.StorageApi
+	keep(&c.apiURL, out.ApiURL, sa.ApiURL)
+	keep(&c.dlURL, out.DownloadURL, sa.DownloadURL)
+	keep(&c.authToken, out.AuthorizationToken)
+	keep(&c.accountID, out.AccountID)
+	keep(&c.s3URL, out.S3ApiURL, sa.S3ApiURL)
+	keep(&c.s3Region, out.S3ApiRegion, sa.S3ApiRegion)
 	return c.resolveBucketID()
 }
 

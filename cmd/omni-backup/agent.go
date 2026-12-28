@@ -76,15 +76,14 @@ func runAgent() error {
 	// backoff gates the scheduled tier loop after a failure; the
 	// on-demand socket path never consults it.
 	backoff := &backupBackoff{}
+	// pgBackoff is the pgBackRest pass's own, so its failures never delay a dump tier.
+	pgBackoff := &backupBackoff{}
 	runBackupPass := func(now time.Time) {
-		// pgBackRest WAL checks and base backups run asynchronously and
-		// outside backupMu: a multi-hour base backup, or the WAL poll
-		// waiting up to a minute, must not delay the dump tiers, the
-		// audit archive or the path backups.
-		go func() {
-			defer func() { _ = recover() }()
-			pgBackRestSchedule(st, now, backoff)
-		}()
+		// pgBackRest WAL checks and base backups run in the background,
+		// one pass at a time, and never hold backupMu while they run: a
+		// multi-hour base backup must not delay the dump tiers, the audit
+		// archive, the path backups or a schema change's pre-migration backup.
+		pgBackRestScheduleAsync(st, now, pgBackoff)
 		// Shared with the on-demand endpoint: one backup writer
 		// at a time, so a triggered pre-migration backup and a
 		// scheduled tier backup never interleave state.
