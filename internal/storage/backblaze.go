@@ -216,6 +216,13 @@ func (b *BackblazeStorage) Stat(ctx context.Context, key string) (int64, string,
 	return size, etag, nil
 }
 
+// DeletePermanently removes every stored version of the object, including
+// delete markers, so its bytes stop being billed. Requires the application
+// key to list and delete object versions. See s3PermanentDelete.
+func (b *BackblazeStorage) DeletePermanently(ctx context.Context, key string) error {
+	return s3PermanentDelete(ctx, b.client, b.bucket, key, b.fullKey(key))
+}
+
 // Delete removes the object. On a versioned bucket this writes a delete
 // marker (the object becomes invisible), which is the right behaviour
 // for the orphan-row GC — the bytes stop counting against listings, and

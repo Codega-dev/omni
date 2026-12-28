@@ -168,6 +168,13 @@ func (s *S3Storage) Stat(ctx context.Context, key string) (int64, string, error)
 	return size, etag, nil
 }
 
+// DeletePermanently removes every stored version of the object, including
+// delete markers, so its bytes stop being billed. Requires the application
+// key to list and delete object versions. See s3PermanentDelete.
+func (s *S3Storage) DeletePermanently(ctx context.Context, key string) error {
+	return s3PermanentDelete(ctx, s.client, s.bucket, key, s.fullKey(key))
+}
+
 // Delete removes the object.
 func (s *S3Storage) Delete(ctx context.Context, key string) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
