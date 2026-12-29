@@ -187,6 +187,68 @@ func TestConvFirstRequestSaves(t *testing.T) {
 	}
 }
 
+func TestConvSecondServerTurnStoresEmptyTier(t *testing.T) {
+	dUp := &convUpstream{script: []string{
+		`{"choices":[{"delta":{"content":"d"},"finish_reason":null}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
+	}}
+	sUp := &convUpstream{script: []string{
+		`{"choices":[{"delta":{"content":"s"},"finish_reason":null}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
+	}}
+	srv, ft, _ := newConvServer(t, dUp, Config{TurnTimeoutSecs: 10})
+	// The second server's upstream replaces the default's handler for
+	// /models and /chat/completions via its own server.
+	sSrv := httptest.NewServer(http.HandlerFunc(sUp.handler))
+	t.Cleanup(sSrv.Close)
+	srv.cfg.Strong = Seat{Endpoint: sSrv.URL, Model: "s-model"}
+	// The second server's /models answers with the m1 entry only, so
+	// use its configured model: routeModel reaches it by exact id.
+	srv.cfg.Models = "s-model"
+	// First turn: the default server's model.
+	raw, err := srv.openAICompletions(convCtx(), convRequest(t, []map[string]any{
+		{"role": "user", "content": "hi"},
+	}, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := statusOf(t, raw); status != 200 {
+		t.Fatalf("default status %d: %s", status, raw)
+	}
+	waitTurnDone(t, ft, "tk-1", "done")
+	// Second turn: the second server's configured model (listed only
+	// by the second server's endpoint).
+	body, _ := json.Marshal(map[string]any{
+		"request": map[string]any{
+			"model":    "s-model",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}, map[string]any{"role": "assistant", "content": "d"}, map[string]any{"role": "user", "content": "again"}},
+			"stream":   false,
+		},
+		"conversation": "tk-1",
+	})
+	raw, err = srv.openAICompletions(convCtx(), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := statusOf(t, raw); status != 200 {
+		t.Fatalf("second status %d: %s", status, raw)
+	}
+	waitTurnDone(t, ft, "tk-1", "done")
+	var assistants []fakeTurn
+	for _, tr := range ft.turnsSnapshot() {
+		if tr.Role == "assistant" {
+			assistants = append(assistants, tr)
+		}
+	}
+	if len(assistants) != 2 {
+		t.Fatalf("assistant turns = %+v", assistants)
+	}
+	if assistants[0].Model != "m1" || assistants[0].Tier != "" {
+		t.Errorf("default turn = %+v, want model m1 tier empty", assistants[0])
+	}
+	if assistants[1].Model != "s-model" || assistants[1].Tier != "" {
+		t.Errorf("second-server turn = %+v, want model s-model tier empty", assistants[1])
+	}
+}
+
 func TestConvSecondRequestSavesOnlyNew(t *testing.T) {
 	up := &convUpstream{script: []string{
 		`{"choices":[{"delta":{"content":"first"},"finish_reason":null}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,

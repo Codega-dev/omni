@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -168,6 +169,78 @@ func TestOpenAIModels_BothServersUnchangedAndFiltered(t *testing.T) {
 				t.Errorf("filtered list should drop %s: %v", drop, ids)
 			}
 		}
+	}
+}
+
+func modelIDs(t *testing.T, raw []byte) []string {
+	t.Helper()
+	_, body := decodeStatusBody(t, raw)
+	var list struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	ids := make([]string, 0, len(list.Data))
+	for _, e := range list.Data {
+		var h struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(e, &h)
+		ids = append(ids, h.ID)
+	}
+	return ids
+}
+
+func TestOpenAIModels_DefaultModelFirst(t *testing.T) {
+	d := newFakeUpstream(t, `{"object":"list","data":[{"id":"b","object":"model"},{"id":"a","object":"model"},{"id":"c","object":"model"}]}`, 200, nil)
+	s := newFakeUpstream(t, `{"object":"list","data":[{"id":"x","object":"model"},{"id":"y","object":"model"}]}`, 200, nil)
+	cfg := Config{
+		Default:         Seat{Endpoint: d.srv.URL, Model: "a"},
+		Strong:          Seat{Endpoint: s.srv.URL, Model: "x"},
+		TurnTimeoutSecs: 10,
+	}
+	srv := &server{store: newFakeStore(), cfg: cfg, rootCtx: context.Background()}
+	raw, err := srv.openAIModels(openAICtx("u1"), []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := modelIDs(t, raw), []string{"a", "b", "c", "x", "y"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ids = %v, want %v", got, want)
+	}
+	// Filtered: the two configured models are admitted and the default
+	// stays first.
+	cfg.Models = "b,x"
+	srv.cfg = cfg
+	raw, err = srv.openAIModels(openAICtx("u1"), []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := modelIDs(t, raw), []string{"a", "b", "x"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("filtered ids = %v, want %v", got, want)
+	}
+}
+
+func TestOpenAICompletions_StrongIsModelNotFound(t *testing.T) {
+	d := newFakeUpstream(t, `{"object":"list","data":[{"id":"d-1","object":"model"}]}`, 200, nil)
+	s := newFakeUpstream(t, `{"object":"list","data":[{"id":"s-1","object":"model"}]}`, 200, nil)
+	cfg := Config{
+		Default:         Seat{Endpoint: d.srv.URL, Model: "d-1"},
+		Strong:          Seat{Endpoint: s.srv.URL, Model: "s-1"},
+		TurnTimeoutSecs: 10,
+	}
+	srv := &server{store: newFakeStore(), cfg: cfg, rootCtx: context.Background()}
+	body, _ := json.Marshal(map[string]any{
+		"request": map[string]any{"model": "strong", "messages": []any{}},
+	})
+	raw, err := srv.openAICompletions(openAICtx("u1"), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, b := decodeStatusBody(t, raw)
+	if status != 404 || !strings.Contains(string(b), `"code":"model_not_found"`) ||
+		!strings.Contains(string(b), `model 'strong' not found`) {
+		t.Errorf("strong: status %d body %s", status, b)
 	}
 }
 
