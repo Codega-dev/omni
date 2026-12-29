@@ -245,10 +245,6 @@ func TestOpenAICompletions_RoutingAndAliases(t *testing.T) {
 	if _, body, _ := d.last(); !strings.Contains(string(body), `"model":"d-1"`) {
 		t.Errorf("default alias body: %s", body)
 	}
-	call("strong", "c2")
-	if _, body, _ := s.last(); !strings.Contains(string(body), `"model":"s-model"`) {
-		t.Errorf("strong alias body: %s", body)
-	}
 }
 
 func TestOpenAICompletions_BodyChanges(t *testing.T) {

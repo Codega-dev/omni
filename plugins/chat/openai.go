@@ -297,12 +297,6 @@ func (s *server) routeModel(model string, forceRefresh bool) (routedSeat, bool) 
 	if model == "default" {
 		return routedSeat{seat: s.cfg.Default, entry: findEntry(seatInfo{seat: s.cfg.Default}, s.cfg.Default.Model)}, true
 	}
-	if model == "strong" {
-		if !s.cfg.StrongConfigured() {
-			return routedSeat{}, false
-		}
-		return routedSeat{seat: s.cfg.Strong, strong: true, entry: findEntry(seatInfo{seat: s.cfg.Strong, strong: true}, s.cfg.Strong.Model)}, true
-	}
 	if model == s.cfg.Default.Model {
 		return routedSeat{seat: s.cfg.Default, entry: findEntry(seatInfo{seat: s.cfg.Default}, model)}, true
 	}
@@ -499,16 +493,11 @@ func (s *server) openAICompletions(ctx context.Context, body []byte) ([]byte, er
 	}
 	routed, ok := s.routeModel(model, false)
 	if !ok {
-		if model == "strong" && !s.cfg.StrongConfigured() {
-			return openAIError(404, "model 'strong' not found", "invalid_request_error", "model_not_found"), nil
-		}
 		return openAIError(404, fmt.Sprintf("model '%s' not found", model), "invalid_request_error", "model_not_found"), nil
 	}
 	// Mutate the client's body: model alias, reasoning effort, stream usage.
 	upstreamModel := model
 	if model == "default" {
-		upstreamModel = routed.seat.Model
-	} else if model == "strong" {
 		upstreamModel = routed.seat.Model
 	}
 	if upstreamModel != model {
