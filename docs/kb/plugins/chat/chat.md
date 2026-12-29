@@ -45,8 +45,8 @@ say what a turn ran on and how it ended:
 
 - `model` — the model id this assistant row's turn ran on; written
   when the row is created.
-- `tier` — `""` for the default seat, `strong` for the strong seat;
-  written with `model`.
+- `tier` — empty on new rows (the `model` says what answered); old rows
+  may carry `strong`; written with `model`.
 - `request_id` — `->ChatTurnRequests.id`; what was sent with this turn
   besides the transcript.
 - `finish_reason` — the provider's finish reason for a finished
@@ -80,9 +80,10 @@ Every turn writes down what it ran on and what it was given, so a
 stored turn can be replayed or kept as training material later.
 Nothing here changes what the model is sent or what a client sees.
 
-- **Which model and seat.** The reply row carries `model` and `tier`
-  from the moment it is created, so a row that later fails, is stopped
-  or is interrupted by a restart still names its model.
+- **Which model and server.** The reply row carries `model` (and an
+  empty `tier` on new rows) from the moment it is created, so a row
+  that later fails, is stopped or is interrupted by a restart still
+  names its model.
 - **What was sent besides the transcript.** The configured system
   prompt, the turn's own system text, the tool definitions and the
   reasoning effort go into one `ChatTurnRequests` row, and the
@@ -112,14 +113,10 @@ person, like their messages: `ChatTurnRequests` is
 
 ## Handlers
 
-- `chat.models {}` — `{ default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }`: the
-  configured default, the `CHAT_MODELS` list offered to clients,
-  `tiers`, the configured tiers other than the default — `["strong"]`
-  when the strong seat is configured, `[]` (never null) otherwise —
-  plus `vision`, the configured `CHAT_VISION_MODELS` ids (never null),
-  and `vision_tiers`, the tiers whose seat's model takes images
-  (never null), plus `voice` and `voice_message` (see
-  [Transcription](#transcription)).
+- `chat.models {}` — `{ default, models: [{id, label}], vision, voice, voice_message }`: the
+  configured default, the `CHAT_MODELS` list offered to clients, plus
+  `vision`, the configured `CHAT_VISION_MODELS` ids (never null), plus
+  `voice` and `voice_message` (see [Transcription](#transcription)).
 - `chat.conversation.create { title?, model?, group_id? }` — files a
   Conversations ticket as the caller.
 - `chat.conversation.stop { ticket_id }` — stops the running turn on
@@ -148,10 +145,11 @@ endpoint is treated as a model server: `chat.openai.models` asks every
 configured server for `GET <endpoint>/models` (once per distinct endpoint,
 cached 60 s) and passes entries through unchanged, filtered to `CHAT_MODELS`
 plus the two seat models when `CHAT_MODELS` is non-empty. A server whose
-list cannot be read contributes its seat's model (and, for the default seat,
-the `CHAT_MODELS` ids with their labels). `chat.openai.completions` routes
-`default` and `strong` to their seats and any other id to the server that
-listed it (refreshing once; 404 `model_not_found` when nobody lists it),
+list cannot be read contributes its configured model (and, for the default
+server, the `CHAT_MODELS` ids with their labels). `chat.openai.completions`
+routes `default` to the default server's model and any other id to the
+server that listed it (refreshing once; 404 `model_not_found` when nobody
+lists it),
 forwarding the client's body with only the model alias, the seat's
 `reasoning_effort` (when the request has none and the seat is not
 `default`), and streamed `stream_options.include_usage` changed; the session
@@ -222,34 +220,30 @@ answers `{}`. A stream that
 named no conversation keeps the Epic 1203 behaviour (cancel and idle
 cancel the upstream call).
 
-## Seats and tiers
+## Two model servers
 
-The plugin holds two seats, each with its own endpoint, model, session
-header, API key and input, cached-input and output prices; the user
-agent, system prompt and turn timeout are shared.
+The plugin holds two model servers, each with its own endpoint, model,
+session header, API key and input, cached-input and output prices; the
+user agent, system prompt and turn timeout are shared.
 
-- The **default seat** serves ordinary chat, a small, fast model. On a
-  developer machine that may be a local model server with an
-  OpenAI-compatible endpoint and no key.
-- The optional **strong seat** serves `tier: "strong"`. garnish's design
-  conversations ask for the strong tier instead of naming a model; this
-  plugin's configuration says which endpoint and model that is. The
-  seat is configured only when both `CHAT_STRONG_ENDPOINT` and
+- The **default server** serves ordinary chat, a small, fast model. On
+  a developer machine that may be a local model server with an
+  OpenAI-compatible endpoint and no key. Its configured model is the
+  model `default` means and the first one listed.
+- The optional **second server** serves its own models. It is
+  configured only when both `CHAT_STRONG_ENDPOINT` and
   `CHAT_STRONG_MODEL` are set. Both empty is not a fault — the
-  deployment has no strong tier, and production installs leave it so.
-  One without the other registers the plugin as needs-configuration
-  with a message naming the missing key.
-
-`chat.models` still reports `tiers` (`["strong"]` when the strong seat
-is configured, `[]` otherwise), so a client can ask whether a strong
-seat is configured.
+  deployment has only the default server, and production installs
+  leave it so. One without the other registers the plugin as
+  needs-configuration with a message naming the missing key. Its
+  configured model is the fallback offered only when that server's
+  model list cannot be read.
 
 ## Images
 
 `CHAT_VISION_MODELS` is the comma-separated list of model ids that take
-images: an id may be the default seat's model, the strong seat's model
-or any offered model. `chat.models` reports it as `vision` and the
-tiers whose seat's model takes images as `vision_tiers`.
+images: an id may be the default server's model, the second server's
+model or any offered model. `chat.models` reports it as `vision`.
 
 A `user` message's `image/*` attachments are read as the caller
 (`plugin.AsCaller`), so a file id the person who sent the turn cannot
@@ -310,14 +304,14 @@ no `Authorization` header.
 | `CHAT_INPUT_PRICE_PER_MILLION`, `CHAT_OUTPUT_PRICE_PER_MILLION` | default seat's USD per million tokens; both zero records no spend |
 | `CHAT_CACHED_INPUT_PRICE_PER_MILLION` | default seat's USD per million cached prompt tokens; zero uses the input price |
 | `CHAT_REASONING_EFFORT` | default seat's `reasoning_effort`: `default` (shipped; sends no field) \| `none` \| `low` \| `medium` \| `high` |
-| `CHAT_STRONG_REASONING_EFFORT` | strong seat's `reasoning_effort`, same values |
-| `CHAT_STRONG_ENDPOINT`, `CHAT_STRONG_MODEL` | the strong seat; both empty (shipped) means no strong tier |
-| `CHAT_STRONG_SESSION_HEADER` | strong seat's session header (default `x-opencode-session`) |
-| `CHAT_STRONG_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_CACHED_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_OUTPUT_PRICE_PER_MILLION` | strong seat's prices, same rules |
+| `CHAT_STRONG_REASONING_EFFORT` | second server's `reasoning_effort`, same values |
+| `CHAT_STRONG_ENDPOINT`, `CHAT_STRONG_MODEL` | the second server; both empty (shipped) means only the default server. `CHAT_STRONG_MODEL` is the second server's fallback model, offered only when that server's model list cannot be read |
+| `CHAT_STRONG_SESSION_HEADER` | second server's session header (default `x-opencode-session`) |
+| `CHAT_STRONG_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_CACHED_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_OUTPUT_PRICE_PER_MILLION` | second server's prices, same rules |
 | `CHAT_TURN_TIMEOUT_SECS` | one turn's bound (default 600) |
 | `CHAT_API_KEY`, `CHAT_STRONG_API_KEY` | per-seat keys (secrets file only; optional) |
 
-A cleared endpoint or model, or a half-set strong seat, registers the
+A cleared endpoint or model, or a half-set second server, registers the
 plugin as needs-configuration instead of pretending to work. An empty
 key is not a fault. So is a reasoning effort outside the five values;
 the message names the key and lists them.
@@ -378,7 +372,7 @@ card.
   65,536, and generated about 100 tokens a second on code and tool calls
   and about 75 on prose.
 
-### Worked configuration: a local default seat, an OpenCode Go strong seat
+### Worked configuration: a local default server, an OpenCode Go second server
 
 In the ini (`configs/chat-plugin.local.ini` in dev,
 `/etc/omni/chat-plugin.ini` in production); angle brackets are
