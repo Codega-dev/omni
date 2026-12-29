@@ -81,6 +81,12 @@ func chatModel(t *testing.T) *httptest.Server {
 // lets p use it, as an operator would later in the life of a server.
 func (w *world) addChat(p *person) error {
 	w.t.Helper()
+	return w.addChatWith(p, chatModel(w.t))
+}
+
+// addChatWith is addChat with another model.
+func (w *world) addChatWith(p *person, model *httptest.Server) error {
+	w.t.Helper()
 	build := exec.Command("go", "build", "-o", filepath.Join(w.e2eEnv.dir, "build", "chat"), ".")
 	build.Dir = filepath.Join(w.repo, "plugins", "chat")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -89,7 +95,7 @@ func (w *world) addChat(p *person) error {
 	copyFile(w.t, filepath.Join(w.repo, "configs", "chat-plugin.ini"), filepath.Join(w.dir, "configs", "chat-plugin.ini"), 0o600)
 	copyFile(w.t, filepath.Join(w.repo, "packaging", "plugins.d", "chat.json"), filepath.Join(w.dir, "plugins.d", "chat.json"), 0o600)
 	writeFiles(w.t, filepath.Join(w.dir, "configs"), map[string]string{"chat-plugin.local.ini": "OMNI_ENDPOINT = " + w.base + "/query\n" +
-		"CHAT_ENDPOINT = " + chatModel(w.t).URL + "\nCHAT_MODEL = scripted\nCHAT_MODELS = scripted=Scripted\n"})
+		"CHAT_ENDPOINT = " + model.URL + "\nCHAT_MODEL = scripted\nCHAT_MODELS = scripted=Scripted\n"})
 	w.installPlugin("chat")
 	// omni reads its plugins.d as it starts.
 	w.stop("omni", syscall.SIGTERM)

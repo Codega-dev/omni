@@ -20,7 +20,10 @@ type Page struct {
 	Slug string // e.g. "setup/install"
 	Path string // e.g. "setup/install.md"
 	Meta frontmatter.Meta
-	Body []byte // content after front matter stripped
+	// Front is what stands before Body in the file, the front matter: Front and
+	// Body together are the file.
+	Front string
+	Body  []byte // content after front matter stripped
 	// Version is the content-source version token (backend.FileMeta.Version)
 	// of the file this page was parsed from. reload carries it so a later
 	// reload can reuse this page when List reports the same version, skipping
@@ -67,10 +70,11 @@ func ParsePage(path string, raw []byte) (*Page, error) {
 		return nil, err
 	}
 	return &Page{
-		Slug: slugOf(path),
-		Path: path,
-		Meta: meta,
-		Body: body,
+		Slug:  slugOf(path),
+		Path:  path,
+		Meta:  meta,
+		Front: string(raw[:len(raw)-len(body)]),
+		Body:  body,
 	}, nil
 }
 

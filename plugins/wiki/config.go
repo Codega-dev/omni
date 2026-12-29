@@ -89,6 +89,9 @@ type Config struct {
 	Name, Title, Description, GroupID string
 	// GitRepo is the repository's name in the git plugin, "" for its first.
 	GitRepo string
+	// RulesPage is WIKI_RULES_PAGE: the path of the page whose rules wiki.check_text
+	// holds a text against, "" for none.
+	RulesPage string
 	// Repositories are the others, and RepositoriesList what WIKI_REPOSITORIES says.
 	Repositories     []Config
 	RepositoriesList string
@@ -171,6 +174,10 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 			loadedBrand = b
 		}
 	}
+	rulesPage := strings.TrimPrefix(get("WIKI_RULES_PAGE"), "/")
+	if rulesPage != "" && !strings.HasSuffix(rulesPage, ".md") {
+		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_RULES_PAGE: %q is not a page's file path, such as writing/rules.md", rulesPage)
+	}
 	cfg := Config{
 		Title:            get("WIKI_TITLE"),
 		Description:      get("WIKI_DESCRIPTION"),
@@ -188,6 +195,7 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		SignScope:       scope,
 		GuideChangeLog:  changeLog,
 		BrandDir:        brandDir,
+		RulesPage:       rulesPage,
 		Brand:           loadedBrand,
 		Notify:          notify,
 		MailName:        mailName,
@@ -342,6 +350,7 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
 		"WIKI_GUIDE_CHANGE_LOG": map[bool]string{true: "on", false: "off"}[cfg.GuideChangeLog],
 		"WIKI_BRAND_DIR":        cfg.BrandDir,
+		"WIKI_RULES_PAGE":       cfg.RulesPage,
 
 		"WIKI_TITLE":        cfg.Title,
 		"WIKI_DESCRIPTION":  cfg.Description,

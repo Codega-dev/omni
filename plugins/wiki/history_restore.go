@@ -97,7 +97,7 @@ func (s *server) historyRestore(ctx context.Context, body []byte) ([]byte, error
 	out, err := s.saveFiles(ctx, saveJob{
 		draft: draft, draftName: "Restore " + title, message: "Restore an earlier version of " + title,
 		files:      []fileSave{{path: file, source: &source, removeFM: true, base: &base}},
-		withErrors: true,
+		keepErrors: true,
 	})
 	if err != nil {
 		return nil, err

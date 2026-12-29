@@ -2,20 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"example.com/omni/plugin"
 )
 
-func TestWikiToolsRegisteredReadOnly(t *testing.T) {
+func TestWikiToolsRegistered(t *testing.T) {
 	specs := wikiToolSpecs()
-	if len(specs) != 3 {
-		t.Fatalf("tool specs = %d, want exactly 3", len(specs))
-	}
+	writes := map[string]bool{"wiki.save_page": true, "wiki.apply_addition": true, "wiki.apply_additions": true}
 	for _, sp := range specs {
-		if !sp.ReadOnly {
-			t.Errorf("tool %s is not read-only", sp.Name)
+		if sp.ReadOnly == writes[sp.Name] {
+			t.Errorf("tool %s says read-only: %v", sp.Name, sp.ReadOnly)
+		}
+		if !json.Valid(sp.InputSchema) {
+			t.Errorf("the schema of %s is no JSON", sp.Name)
 		}
 		if strings.TrimSpace(sp.Description) == "" {
 			t.Errorf("tool %s has an empty description", sp.Name)

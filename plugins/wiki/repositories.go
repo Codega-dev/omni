@@ -38,7 +38,7 @@ var repoNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 // All others are the first's unless the entry has its own.
 var repoSettings = []string{
 	"WIKI_TITLE", "WIKI_DESCRIPTION", "WIKI_GROUP_ID", "WIKI_GIT_REPO", "WIKI_GIT_WORKTREE",
-	"WIKI_CONTENT_DIR", "WIKI_LANGUAGE_FOLDERS",
+	"WIKI_CONTENT_DIR", "WIKI_LANGUAGE_FOLDERS", "WIKI_RULES_PAGE",
 }
 
 // loadRepositories reads WIKI_REPOSITORIES: a JSON list on one line, whose entries
@@ -322,6 +322,9 @@ func (g gatedTools) Tool(name, description string, inputSchema json.RawMessage, 
 }
 
 func (g gatedTools) ToolReadOnly(name, description string, inputSchema json.RawMessage, _ plugin.HandleFunc) {
+	if name == checkTextTool && !slices.ContainsFunc(g.rs.list, func(r *repository) bool { return r.cfg.RulesPage != "" }) {
+		return // nothing it could hold a text against
+	}
 	g.p.ToolReadOnly(name, description, g.schema(inputSchema), g.rs.handle(name))
 }
 

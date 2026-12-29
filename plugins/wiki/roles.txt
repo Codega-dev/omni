@@ -71,6 +71,10 @@ invoke wiki.search.query
 invoke wiki.search.answer
 invoke wiki.search.options
 invoke wiki.search.feedback
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
 
 [wiki_editor]
 subscribe channel:wiki.changed
@@ -138,6 +142,17 @@ invoke wiki.search.query
 invoke wiki.search.answer
 invoke wiki.search.options
 invoke wiki.search.feedback
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
+invoke wiki.save_page
+invoke wiki.plan_addition
+invoke wiki.apply_addition
+invoke wiki.extract_additions
+invoke wiki.apply_additions
+invoke wiki.check_coverage
+invoke wiki.check_text
 # BEGIN editors-also-publish (day-one decision; delete to narrow)
 invoke wiki.draft.publish
 invoke wiki.draft.schedule
@@ -156,3 +171,14 @@ invoke wiki.*
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
+invoke wiki.save_page
+invoke wiki.plan_addition
+invoke wiki.apply_addition
+invoke wiki.extract_additions
+invoke wiki.apply_additions
+invoke wiki.check_coverage
+invoke wiki.check_text

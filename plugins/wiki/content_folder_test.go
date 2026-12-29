@@ -220,9 +220,24 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.translate.cancel", editor, map[string]any{"job": "x"}, nil, "no such translation"},
 		{"wiki.translation.confirm", editor, map[string]any{"paths": []string{"guides/tides.md"}}, nil, "one language"},
 		{"wiki.translation.guidance", editor, map[string]any{"lang": "de"}, nil, "one language"},
+		{"wiki.get_page", editor, map[string]any{"slug": "/guides/tides/", "source": true}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.grep", editor, map[string]any{"query": "Harbour book"}, []string{`"path":"guides/book.md"`, `"line":2`}, ""},
+		{"wiki.get_history", editor, map[string]any{"path": "/guides/ferry/", "limit": 1}, []string{`diff --git a/guides/ferry.md b/guides/ferry.md`, `"truncated":true`}, ""},
+		{"wiki.draft.create", editor, map[string]any{"name": "moor"}, nil, ""},
+		{"wiki.save_page", editor, map[string]any{"draft": "moor", "path": "guides/moor.md", "content": page("Mooring", "[Gone](/gone/)"), "message": "Mooring"}, []string{`"path":"guides/moor.md"`, "broken_link"}, ""},
+		{"wiki.list_drafts", editor, nil, []string{`"guides/moor.md"`}, ""},
+		{"wiki.get_draft", editor, map[string]any{"draft": "moor"}, []string{`"path":"guides/moor.md"`, "broken_link"}, ""},
+		{"wiki.plan_addition", in(cam), map[string]any{"text": "The quay is lit at night.", "path": "guides/tides.md"}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.extract_additions", editor, map[string]any{"text": "The quay is lit at night."}, nil, ""},
+		{"wiki.check_text", editor, map[string]any{"text": "Cheap!"}, nil, "WIKI_RULES_PAGE"},
+		{"wiki.check_coverage", editor, map[string]any{"question": "When is high tide?", "answer": "At noon."}, nil, "not configured"},
+		{"wiki.apply_addition", editor, map[string]any{"path": "guides/tides.md", "anchor_text": "High at noon.", "insertion": "Low at six."}, []string{`"path":"guides/tides.md"`, `"status":"suggested"`}, ""},
+		{"wiki.apply_additions", editor, map[string]any{"additions": []any{map[string]any{"path": "guides/tides.md", "anchor_text": "High at noon.", "insertion": "Low at six."}}}, []string{`"path":"guides/tides.md"`}, ""},
 	}
+	s.model = scripted(`{"path":"guides/tides.md","anchorText":"High at noon.","insertion":"The quay is lit at night.","claims":[]}`)
 
-	handlers := map[string]plugin.HandleFunc{"wiki.find_pages": s.findPagesTool, "wiki.get_page": s.getPageTool, "wiki.search": s.searchTool}
+	handlers := map[string]plugin.HandleFunc{}
+	registerWikiTools(toolCollector(handlers), s)
 	for _, h := range s.handlers() {
 		handlers[h.name] = h.fn
 	}
@@ -248,6 +263,9 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		raw, err := json.Marshal(req)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.HasSuffix(c.handler, "_addition") || c.handler == "wiki.extract_additions" || c.handler == "wiki.check_coverage" {
+			c.ctx = plugin.WithCallerToken(c.ctx, "caller-tok") // they ask a model as the caller
 		}
 		out, err := fn(c.ctx, raw)
 		if c.needs != "" {

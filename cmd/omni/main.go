@@ -1319,6 +1319,12 @@ func main() {
 		"search.answer": time.Minute,
 		// The same for a wiki's pages, one call further out.
 		"wiki.search.answer": 65 * time.Second,
+		// These ask a model that reads several whole pages, twice when its first
+		// answer cannot be used, or a long text.
+		"wiki.plan_addition":     3 * time.Minute,
+		"wiki.extract_additions": 2 * time.Minute,
+		"wiki.check_coverage":    5 * time.Minute,
+		"wiki.check_text":        2 * time.Minute,
 		// chat.openai.completions: a non-streamed completion waits for
 		// the whole answer, so it gets a 10-minute budget. The other
 		// chat.openai.* handlers keep the default.

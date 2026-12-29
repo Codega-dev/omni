@@ -85,7 +85,7 @@ pagination.
 
 A plugin advertises a handler as a tool with `p.Tool` / `p.ToolReadOnly` (see
 [Plugins](plugins.md#tools) "Tools"); it is opt-in. The search plugin advertises
-its tools, each listed under its MCP name (the handler name with `.` replaced
+its tools and the wiki plugin its own (reading, drafts, [adding a fact](plugins/wiki/wiki.md#model-tools)), each listed under its MCP name (the handler name with `.` replaced
 by `_`). A spec marked read-only lists with the read-only hint above.
 
 - **Listing by grant.** `tools/list` appends, after the engine tools, one tool per advertised

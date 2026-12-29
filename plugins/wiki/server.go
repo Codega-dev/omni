@@ -24,6 +24,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
+	"example.com/omni/plugin/ask"
 )
 
 // server holds the shared state that the wiki plugin handlers operate on.
@@ -77,6 +78,9 @@ type server struct {
 	// pdfSizes holds the pdfSize of stored PDFs by group and file id.
 	pdfSizes sync.Map
 
+	// rulesPage is the path of the page wiki.check_text reads, "" for none.
+	rulesPage string
+
 	// brand is the configured brand for printed documents.
 	brand brand.Brand
 
@@ -105,6 +109,10 @@ type server struct {
 	reviewLocks
 	// now is the clock reviews are stamped with; nil is time.Now.
 	now func() time.Time
+
+	// model answers for the tools that ask one (addition.go); main sets the chat
+	// plugin (plugin/ask). With nil they say so.
+	model ask.Model
 
 	// signs is what the signature handlers need besides the repository.
 	signs signing

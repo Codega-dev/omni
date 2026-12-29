@@ -64,8 +64,11 @@ type saveJob struct {
 	expectHead string // existing draft only
 	files      []fileSave
 	deletes    []fileDelete
-	// withErrors saves in spite of new errors, but for a changed signed key.
-	withErrors bool
+	// keepErrors saves a change that causes errors and answers them, where a save
+	// is else refused: for a change of several pages that is made one page at a
+	// time, or for an earlier version put back. The publish gate holds the draft until they are gone. A changed
+	// signed: key is refused all the same.
+	keepErrors bool
 }
 
 // staleEntry is one file whose base_version no longer matches, in the wiki's
@@ -226,8 +229,8 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 //  2. build every file's bytes and validate the change against that
 //     snapshot (scope change: the touched pages plus every page linking into
 //     a changed path, so a delete's inbound links count);
-//  3. refuse with invalid if the change causes any new error (withErrors
-//     lets a restore through, for the publish gate to hold);
+//  3. refuse with invalid if the change causes any new error, unless the
+//     caller keeps them (saveJob.keepErrors), for the publish gate to hold;
 //  4. commit through git.commit pinned to the snapshot: expect_head for an
 //     existing draft, from for a new one. A draft that moved in between
 //     answers moved, so nothing unvalidated is written;
@@ -369,10 +372,10 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 		if err := s.checkSigned(ctx, &check, snap, current); err != nil {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
 		}
-		if refused := newErrors(check); len(refused) > 0 && (!job.withErrors || slices.ContainsFunc(refused, func(f pathFinding) bool { return f.Code == codeSignedChanged })) {
+		if refused(check, job.keepErrors) {
 			return saveOutcome{
 				Status: statusInvalid, Draft: job.draft, Head: snap.Head,
-				NewErrors: refused, Diagnostics: check.Files, Counts: &check.Counts,
+				NewErrors: newErrors(check), Diagnostics: check.Files, Counts: &check.Counts,
 			}, nil
 		}
 		if job.draft == "" {
@@ -429,6 +432,14 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 		out.Diagnostics, out.Counts = check.Files, &check.Counts
 	}
 	return out, nil
+}
+
+// refused reports whether a save with this check is refused.
+func refused(check validate.Result, keepErrors bool) bool {
+	if !keepErrors {
+		return check.Counts.NewErrors > 0
+	}
+	return slices.ContainsFunc(newErrors(check), func(f pathFinding) bool { return f.Code == codeSignedChanged })
 }
 
 // fileContent builds the bytes one file is written with, enforcing the

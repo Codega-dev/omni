@@ -99,6 +99,7 @@
 //	wiki.history.restore { slug | path, version, draft? }    -> wiki.save_many's answer, or { status: "unchanged", draft } (editors)
 //	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
+//	                    { slug | path, source: true | draft } -> { path, link, draft?, front_matter, source }: the file, to edit it
 //	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
 //	wiki.search.query   { query, mode: smart | word | title, lang?, guides?, unlisted?, exclude?, k? }
 //	                                                     -> { hits: [{path, slug, title, marks?, sections?: [{title, trail?, anchor?, excerpt, marks?}]}], total, cut? };
@@ -108,6 +109,18 @@
 //	                                                     sources: [{path, slug, title, sections, cited, parts}] }; the search plugin's search.answer, as the caller
 //	wiki.search.options {}                            -> { smart, answers, default_style?, rules?, max_*_bytes? }: what the caller can use
 //	wiki.search.feedback { query, path?, comment?, kind?: reported | unanswered } -> { ok: true }; a row of WikiSearchFeedback
+//	wiki.grep           { query, folder?, k? }               -> { hits: [{path, title, link, line, text}], truncated? }
+//	wiki.get_history    { path, draft?, limit? }             -> { path, link, draft?, history: [{sha, date, author, message, diff}], truncated? }
+//	wiki.save_page      { path, content, message, draft?, draft_name? } -> { status: saved, draft, path, link, validation_errors, validation_unavailable?, warnings };
+//	                                                     saves with errors too (tools_drafts.go)
+//	wiki.list_drafts    { mine? }                            -> { drafts: [{draft, name, pages, creator?, assignee?, updated?, validation_errors, open_suggestions, open_comments, ...}], truncated? }
+//	wiki.get_draft      { draft }                            -> the draft, plus { changes, validation_errors: [finding], suggestions?, comments, waiting_for? }
+//	wiki.plan_addition  { text, path?, ... }                 -> the page and line a fact goes to, and what the wiki says like it; writes nothing (addition.go)
+//	wiki.apply_addition { path, operation?, anchor_text, insertion | replacement, ... } -> { draft, draft_name, path, link, status: suggested | edited }
+//	wiki.extract_additions { text }                          -> { claims: [{id, text, kind, source_quote}] }
+//	wiki.apply_additions { additions: [...], draft_name? }   -> { draft, draft_name, pages, merged?, rejected? }
+//	wiki.check_coverage { question, answer, exclude_prefixes?, k?, recheck? } -> { verdict, missing_facts, contradictions, evidence, skipped_facts, rationale, claims, recheck?, passages }
+//	wiki.check_text     { text }                             -> { compliant, summary, violations, rules }; with WIKI_RULES_PAGE only
 //
 // It publishes the ephemeral event wiki.changed {draft, head?, paths?} when
 // what it answers has changed (events.go).
@@ -154,6 +167,8 @@
 //
 // Optional:
 //
+//	WIKI_RULES_PAGE      — file path of the page whose rules wiki.check_text
+//	                       holds a text against; "" = there is no such tool
 //	WIKI_SEARCH_REPO_ID  — repo_id for search plugin indexing (default: "-",
 //	                       which disables search indexing)
 package main
@@ -341,13 +356,19 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 		sc.of(cfg)
 	}
 
-	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope, repo: cfg.Name, group: cfg.GroupID, guideChangeLog: cfg.GuideChangeLog}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope, rulesPage: cfg.RulesPage, repo: cfg.Name, group: cfg.GroupID, guideChangeLog: cfg.GuideChangeLog}
 	// wiki.search runs as the caller: hand-built search requests carry the
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.
 	srv.callerBearer = p.Client.Bearer
 	// wiki.access asks the server what the caller may do, as the caller.
 	srv.graph = p.Client
+	// Whatever needs a language model asks the chat plugin's, as the caller.
+	model, err := ask.New(p.Client)
+	if err != nil {
+		log.Fatalf("wiki plugin: %v", err)
+	}
+	srv.model = model
 	// wiki.changed tells clients to read again; see events.go.
 	srv.publish = publishFor(p, cfg)
 	srv.keepFeedback = feedbackIn(p.Client)
@@ -367,10 +388,6 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 		srv.signs.scope = cfg.SignScope
 		srv.signs.repo = signRepo(cfg)
 		srv.schedules = gqlSchedules{client: p.Client, repo: cfg.Name}
-		model, err := ask.New(p.Client)
-		if err != nil {
-			log.Fatalf("wiki plugin: %v", err)
-		}
 		srv.translations.model, srv.translations.store = model, gqlTranslations{client: p.Client}
 	}
 

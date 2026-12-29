@@ -209,7 +209,11 @@ func TestRepositories_OneIsAsBefore(t *testing.T) {
 	if _, tool := reg.schemas["wiki.repos"]; tool {
 		t.Error("wiki.repos is a tool where there is nothing to choose")
 	}
+	if _, tool := reg.schemas[checkTextTool]; tool {
+		t.Error("a text can be checked without rules")
+	}
 	many, _, _ := twoRepos(t)
+	many.list[1].cfg.RulesPage = "rules.md"
 	reg = register(many)
 	for _, sp := range wikiToolSpecs() {
 		if !strings.Contains(reg.schemas[sp.Name], `"repo":{`) || strings.Contains(reg.schemas[sp.Name], "sops") {

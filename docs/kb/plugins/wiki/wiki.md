@@ -694,18 +694,21 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.tree`, `wiki.page`, `wiki.languages`, `wiki.page_path` | nothing; the age of translations and `wiki.page {version}` need `versions` |
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
 | `wiki.search.query`, `wiki.search.answer`, `wiki.search.options`, `wiki.search.feedback` | nothing |
+| `wiki.grep`, `wiki.plan_addition`, `wiki.extract_additions`, `wiki.check_coverage`, `wiki.check_text` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
-| `wiki.history` | `versions` |
+| `wiki.history`, `wiki.get_history` | `versions` |
 | `wiki.history.restore` | `commit`, `versions`, `drafts` |
 | `wiki.validate`, `wiki.inbound`, `wiki.problems` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
+| `wiki.save_page` | `commit`, `drafts`, `versions` |
+| `wiki.apply_addition`, `wiki.apply_additions` | `commit`, `drafts`, `draft_files` |
 | `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
 | `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename` | `draft_files` |
 | `wiki.review.read`, `wiki.review.comment`, `wiki.review.write` | `draft_files`, `drafts`; a `review_version` also `versions` |
-| `wiki.drafts.list`, `wiki.draft.details` | `drafts`, `draft_files`, `versions` |
+| `wiki.drafts.list`, `wiki.draft.details`, `wiki.list_drafts`, `wiki.get_draft` | `drafts`, `draft_files`, `versions` |
 | `wiki.draft.publish` | `publish`, `drafts`, `draft_files`, `commit`, `versions` |
 | `wiki.draft.publish_check`, `wiki.draft.schedule`, `wiki.draft.unschedule` | as `wiki.draft.publish` |
 | `wiki.draft.sync`, `wiki.draft.revert` | `commit`, `drafts`, `draft_files`, `versions` |
@@ -750,7 +753,7 @@ does not learn that the other exists.
   another group the reader is in.
 - The entry's other settings are the keys of `wiki-plugin.ini` without `WIKI_` and in
   lower case. What says what a repository is (`title`, `description`, `content_dir`,
-  `language_folders`, `git_worktree`) an entry has or has not; the rest, such as the
+  `language_folders`, `rules_page`, `git_worktree`) an entry has or has not; the rest, such as the
   brand, is the first's unless the entry has its own. `git_repo` is the name.
 - With `WIKI_SEARCH_REPO_ID` set, each repository has its own index,
   `<that id>-<name>` unless `search_repo_id` says otherwise, found by those who may
@@ -1046,9 +1049,14 @@ again like a changed text.
 
 ## Model tools
 
-The plugin also advertises model-facing tools on `/mcp` (listed as
-`wiki_find_pages`, `wiki_get_page` and `wiki_search`). The first two read the
-default branch only and print page links in the form `/<slug>`.
+The plugin also advertises model-facing tools on `/mcp`, each under its name with
+`_` for `.` (`wiki_get_page`). They are handlers like the others: a person's client
+calls them over `/plugin/<name>`, and what each needs is a grant to invoke it.
+Readers have the first seven, editors all of them. No tool publishes: what an agent
+writes is a draft, and a person publishes it.
+
+With [several repositories](#several-repositories) every tool takes `repo`, and
+`wiki.repos` is a tool too.
 
 - `wiki.find_pages { query (required), k? }` — find pages whose title or slug
   contains `query` (case-insensitive). Title matches are listed first, then
@@ -1063,7 +1071,8 @@ default branch only and print page links in the form `/<slug>`.
   leading `/`, trailing `/`, trailing `.md` are stripped); a folder link
   (`setup`) reads `setup/_index`, and a page of a wiki with
   [languages](#languages) is found without its language folder or ending. Hidden pages are readable. An unknown slug is
-  an error.
+  an error. With `source: true`, or a `draft`, it answers the file as it is stored,
+  front matter included, as JSON: what an agent changes and saves.
 - `wiki.search { query (required), k?, mode? }` — search the wiki's indexed
   pages with the search plugin's hybrid retrieval, over the wiki repository
   only (`allowed_repos` names the repository the plugin indexes into, so the
@@ -1081,6 +1090,46 @@ default branch only and print page links in the form `/<slug>`.
   (`results_glfm`) passed through verbatim, so the consumer renders the same
   citations it renders for `search_find`. Zero hits answer
   `No wiki page matches "<query>".` with no sources section.
+- `wiki.grep { query, folder?, k? }` — the lines of the published files that have a
+  literal text, whatever its case, as a word of its own; `*text*` also finds it
+  inside words. It reads front matter and hidden pages too. `k` is 50, at most 200.
+- `wiki.get_history { path, draft?, limit? }` — who changed a page, when and how.
+- `wiki.list_drafts { mine? }` and `wiki.get_draft { draft }` — what is being worked
+  on, and what keeps a draft from being published: errors, suggestions nobody has
+  answered, signatures that are missing.
+- `wiki.save_page { path, content, message, draft?, draft_name? }` — replace a whole
+  file in a draft, a new one without `draft`. **It saves a page with errors**, which no
+  other save does ([Enforcement](#enforcement)), and answers `validation_errors` for the
+  whole draft: an agent makes several pages that link to each other one call at a time,
+  and has to be able to put them right. Such a draft cannot be published. Content
+  without front matter keeps the front matter the page has.
+
+These ask the operator's model through the [chat plugin](../chat/chat.md), as the
+person who asks: they need `chat_user` besides, and it is their quota. Without a chat
+plugin they answer an error that says so.
+
+- `wiki.plan_addition { text, path?, exclude_prefixes?, ... }` — where one fact belongs:
+  the page, a line of it to follow or to replace (`anchor_text`), and the words to put
+  there. The model never writes a page. It names the line, which is looked up in the
+  page, so nothing else can change. The plan says what the wiki already says like it
+  (`already_in_wiki`, `duplicates`). Nothing is written.
+- `wiki.apply_addition` (needs no model) — carries a plan out: a new draft with the
+  change as a pending [suggestion](#comments-and-suggested-edits) and a comment that says
+  where it comes from. A table row, a line of code or a step between two numbered ones
+  cannot be suggested; there the draft's page has the change itself
+  (`status: "edited"`).
+- `wiki.extract_additions { text }` and `wiki.apply_additions { additions }` — the same for
+  a long text: its facts one by one, and up to 20 plans in one draft. Changes of the same
+  line are put together when they can be (`merged`), else the later is left out
+  (`rejected`).
+- `wiki.check_coverage { question, answer, exclude_prefixes?, k?, recheck? }` — whether the
+  wiki states every fact of an answer somebody once gave. The model has to quote the wiki
+  for each, and a quote that is not in the passage counts for nothing; the verdict is
+  worked out from the facts, not taken from the model. What is missing is searched for
+  again by its own words. It searches as `wiki.search` does.
+- `wiki.check_text { text }` — holds a text against the organisation's own rules, kept on
+  the page `WIKI_RULES_PAGE`. It exists only when that is set. There is no verdict without
+  the rules: a page that is gone, or has next to nothing on it, is an error.
 
 There is no API key to manage: the plugin runs on the server's host and
 takes an ephemeral key from the loopback-only `/plugin/bootstrap`
@@ -1092,7 +1141,8 @@ The wiki writes pages only through `wiki.save_many` and `wiki.save`, and
 publishes only through `wiki.draft.publish`, so every writer that uses the wiki
 (the editor, MCP, agents) is held to the same rule: a change that causes a new error anywhere is refused, and
 errors already present are reported but never block. The responsibility
-follows the change.
+follows the change. The one exception is `wiki.save_page`, which keeps the error in the
+draft and reports it; the publish refuses it all the same.
 
 - **Saves** validate with scope `change`: the touched pages, plus every page
   with a link or image into a changed path. A delete that leaves inbound links
