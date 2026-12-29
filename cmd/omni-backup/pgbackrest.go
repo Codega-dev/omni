@@ -112,7 +112,10 @@ func pgBackRestConfig(s3URL, s3Region string) string {
 	fmt.Fprintf(&b, "repo1-s3-key-secret=%s\n", cfg.B2AppKey)
 	fmt.Fprintf(&b, "repo1-s3-endpoint=%s\n", host)
 	fmt.Fprintf(&b, "repo1-s3-region=%s\n", region)
-	fmt.Fprintf(&b, "repo1-path=%s/pgbackrest\n", strings.TrimSuffix(cfg.B2Prefix, "/"))
+	// pgBackRest refuses a repository path without a leading slash, and drops
+	// that slash again in the object names, so the files land under
+	// <prefix>/pgbackrest/ like every other backup.
+	fmt.Fprintf(&b, "repo1-path=/%s/pgbackrest\n", strings.Trim(cfg.B2Prefix, "/"))
 	fmt.Fprintf(&b, "repo1-bundle=y\n")
 	fmt.Fprintf(&b, "repo1-block=y\n")
 	fmt.Fprintf(&b, "compress-type=zst\n")
@@ -306,10 +309,10 @@ func writePgBackRestConfig(content string) error {
 
 // ensurePgBackRestStanza creates the stanza when missing and upgrades it
 // when the cluster identity changed (e.g. a box restored from a dump).
+// stanza-create succeeds and changes nothing when the stanza exists and
+// matches the cluster, so it runs every time. `info` cannot answer the
+// question: it exits 0 for a missing stanza too.
 func ensurePgBackRestStanza() error {
-	if _, err := pgBackRestRun("--stanza="+pgBackRestStanza, "info"); err == nil {
-		return nil
-	}
 	if out, err := pgBackRestRun("--stanza="+pgBackRestStanza, "stanza-create"); err != nil {
 		// A stanza may exist but be stale (cluster identity changed):
 		// upgrade it.
@@ -392,7 +395,7 @@ func ensureArchiveSettings() error {
 // WAL for 7 days).
 func pgBackRestBackup(kind string, version string) error {
 	args := []string{"--stanza=" + pgBackRestStanza, "backup", "--type=" + kind,
-		"--annotation=timescaledb:" + version}
+		"--annotation=timescaledb=" + version}
 	if _, err := pgBackRestRun(args...); err != nil {
 		return err
 	}

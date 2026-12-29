@@ -19,6 +19,11 @@ func (s restoreStore) Download(string) ([]byte, error)  { return []byte("dump"),
 // The agent checks for a restore at every start, so a restart of a live box
 // must never replace its database.
 func TestRestoreOnlyIntoAnEmptyDatabase(t *testing.T) {
+	// The dump path is the subject: a machine that has pgBackRest must not
+	// ask its own database.
+	oldExists := pgBackRestExists
+	pgBackRestExists = func() bool { return false }
+	t.Cleanup(func() { pgBackRestExists = oldExists })
 	oldUse, oldRestore := databaseInUseFunc, performRestoreFunc
 	t.Cleanup(func() { databaseInUseFunc, performRestoreFunc = oldUse, oldRestore })
 	backup := &File{FileName: "db/5min/x.dump", UploadTimestamp: 1 << 40}

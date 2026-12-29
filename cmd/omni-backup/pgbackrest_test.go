@@ -88,7 +88,7 @@ func TestPgBackRestConfig_Renders(t *testing.T) {
 		"[global]", "repo1-type=s3", "repo1-s3-bucket=bucket",
 		"repo1-s3-key=kid", "repo1-s3-key-secret=appkey",
 		"repo1-s3-endpoint=s3.example.com\n", "repo1-s3-region=us-west-004",
-		"repo1-path=backups/dom/pgbackrest", "compress-type=zst",
+		"repo1-path=/backups/dom/pgbackrest", "compress-type=zst",
 		"repo1-bundle=y", "repo1-block=y",
 		"archive-async=y", "spool-path=",
 		"archive-push-queue-max=4294967296",
@@ -359,7 +359,7 @@ func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 		if b.kind != want[i] {
 			t.Errorf("day %d: kind %q, want %q", i, b.kind, want[i])
 		}
-		if !strings.Contains(b.cmd, "timescaledb:2.32.0") {
+		if !strings.Contains(b.cmd, "timescaledb=2.32.0") {
 			t.Errorf("day %d: no timescaledb annotation: %s", i, b.cmd)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -151,14 +152,22 @@ func recordRestoreCheckFailure(st *localState, now time.Time, err error) {
 
 // scratchServerArgs builds the pg_ctl start overrides: a non-live port,
 // no listening, scratch socket dir, archiving off, small buffers.
+// max_connections stays the live cluster's: recovery refuses to start with
+// a lower value than the server that wrote the change log.
 func scratchServerArgs(scratch string, port int) []string {
-	return []string{"-o", fmt.Sprintf("-p %d -k %s -c listen_addresses='' -c archive_mode=off -c shared_buffers=64MB -c max_connections=20", port, scratch)}
+	return []string{"-o", fmt.Sprintf("-p %d -k %s -c listen_addresses='' -c archive_mode=off -c shared_buffers=64MB", port, scratch)}
 }
 
+// scratchLogName is the scratch server's startup log, inside its directory.
+const scratchLogName = "omni-test-restore.log"
+
 // runScratchCtl starts the scratch server as postgres, under
-// nice/ionice when available.
+// nice/ionice when available. The log file is required, not a nicety:
+// without one the server keeps this command's output pipe open, and reading
+// that output would wait until the server stops. pg_ctl returns once the
+// server accepts connections, which is when the base backup is consistent.
 func runScratchCtl(scratch string, port int) error {
-	args := []string{"-D", scratch, "start"}
+	args := []string{"-D", scratch, "-l", filepath.Join(scratch, scratchLogName), "-t", "600", "start"}
 	args = append(args, scratchServerArgs(scratch, port)...)
 	if prefix := scratchNicePrefix(); len(prefix) > 0 {
 		_, err := runScratchCmd(prefix[0], append(prefix[1:], append([]string{pgBin("pg_ctl")}, args...)...)...)
@@ -177,15 +186,32 @@ func asPostgresCmd(name string, args []string, root bool) (string, []string) {
 	return "runuser", append([]string{"-u", "postgres", "--", name}, args...)
 }
 
+// scratchLogTail returns the end of the scratch server's startup log, for
+// the recorded error: the directory is removed right after.
+func scratchLogTail(scratch string) string {
+	data, err := os.ReadFile(filepath.Join(scratch, scratchLogName))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	if len(data) > 1000 {
+		data = data[len(data)-1000:]
+	}
+	return ": " + strings.TrimSpace(string(data))
+}
+
+// scratchRecoveryTimeout bounds the replay of the change log written since
+// the base backup: up to a day of it, fetched one segment at a time.
+const scratchRecoveryTimeout = 30 * time.Minute
+
 func waitScratchReady(scratch string, port int) error {
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(scratchRecoveryTimeout)
 	for time.Now().Before(deadline) {
 		if v, err := scratchPsql(scratch, port, cfg.PGDatabase, "SELECT pg_is_in_recovery()"); err == nil && v == "f" {
 			return nil
 		}
 		time.Sleep(2 * time.Second)
 	}
-	return fmt.Errorf("scratch server did not finish recovery within 2m")
+	return fmt.Errorf("scratch server did not finish recovery within %s", scratchRecoveryTimeout)
 }
 
 // runTestRestore runs the test restore (outside backupMu). ran=false
@@ -264,14 +290,15 @@ func runTestRestore(st *localState, now time.Time) (ran bool, err error) {
 		defer remove()
 	}
 	port := scratchPortFunc()
-	if err := runScratchCtl(scratch, port); err != nil {
-		os.RemoveAll(scratch)
-		return true, fmt.Errorf("start scratch: %w", err)
-	}
+	// Also after a failed start: pg_ctl can give up on a server that is
+	// still coming up.
 	defer func() {
 		_, _ = runScratchCmd(pgBin("pg_ctl"), "-D", scratch, "stop", "-m", "immediate")
 		os.RemoveAll(scratch)
 	}()
+	if err := runScratchCtl(scratch, port); err != nil {
+		return true, fmt.Errorf("start scratch: %w%s", err, scratchLogTail(scratch))
+	}
 
 	if err := scratchWaitFunc(scratch, port); err != nil {
 		return true, err
@@ -307,6 +334,28 @@ func runTestRestore(st *localState, now time.Time) (ran bool, err error) {
 		}
 	}
 	return true, nil
+}
+
+// testRestoreRunning is set while a test restore is in flight.
+var testRestoreRunning atomic.Bool
+
+// testRestorePassAsync runs testRestorePass in the background, one at a
+// time. A test restore can take many minutes, and the loop that starts it
+// also confirms the change log and takes the dumps: waiting for it would
+// make healthy backups look stopped.
+func testRestorePassAsync(st *localState, now time.Time) {
+	if !testRestoreRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer testRestoreRunning.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("restore-check: panic: %v", r)
+			}
+		}()
+		testRestorePass(st, now)
+	}()
 }
 
 // testRestorePass runs a test restore when due. With no pgBackRest, or
