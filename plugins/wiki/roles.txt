@@ -62,6 +62,10 @@ invoke wiki.image.read
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
+invoke wiki.search.query
+invoke wiki.search.answer
+invoke wiki.search.options
+invoke wiki.search.feedback
 
 [wiki_editor]
 subscribe channel:wiki.changed
@@ -117,6 +121,10 @@ invoke wiki.image.save
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
+invoke wiki.search.query
+invoke wiki.search.answer
+invoke wiki.search.options
+invoke wiki.search.feedback
 # BEGIN editors-also-publish (day-one decision; delete to narrow)
 invoke wiki.draft.publish
 invoke wiki.draft.schedule

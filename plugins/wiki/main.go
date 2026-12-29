@@ -5,10 +5,10 @@
 //
 // Pages are kept in memory: fully built on startup, then reloaded incrementally
 // on backend change events (and on wiki.refresh), re-downloading only the files
-// that actually changed. The plugin owns two tables (wiki.dsl): WikiSignatures,
-// which it only ever adds rows to, and WikiSchedules, the drafts to publish at a
-// set time. Until an operator applies them signing and scheduling are unavailable
-// and everything else works.
+// that actually changed. The plugin owns three tables (wiki.dsl): WikiSignatures,
+// which it only ever adds rows to, WikiSchedules, the drafts to publish at a set
+// time, and WikiSearchFeedback. Until an operator applies them signing, scheduling
+// and feedback are unavailable and everything else works.
 //
 // Handlers:
 //
@@ -91,6 +91,14 @@
 //	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
 //	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
+//	wiki.search.query   { query, mode: smart | word | title, lang?, guides?, unlisted?, exclude?, k? }
+//	                                                     -> { hits: [{path, slug, title, marks?, sections?: [{title, trail?, anchor?, excerpt, marks?}]}], total, cut? };
+//	                                                     for a screen (search.go); smart runs as the caller, word and title need no search plugin
+//	wiki.search.answer  { question, split?, style?, instructions?, lang?, guides?, unlisted?, exclude? }
+//	                                                     -> { confidence: high | partial | none, text?, parts?: [{question, answered, text?, sources?}],
+//	                                                     sources: [{path, slug, title, sections, cited, parts}] }; the search plugin's search.answer, as the caller
+//	wiki.search.options {}                            -> { smart, answers, default_style?, rules?, max_*_bytes? }: what the caller can use
+//	wiki.search.feedback { query, path?, comment?, kind?: reported | unanswered } -> { ok: true }; a row of WikiSearchFeedback
 //
 // It publishes the ephemeral event wiki.changed {draft, head?, paths?} when
 // what it answers has changed (events.go).
@@ -332,6 +340,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 	srv.graph = p.Client
 	// wiki.changed tells clients to read again; see events.go.
 	srv.publish = publishFor(p, cfg)
+	srv.keepFeedback = feedbackIn(p.Client)
 	srv.notices.configure(cfg)
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
@@ -419,6 +428,10 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.sign.withdraw", s.signWithdraw},
 		{"wiki.history", s.history},
 		{"wiki.history.restore", s.historyRestore},
+		{"wiki.search.query", s.searchQuery},
+		{"wiki.search.answer", s.searchAnswer},
+		{"wiki.search.options", s.searchOptions},
+		{"wiki.search.feedback", s.searchFeedback},
 		{"wiki.views.describe", viewsDescribe},
 	}
 }

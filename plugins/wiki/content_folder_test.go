@@ -115,6 +115,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 	s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {
 		return []byte("%PDF-1.7 " + doc.Title), nil
 	}
+	s.keepFeedback = func(context.Context, feedbackRow) error { return nil }
 	a := &asked{}
 	a.watch(g)
 
@@ -205,6 +206,11 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.find_pages", editor, map[string]any{"query": "tides"}, []string{"(/guides/tides)", "`guides/tides.md`"}, ""},
 		{"wiki.get_page", editor, map[string]any{"slug": "/guides/"}, []string{"(/guides/_index)"}, ""},
 		{"wiki.search", editor, map[string]any{"query": "tides"}, nil, "not configured"},
+		{"wiki.search.options", editor, nil, []string{`"smart":false`}, ""},
+		{"wiki.search.query", editor, map[string]any{"mode": "word", "query": "tides"}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.search.query", editor, map[string]any{"mode": "title", "query": "ferry", "exclude": []string{"guides/tides.md"}}, []string{`"path":"guides/ferry.md"`}, ""},
+		{"wiki.search.answer", editor, map[string]any{"question": "When is high water?"}, nil, "WIKI_SEARCH_REPO_ID"},
+		{"wiki.search.feedback", editor, map[string]any{"query": "tides", "comment": "Nothing."}, nil, ""},
 	}
 
 	handlers := map[string]plugin.HandleFunc{"wiki.find_pages": s.findPagesTool, "wiki.get_page": s.getPageTool, "wiki.search": s.searchTool}

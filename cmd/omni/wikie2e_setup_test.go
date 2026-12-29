@@ -155,6 +155,12 @@ func (o *operated) request(as *person, plugin string) (id, role string) {
 func (o *operated) approve(as *person, plugin string) {
 	o.t.Helper()
 	o.applyFragment(as, plugin)
+	o.approveRequest(as, plugin)
+}
+
+// approveRequest is approve for a plugin without tables, or whose fragment is applied.
+func (o *operated) approveRequest(as *person, plugin string) {
+	o.t.Helper()
 	id, role := o.request(as, plugin)
 	if id == "" {
 		o.t.Fatalf("no access request for %s", plugin)

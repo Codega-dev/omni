@@ -1,6 +1,6 @@
 # Wiki plugin: renders files through the git plugin and indexes them through
-# the search plugin. Drafts live in the git backend. It owns one table,
-# wikisignatures, granted by schema approval.
+# the search plugin. Drafts live in the git backend. It owns two tables,
+# wikisignatures and wikisearchfeedback, granted by schema approval.
 subscribe files
 subscribe channel:git.changed
 # Publishes wiki.changed; its schema fragment (wiki.dsl) declares the channel.

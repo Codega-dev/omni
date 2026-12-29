@@ -713,6 +713,8 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 	schedules := map[string]bool{
 		"`" + scheduleCreateDoc + "`": true, "`" + scheduleUpdateDoc + "`": true, "`" + scheduleDeleteDoc + "`": true,
 	}
+	// What a reader says about a search, in a table of its own (search_feedback.go).
+	const searchFeedback = "`mutation($input: WikiSearchFeedbackCreateInput!) { createWikiSearchFeedback(input: $input) { id } }`"
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
 	mutations := 0
@@ -738,6 +740,9 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 						return true
 					}
 					if path == "schedule_store.go" && schedules[lit.Value] {
+						return true
+					}
+					if path == "search_feedback.go" && lit.Value == searchFeedback {
 						return true
 					}
 					mutations++

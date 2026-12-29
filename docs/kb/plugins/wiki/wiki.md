@@ -11,10 +11,11 @@ on backend change events (and on `wiki.refresh`), re-downloading only the files
 that actually changed. A draft's pages (`wiki.tree` and `wiki.draft.pages` with a
 draft) are its own listing with the text of every file that is the same as a
 published one taken from memory, so they cost one listing and a read per page
-that differs, at most eight at a time. The plugin owns two tables, `WikiSignatures` for
-[electronic signatures](#electronic-signatures) and `WikiSchedules` for
-[publishing at a set time](#publishing-at-a-set-time); until an operator applies them,
-those two are unavailable and everything else works. This
+that differs, at most eight at a time. The plugin owns three tables, `WikiSignatures` for
+[electronic signatures](#electronic-signatures), `WikiSchedules` for
+[publishing at a set time](#publishing-at-a-set-time) and `WikiSearchFeedback` for
+[what a search lacks](#search-for-a-screen); until an operator applies them,
+those three are unavailable and everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin
 owns presentation (tree derivation, page serving) and reaches another
 plugin for storage, with the server authenticating the hop.
@@ -648,6 +649,7 @@ draft read (`draft` set) also needs `drafts`.
 |---|---|
 | `wiki.tree`, `wiki.page`, `wiki.languages`, `wiki.page_path` | nothing; the age of translations and `wiki.page {version}` need `versions` |
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
+| `wiki.search.query`, `wiki.search.answer`, `wiki.search.options`, `wiki.search.feedback` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
 | `wiki.history` | `versions` |
 | `wiki.history.restore` | `commit`, `versions`, `drafts` |
@@ -838,6 +840,53 @@ their pages' `weight`, then title.
   their lines yet. A guide is changed in git.
 
 A store that lists only pages (the `server` backend) has no guide files.
+
+## Search for a screen
+
+`wiki.search.query { query, mode, lang?, guides?, unlisted?, exclude?, k? }` answers
+published pages, with the places in them in plain text and the bytes to mark:
+
+```json
+{"hits": [{"path": "bread.md", "slug": "bread", "title": "Bread",
+           "sections": [{"title": "Rye", "trail": ["Baking"], "anchor": "rye",
+                         "excerpt": "We bake it daily.", "marks": [[3, 7]]}]}], "total": 1}
+```
+
+| `mode` | Finds | Answers |
+|---|---|---|
+| `smart` | by meaning, through the search plugin's `search.query` and as the caller | one hit per passage in order of rank, 10 unless `k` (at most 20); a page can come twice |
+| `word` | whole words in any case, in the title and the text; with a `*` inside words too | each page once, with every section the words are in; `cut` once there are 500 places |
+| `title` | a part of the title, then of the path | at most 50 pages |
+
+`word` and `title` look through the pages this plugin serves: they work without a search
+plugin and answer for what is published now. The words are looked for as a reader sees the
+line; when they are only in its markup, such as a link's address, the line is shown as it
+is written. `anchor` is the heading's by GitHub's rule, `-1` and on for one that comes again.
+
+**Scope.** In a wiki with languages a search is about the pages of `lang` (the default
+language without it) and of no language, and the default language's that `lang` lacks.
+`guides`, a list of guide files, keeps it to their pages, `unlisted` adds the pages no
+guide has, and `exclude` leaves pages out by path. Hidden pages are found, and so are
+unlisted ones: search is how a reader gets to them.
+
+`wiki.search.answer { question, split?, style?, instructions?, … }` is the search plugin's
+[`search.answer`](../search/search.md#answers) in the same scope: `sources` are hits as above, with
+`cited`, and numbers count them from 1. It runs as the caller too. The server gives it a
+minute.
+
+`wiki.search.options {}` says what the caller can use, `smart` and `answers`, with the texts
+and limits for writing how answers are to be. Both are false without the search plugin
+(`WIKI_SEARCH_REPO_ID = "-"`) or without a grant on it: a person needs the search plugin's
+`search_user` role besides the wiki's.
+
+`wiki.search.feedback { query, path?, comment?, kind? }` adds a row to `WikiSearchFeedback`,
+a table of the plugin's [schema fragment](#electronic-signatures): something a person `reported`, or a
+question that stayed `unanswered`. Who it was is who the server vouches for. No role can
+read the table by itself.
+
+**In the index** each page's title and front-matter `description` go before every passage of
+it, so a page is also found by what its description says. A changed description is indexed
+again like a changed text.
 
 ## Model tools
 

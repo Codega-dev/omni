@@ -28,7 +28,7 @@ import (
 
 // server holds the shared state that the wiki plugin handlers operate on.
 //
-// **invariant:** pages is replaced whole, under mu, and never changed after; hashes mirrors the search index — slug → sha256(Body) as last
+// **invariant:** pages is replaced whole, under mu, and never changed after; hashes mirrors the search index — slug → sha256 of what is indexed as last
 // successfully written to the search plugin — so a reload retries any index
 // or delete that failed (syncSearch un-records failures under mu).
 // **invariant:** anything beyond reading is reached through the capability
@@ -105,6 +105,8 @@ type server struct {
 
 	// schedules keeps the scheduled publishes; nil on a store without drafts.
 	schedules scheduleStore
+	// keepFeedback keeps what people say of a search (search_feedback.go).
+	keepFeedback func(ctx context.Context, row feedbackRow) error
 
 	// publish emits an ephemeral event (see events.go). main sets p.Publish;
 	// nil publishes nothing.
@@ -119,7 +121,7 @@ type server struct {
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
 	guides map[string]guideFile // of the same listing as pages, by path
-	hashes map[string]string    // slug → sha256(Body)
+	hashes map[string]string    // slug → sha256 of about and Body
 	// loaded reports whether any reload has ever succeeded. Until it is
 	// true, tree and page report the waiting error instead of an empty
 	// result that looks like a wiki with no pages.
@@ -712,7 +714,7 @@ func (s *server) syncSearch(old, new map[string]string, pages map[string]*wikitr
 			continue
 		}
 		p := pages[slug]
-		if err := s.searchClient.index(ctx, slug, p.Meta.Title, string(p.Body)); err != nil {
+		if err := s.searchClient.index(ctx, slug, about(p), string(p.Body)); err != nil {
 			log.Printf("wiki: search index %s: %v", slug, err)
 			s.markUnindexed(slug, hash)
 		}
@@ -752,10 +754,17 @@ func (s *server) markUndeleted(slug, hash string) {
 	s.mu.Unlock()
 }
 
+// about is what the index is told of a page besides its text, and puts before each
+// passage of it: the title and the description. A description says in a reader's words
+// what the page is for, which its passages often do not.
+func about(p *wikitree.Page) string {
+	return strings.TrimSpace(p.Meta.Title + "\n" + p.Meta.Description)
+}
+
 func computeHashes(pages map[string]*wikitree.Page) map[string]string {
 	h := make(map[string]string, len(pages))
 	for slug, p := range pages {
-		sum := sha256.Sum256(p.Body)
+		sum := sha256.Sum256(append([]byte(about(p)+"\x00"), p.Body...))
 		h[slug] = fmt.Sprintf("%x", sum)
 	}
 	return h
@@ -796,7 +805,7 @@ func newSearchClient(omni *plugin.Client, repoID string) *searchClient {
 	return &searchClient{
 		baseURL: baseURL,
 		repoID:  repoID,
-		http:    omni.HTTPClient(30 * time.Second),
+		http:    omni.HTTPClient(searchTimeout),
 	}
 }
 
@@ -820,12 +829,12 @@ func (c *searchClient) ensureRepo(ctx context.Context) error {
 	return c.call(ctx, "search.repo.register", repo, nil)
 }
 
-func (c *searchClient) index(ctx context.Context, slug, title, body string) error {
+func (c *searchClient) index(ctx context.Context, slug, about, body string) error {
 	return c.call(ctx, "search.index", map[string]any{
 		"repo_id":             c.repoID,
 		"doc_id":              slug,
 		"source_type":         "markdown",
-		"context_description": title,
+		"context_description": about,
 		"content":             body,
 		"metadata":            map[string]string{"path": slug},
 	}, nil)

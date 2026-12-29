@@ -6,7 +6,7 @@
 #
 # Migration stays the server's job: this file declares vocabulary, never DDL.
 #
-# Every row is an event and the plugin only ever inserts: who has signed is
+# WikiSignatures: every row is an event and the plugin only ever inserts: who has signed is
 # worked out from the rows (plugins/wiki/internal/sign), never stored.
 
 table WikiSignatures {
@@ -34,6 +34,22 @@ table WikiSignatures {
   reason        text        default('')      "Why, when the person gave a reason"
 
   @unique(request_id, page_path, email, seq)
+  @timestamps
+}
+
+# What people say of the search, and the questions it had no answer to: what is
+# missing from the wiki or hard to find. The plugin only adds rows.
+table WikiSearchFeedback {
+  id          uuid  pk  default(gen_random_uuid())
+  kind        enum(reported, unanswered) filter "Somebody reported a result, or there was no answer"
+  repo        text  default('') filter "The repository's configured name"
+  query       text                     "What was searched for"
+  page_path   text  default('') filter "The result it is about, relative to the repository root; empty when it is about all of them"
+  page_title  text  default('')        "The page's title at the time"
+  comment     text  default('')        "What the person wrote"
+  user_id     uuid  ?   filter         "users.id of the person the server vouched for"
+  email       text  default('')        "The person's address at the time"
+
   @timestamps
 }
 

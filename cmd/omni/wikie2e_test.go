@@ -243,6 +243,7 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "images", w.testImages)
 	o.run(t, "restart", w.testRestart)
 	o.run(t, "signing", w.testSigning)
+	o.run(t, "search", w.testSearch)
 	o.run(t, "languages and guides", w.testLanguages) // the last: the wiki is another one after it
 }
 
@@ -752,6 +753,7 @@ func (w *world) testRefusals(t *testing.T) {
 	}
 	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",
 		"wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.repos", "wiki.review.comment", "wiki.review.read", "wiki.search",
+		"wiki.search.answer", "wiki.search.feedback", "wiki.search.options", "wiki.search.query",
 		"wiki.sign", "wiki.sign.withdraw", "wiki.signatures.history", "wiki.signatures.state", "wiki.tree", "wiki.validate", "wiki.views.describe"}
 	for _, h := range w.plugin(w.op, "wiki").Handlers {
 		body, no := reader[h]

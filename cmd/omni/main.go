@@ -1317,6 +1317,8 @@ func main() {
 		// reply cannot be read, a second one. The plugin gives up by itself
 		// after 55 seconds.
 		"search.answer": time.Minute,
+		// The same for a wiki's pages, one call further out.
+		"wiki.search.answer": 65 * time.Second,
 		// chat.openai.completions: a non-streamed completion waits for
 		// the whole answer, so it gets a 10-minute budget. The other
 		// chat.openai.* handlers keep the default.
