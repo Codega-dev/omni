@@ -25,6 +25,7 @@ invoke handler:git.times
 invoke handler:search.repo.register
 invoke handler:search.index
 invoke handler:search.delete
+invoke handler:search.repo.invalidate
 # Signatures: the signer's name and address come from their account, and the
 # people asked to sign are emailed. Reviews and drafts: answers name the people in
 # them (names.go), so that no wiki role needs a grant on users.

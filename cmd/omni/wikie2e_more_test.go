@@ -917,7 +917,7 @@ func testUpgrade(t *testing.T, e *e2eEnv) {
 	in.buildBefore()
 	o := operate(t, in)
 	o.newGroup("Harbour")
-	o.enable()
+	o.enableWith("wiki_editor", "wiki_publisher", "wiki_reader") // the drafter and the viewer came later
 	rita, eli := o.invite("rita@example.test", "wiki_reader"), o.invite("eli@example.test", "wiki_editor")
 	w := &world{operated: o, rita: rita, eli: eli}
 	web := &person{in: in, email: rita.email, browser: rita.browser}

@@ -252,7 +252,8 @@ func TestRoles_Channels(t *testing.T) {
 	}
 	const changed = "subscribe channel:wiki.changed, subscribe channel:wiki.repo.*"
 	const together = "subscribe channel:doc.wiki.*, write channel:doc.wiki.*, subscribe channel:doc.wiki_repo.*, write channel:doc.wiki_repo.*"
-	want := map[string]string{"wiki_reader": changed, "wiki_editor": changed + ", " + together, "wiki_publisher": changed + ", " + together}
+	want := map[string]string{"wiki_reader": changed, "wiki_editor": changed + ", " + together, "wiki_publisher": changed + ", " + together,
+		"wiki_viewer": changed, "wiki_drafter": changed + ", " + together}
 	for _, tm := range tmpls {
 		var got []string
 		for _, g := range tm.Grants {

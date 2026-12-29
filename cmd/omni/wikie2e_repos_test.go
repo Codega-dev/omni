@@ -83,8 +83,12 @@ func TestWikiE2ERepos(t *testing.T) {
 				p    *person
 				repo string
 			}{{pat, "yard"}, {pat, "nowhere"}, {yara, ""}, {boss, ""}} {
-				if strings.HasPrefix(h, "wiki.config.") {
+				if strings.HasPrefix(h, "wiki.config.") || h == "wiki.logs.read" {
 					refused(t, c.p, h, obj{}, "403") // the plugin's, for all repositories
+					continue
+				}
+				if h == "wiki.reindex" && c.p == yara {
+					refused(t, c.p, h, at(c.repo, nil), "403") // a publisher's, and yara is none anywhere
 					continue
 				}
 				body := at(c.repo, obj{"path": "guides/setup.md", "draft": "x", "name": "x", "query": "setup", "slug": "guides/setup"})

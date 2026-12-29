@@ -26,6 +26,7 @@
 //	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
 //	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
+//	wiki.reindex        {}                            -> { ok: true, pages } (publishers): every published page to the search index again
 //	wiki.save           { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? } -> { draft, version, commit }
 //	                                                  (a save that adds new errors, a stale base or a moved draft is a NOT_ALLOWED error)
 //	wiki.save_many      { draft?, draft_name?, message, expect_head?, files: [{path | slug, body | source, remove_front_matter?, base_version?, review?, review_version?, moved_from?}], deletes: [{path | slug, base_version?}] }
@@ -431,6 +432,7 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.translate.status", s.translateStatus},
 		{"wiki.translate.cancel", s.translateCancel},
 		{"wiki.refresh", s.refresh},
+		{"wiki.reindex", s.reindex},
 		{"wiki.meta_schema", s.metaSchema},
 		{"wiki.save", s.save},
 		{"wiki.save_many", s.saveMany},

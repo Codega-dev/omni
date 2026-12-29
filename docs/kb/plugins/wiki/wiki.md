@@ -552,6 +552,9 @@ plugin for storage, with the server authenticating the hop.
   default branch when the request had none; the page save rides it. Images
   are not pages, so nothing reloads. Requires the git backend.
 - `wiki.refresh {}` — rebuild from the backend now.
+- `wiki.reindex {}` → `{ ok, pages }` — send every published page to the search index again, and
+  take out what it holds of pages that are gone. For an index that is not what it should be: a
+  reload sends only what changed since the plugin started. Publishers.
 
 ## Images without a grant on Files
 
@@ -1688,6 +1691,10 @@ syncs the group's roles to the current file (memberships are never touched).
 - `wiki_publisher` (`invoke wiki.*`) also publishes, now or at a set time, discards anyone's draft
   and answers `wiki.can_publish`. The plugin's configuration is not part of `wiki.*`: it
   is that of every repository ([Plugins](../../plugins.md)).
+- `wiki_viewer` and `wiki_drafter` are for API keys that do less than their owner
+  ([limited keys](../../auth-and-identity.md#limited-keys)). A viewer changes nothing, not even a
+  comment; a drafter does what an editor does but never publishes, whatever the block below says.
+  Neither signs.
 
 **Day one, every editor also publishes.** `wiki_editor` carries the four
 publisher handlers in a block marked `editors-also-publish`, so publishing

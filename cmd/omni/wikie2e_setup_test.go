@@ -207,6 +207,12 @@ func (o *operated) applyFragment(as *person, plugin string) {
 // announces now.
 func (o *operated) enable() {
 	o.t.Helper()
+	o.enableWith("wiki_drafter", "wiki_editor", "wiki_publisher", "wiki_reader", "wiki_viewer")
+}
+
+// enableWith enables a wiki plugin that brings these roles, in the order of their names.
+func (o *operated) enableWith(roles ...string) {
+	o.t.Helper()
 	o.step(`POST /plugins/enable {"id": <plugin wiki>, "group_id": <the group>}`)
 	if err := o.op.post("/plugins/enable", map[string]any{"id": o.plugin(o.op, "wiki").ID, "group_id": o.group}, nil, nil); err != nil {
 		o.t.Fatal(err)
@@ -218,7 +224,7 @@ func (o *operated) enable() {
 	for _, r := range out.GroupRoles {
 		o.roles[r.Name], names = r.ID, append(names, r.Name)
 	}
-	if slices.Sort(names); !slices.Equal(names, []string{"wiki_editor", "wiki_publisher", "wiki_reader"}) {
+	if slices.Sort(names); !slices.Equal(names, roles) {
 		o.t.Fatalf("the group's roles are %v", names)
 	}
 }

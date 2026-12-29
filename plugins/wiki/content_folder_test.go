@@ -235,6 +235,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.check_coverage", editor, map[string]any{"question": "When is high tide?", "answer": "At noon."}, nil, "not configured"},
 		{"wiki.apply_addition", editor, map[string]any{"path": "guides/tides.md", "anchor_text": "High at noon.", "insertion": "Low at six."}, []string{`"path":"guides/tides.md"`, `"status":"suggested"`}, ""},
 		{"wiki.apply_additions", editor, map[string]any{"additions": []any{map[string]any{"path": "guides/tides.md", "anchor_text": "High at noon.", "insertion": "Low at six."}}}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.reindex", editor, nil, nil, "no search index"},
 	}
 	s.model = scripted(`{"path":"guides/tides.md","anchorText":"High at noon.","insertion":"The quay is lit at night.","claims":[]}`)
 
