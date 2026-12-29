@@ -59,12 +59,17 @@ type (
 	BeforeSubscribeHook func(ctx context.Context, t ir.TableDef) error
 	// BeforeChannelHook fires before a granted or scoped channel is
 	// used: action is "write" for a publish, "subscribe" for a
-	// subscription. Open channels never run it.
-	BeforeChannelHook func(ctx context.Context, ch ir.ChannelDef, action string) error
-	AfterReadHook     func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterCreateHook   func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterUpdateHook   func(ctx context.Context, t ir.TableDef, row map[string]any) error
-	AfterDeleteHook   func(ctx context.Context, t ir.TableDef, id any) error
+	// subscription. groupID is the group a scoped publish names, "" when
+	// none is in question yet. Open channels never run it.
+	BeforeChannelHook func(ctx context.Context, ch ir.ChannelDef, action, groupID string) error
+	// ChannelReachHook decides whether the subscriber's own grant on a
+	// scoped channel reaches the group of an event. It is asked per event,
+	// so it records nothing.
+	ChannelReachHook func(ctx context.Context, ch ir.ChannelDef, groupID string) (bool, error)
+	AfterReadHook    func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterCreateHook  func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterUpdateHook  func(ctx context.Context, t ir.TableDef, row map[string]any) error
+	AfterDeleteHook  func(ctx context.Context, t ir.TableDef, id any) error
 )
 
 // Hooks is the engine's hook registry. Each phase carries a per-table
@@ -88,6 +93,7 @@ type Hooks struct {
 	// beforeChannel is keyed by the declared channel name (pattern
 	// included) or AllTables, like the table maps.
 	beforeChannel map[string][]BeforeChannelHook
+	channelReach  []ChannelReachHook
 	afterRead     map[string][]AfterReadHook
 	afterCreate   map[string][]AfterCreateHook
 	afterUpdate   map[string][]AfterUpdateHook
@@ -276,16 +282,40 @@ func (h *Hooks) RunBeforeSubscribe(ctx context.Context, t ir.TableDef) error {
 
 // RunBeforeChannel runs the channel hooks for ch with action "write"
 // (publish) or "subscribe". Nil-safe like every Run method.
-func (h *Hooks) RunBeforeChannel(ctx context.Context, ch ir.ChannelDef, action string) error {
+func (h *Hooks) RunBeforeChannel(ctx context.Context, ch ir.ChannelDef, action, groupID string) error {
 	if h == nil {
 		return nil
 	}
 	for _, fn := range fanFns(&h.mu, h.beforeChannel, ch.Name) {
-		if err := fn(ctx, ch, action); err != nil {
+		if err := fn(ctx, ch, action, groupID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ChannelReach registers fn for every scoped channel.
+func (h *Hooks) ChannelReach(fn ChannelReachHook) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.channelReach = append(h.channelReach, fn)
+}
+
+// RunChannelReach reports whether every ChannelReach hook admits the caller
+// to events of ch in groupID. Without one there is nothing to ask.
+func (h *Hooks) RunChannelReach(ctx context.Context, ch ir.ChannelDef, groupID string) (bool, error) {
+	if h == nil {
+		return true, nil
+	}
+	h.mu.RLock()
+	fns := h.channelReach
+	h.mu.RUnlock()
+	for _, fn := range fns {
+		if ok, err := fn(ctx, ch, groupID); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (h *Hooks) RunAfterRead(ctx context.Context, t ir.TableDef, row map[string]any) error {

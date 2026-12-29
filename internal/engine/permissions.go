@@ -83,8 +83,20 @@ func RegisterPermissionHooks(h *Hooks, eng *permissions.Engine, rec *auditRecord
 	// A granted or scoped channel authorizes like a table, on the
 	// resource "channel:<declared name>": write to publish, subscribe to
 	// listen. The pattern is the resource, so one grant covers a family.
-	h.BeforeChannel(AllTables, func(ctx context.Context, ch ir.ChannelDef, action string) error {
-		return authorize(ctx, eng, rec, action, ch.Resource())
+	// A scoped publish names a group, and the grant has to reach it; so has
+	// the subscriber's, for each event.
+	h.BeforeChannel(AllTables, func(ctx context.Context, ch ir.ChannelDef, action, groupID string) error {
+		if groupID == "" || scope == nil {
+			return authorize(ctx, eng, rec, action, ch.Resource())
+		}
+		path, err := groupPathOf(ctx, scope, groupID)
+		if err != nil {
+			return err
+		}
+		return authorizeAt(ctx, eng, rec, action, ch.Resource(), path)
+	})
+	h.ChannelReach(func(ctx context.Context, ch ir.ChannelDef, groupID string) (bool, error) {
+		return AllowedInGroup(ctx, eng, scope, "subscribe", ch.Resource(), groupID)
 	})
 
 	// RolePermissions.action is the closed vocabulary in
@@ -221,6 +233,41 @@ type WriteScope interface {
 	// authorized anywhere, as before. id is nil on create; values is nil on
 	// delete. An error refuses the write.
 	TargetPaths(ctx context.Context, table string, id any, values map[string]any) ([]string, error)
+}
+
+// groupPathOf is where a group is in the tree.
+//
+// **On an unknown group, or one that has no place yet:** an error, so that
+// nobody mistakes "nowhere" for the empty path, which means "anywhere".
+func groupPathOf(ctx context.Context, scope WriteScope, groupID string) (string, error) {
+	paths, err := scope.TargetPaths(ctx, "groups", groupID, nil)
+	if err != nil {
+		return "", err
+	}
+	if len(paths) != 1 || paths[0] == "" {
+		return "", fmt.Errorf("group %q is not in the group tree", groupID)
+	}
+	return paths[0], nil
+}
+
+// AllowedInGroup reports whether the caller holds a grant for action on
+// resource that reaches the group: held in it, in a group above it or in the
+// root group. The rules are those of the caller's permission version. It records nothing. A nil scope knows no groups and leaves the
+// check at "held somewhere", as for writes.
+func AllowedInGroup(ctx context.Context, eng *permissions.Engine, scope WriteScope, action, resource, groupID string) (bool, error) {
+	path := ""
+	if scope != nil {
+		p, err := groupPathOf(ctx, scope, groupID)
+		if err != nil {
+			return false, err
+		}
+		path = p
+	}
+	u, _ := auth.UserFromContext(ctx)
+	return eng.Authorize(ctx, permissions.Request{
+		UserID: u.ID, PermissionVersion: u.PermissionVersion, ActorKind: u.Kind,
+		ResourceType: strings.ToLower(resource), Action: action, TargetPath: path,
+	})
 }
 
 // authorizeWrite is authorize for creates, updates, and deletes: the grant

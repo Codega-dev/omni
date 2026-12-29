@@ -1140,13 +1140,13 @@ func (b *schemaBuilder) publishField() *graphql.Field {
 			}
 			// The channel's declaration says who may publish: undeclared
 			// is refused, open needs a caller, granted needs a write grant,
-			// scoped needs the grant and membership of the named group.
+			// scoped needs the grant in the named group, and membership of it.
 			ch, err := b.authorizeChannel(p.Context, typ, "write")
 			if err != nil {
 				return nil, fmt.Errorf("publish: %w", err)
 			}
 			if ch.Access == ir.ChannelScoped {
-				if err := b.requireCallerInGroup(p.Context, typ, e.GroupID); err != nil {
+				if err := b.requireCallerInGroup(p.Context, ch, typ, e.GroupID); err != nil {
 					return nil, fmt.Errorf("publish: %w", err)
 				}
 			}

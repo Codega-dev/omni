@@ -367,3 +367,29 @@ func TestExpandTemplateGrants_Wildcard(t *testing.T) {
 		t.Errorf("bare-all expansion = %+v", all)
 	}
 }
+
+// TestExpandTemplateGrants_LeavesOutTheConfiguration: "everything the plugin does" in
+// a group's role is not the plugin's configuration, which all groups share.
+func TestExpandTemplateGrants_LeavesOutTheConfiguration(t *testing.T) {
+	handlers := []string{"ledger.list", "ledger.config.describe", "ledger.config.set", "ledger.config.history"}
+	expand := func(resources ...string) string {
+		var tmpl pluginproto.RoleTemplate
+		for _, r := range resources {
+			tmpl.Grants = append(tmpl.Grants, pluginproto.Grant{Resource: r, Action: "invoke"})
+		}
+		var got []string
+		for _, g := range expandTemplateGrants(tmpl, handlers) {
+			got = append(got, g.Resource)
+		}
+		return strings.Join(got, " ")
+	}
+	const want = "handler:ledger.list handler:ledger.config.history"
+	for _, wildcard := range []string{"handler:*", "handler:ledger.*"} {
+		if got := expand(wildcard); got != want {
+			t.Errorf("%s = %s, want %s", wildcard, got, want)
+		}
+	}
+	if got := expand("handler:ledger.config.set"); got != "handler:ledger.config.set" {
+		t.Errorf("a template that names it: %s", got)
+	}
+}
