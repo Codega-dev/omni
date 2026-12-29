@@ -213,7 +213,7 @@ func (s *server) openAIModels(ctx context.Context, _ []byte) ([]byte, error) {
 	allowed, filtering := s.allowedModelIDs()
 	var data []json.RawMessage
 	seenEndpoints := map[string]bool{}
-	for _, si := range s.seats() {
+	for idx, si := range s.seats() {
 		endpoint := strings.TrimRight(strings.TrimSpace(si.seat.Endpoint), "/")
 		entries, failed := s.fetchSeatModels(s.baseCtx(), si.seat, false)
 		if failed {
@@ -233,12 +233,34 @@ func (s *server) openAIModels(ctx context.Context, _ []byte) ([]byte, error) {
 			continue
 		}
 		seenEndpoints[endpoint] = true
+		var seatData []json.RawMessage
 		for _, e := range entries {
 			if filtering && !allowed[e.id] {
 				continue
 			}
-			data = append(data, e.raw)
+			seatData = append(seatData, e.raw)
 		}
+		// The default server's configured model leads the list; its
+		// other entries follow in the order the server gave.
+		if idx == 0 && s.cfg.Default.Model != "" {
+			for i, raw := range seatData {
+				var head struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(raw, &head)
+				if head.ID == s.cfg.Default.Model {
+					if i > 0 {
+						reordered := make([]json.RawMessage, 0, len(seatData))
+						reordered = append(reordered, seatData[i])
+						reordered = append(reordered, seatData[:i]...)
+						reordered = append(reordered, seatData[i+1:]...)
+						seatData = reordered
+					}
+					break
+				}
+			}
+		}
+		data = append(data, seatData...)
 	}
 	if data == nil {
 		data = []json.RawMessage{}
