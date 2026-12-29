@@ -164,9 +164,25 @@ the re-fetch lands, `/` keeps serving the `OMNI_WEBAPP_DIR` fallback, and
 a failed re-fetch is logged with the version id and retried on the next
 boot.
 
+An app may bring a `404.html`, as for GitHub or GitLab Pages: a browser that goes to an
+address the app has no file for gets that page, with status 404 and a CSP of its own. It
+can say so in the app's own words, or lead an address of an earlier site to the app's
+form of it. Requests for scripts, pictures and data get the plain 404 as before.
+
 The app surface carries the same security headers and CSP as the static
 webapp directory: `nosniff`, `no-referrer`, `DENY` framing, and a CSP that
 pins the app's API origin.
+
+An app may show pages of other sites in frames, such as a film or a shared
+document. It names their sites in its `index.html`, and the CSP lets the
+browser frame those and no other:
+
+```html
+<meta name="omni-frame-src" content="https://video.example https://*.maps.example">
+```
+
+A site is `https://` and a host, whose first label may be `*`; anything else in
+the list is left out. Without the tag only the app's own origin can be framed.
 
 Font files (`.ttf`) are served as `font/ttf`. A font whose file name carries
 a content hash — it ends in a dot, exactly 12 lowercase hex digits and

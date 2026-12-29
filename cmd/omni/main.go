@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -41,6 +42,7 @@ import (
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/engine"
 	"example.com/omni/internal/eventbus"
+	"example.com/omni/internal/logtail"
 	"example.com/omni/internal/observability"
 	"example.com/omni/internal/permissions"
 	"example.com/omni/internal/pluginproto"
@@ -593,7 +595,8 @@ func main() {
 		log.Fatal("OMNI_SCHEMA_DIR is required — the engine loads the IR from this directory at startup")
 	}
 
-	obs := observability.New(os.Stdout, slog.LevelInfo)
+	logTail := logtail.New(logtail.Keep) // GET /logs
+	obs := observability.New(io.MultiWriter(os.Stdout, logTail), slog.LevelInfo)
 
 	// Storage credentials come from the secrets file; the engine builds its
 	// file storages inside engine.New below.
@@ -1145,6 +1148,9 @@ func main() {
 	http.Handle("/audit/export", obs.HTTPMiddleware("audit-export",
 		auditExportHandler(killGate, pool)))
 	http.Handle("/health/backup", backupHealthHandler(cfg.StateFile))
+	http.HandleFunc("GET /health/live", liveHandler)
+	http.Handle("GET /health/ready", readyHandler(probeReady(pool)))
+	http.Handle("GET /logs", obs.HTTPMiddleware("logs", logsHandler(killGate, logTail)))
 	http.Handle("/metrics", loopbackOnly(obs.Metrics.Handler()))
 
 	// /schema/{plan,apply,describe}: operator-only schema management over HTTP —

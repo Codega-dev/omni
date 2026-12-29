@@ -45,8 +45,8 @@ import (
 // template names handler resources ("handler:accounting.list").
 //
 // **Ensures:** no wildcard reaches the plugin's configuration
-// ("<name>.config.describe" and "<name>.config.set", plugin/configschema.go): it is
-// the plugin's as a whole, for every group it serves, so a role held in one group
+// ("<name>.config.describe" and "<name>.config.set", plugin/configschema.go) or its log
+// ("<name>.logs.read", plugin/logs.go): they are the plugin's as a whole, for every group it serves, so a role held in one group
 // has it only from a template that names the handler.
 func expandTemplateGrants(tmpl pluginproto.RoleTemplate, handlers []string) []pluginproto.Grant {
 	var out []pluginproto.Grant
@@ -58,7 +58,7 @@ func expandTemplateGrants(tmpl pluginproto.RoleTemplate, handlers []string) []pl
 			continue
 		}
 		for _, h := range handlers {
-			if isConfigHandler(h) {
+			if isOperatorHandler(h) {
 				continue
 			}
 			if strings.HasPrefix("handler:"+strings.ToLower(h), prefix) {
@@ -69,11 +69,11 @@ func expandTemplateGrants(tmpl pluginproto.RoleTemplate, handlers []string) []pl
 	return out
 }
 
-// isConfigHandler reports whether handler is one of the two the SDK serves for a
-// plugin's configuration.
-func isConfigHandler(handler string) bool {
+// isOperatorHandler reports whether handler is one of those the SDK serves for whoever
+// runs the plugin: its configuration and its log.
+func isOperatorHandler(handler string) bool {
 	_, op, _ := strings.Cut(strings.ToLower(handler), ".")
-	return op == "config.describe" || op == "config.set"
+	return op == "config.describe" || op == "config.set" || op == "logs.read"
 }
 
 // handlerWildcardPrefix resolves `invoke handler:<scope>.*` (or the bare

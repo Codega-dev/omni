@@ -478,6 +478,19 @@ records its status.
   was taken recently and `503` otherwise. This is the endpoint to alert on. See
   [Backup & recovery](backup-and-recovery.md).
 
+- **`GET /health/live`** — the process answers. For whatever restarts a server that hangs; it
+  asks the database nothing.
+- **`GET /health/ready`** — 200 when the database answers, 503 when it does not. For a load
+  balancer. Asked on the machine itself, `waiting_for` names the plugins that are switched on
+  and approved but not connected; they do not make the server unready.
+
+## Reading the log without a shell
+
+`GET /logs?lines=200&contains=<text>` gives an operator (`system_admin`) the last lines of the
+server's own log as `{"lines": [...]}`, oldest first. Every plugin serves the same for itself as
+the handler `<name>.logs.read` with `{lines, contains}`. Both come from memory (3,000 lines, from
+this start of the process on); the journal has everything.
+
 ## See also
 
 - [Configuration](configuration.md) — every ini key and secret these units and scripts rely on.

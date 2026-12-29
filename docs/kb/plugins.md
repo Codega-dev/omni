@@ -629,8 +629,8 @@ Re-enabling syncs the rows to the current template (adds and removes
 rules; never touches memberships). `invoke handler.*` in a template
 expands to the plugin's announced handlers at instantiation and on
 re-sync, all but the plugin's configuration (`<name>.config.describe` and
-`<name>.config.set`): that is shared by every group the plugin serves, so only
-a template that names those handlers grants them. Membership in those roles is then ordinary `Memberships` rows.
+`<name>.config.set`) and its log (`<name>.logs.read`): those are shared by every
+group the plugin serves, so only a template that names the handlers grants them. Membership in those roles is then ordinary `Memberships` rows.
 
 ---
 

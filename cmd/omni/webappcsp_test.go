@@ -38,6 +38,23 @@ func TestWebappCSP(t *testing.T) {
 	}
 }
 
+// TestWebappCSPFrames: a page names the sites it frames, and only sites.
+func TestWebappCSPFrames(t *testing.T) {
+	for _, c := range []struct{ meta, want string }{
+		{"", "frame-src 'self';"},
+		{`<meta name="omni-frame-src" content="https://video.example  https://*.maps.example">`, "frame-src 'self' https://video.example https://*.maps.example;"},
+		{`<meta name="omni-frame-src" content="* https: http://plain.example https://* https://a.example;script-src data: 'unsafe-inline'">`, "frame-src 'self';"},
+	} {
+		policy := webappCSP([]byte(c.meta+cspTestPage), "https://codega.io")
+		if !strings.Contains(policy, c.want) {
+			t.Errorf("%q: policy lacks %q:\n%s", c.meta, c.want, policy)
+		}
+		if strings.Count(policy, "script-src") != 1 {
+			t.Errorf("%q: the page wrote a directive of its own:\n%s", c.meta, policy)
+		}
+	}
+}
+
 func TestWebappServesCSPOnIndexOnly(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(cspTestPage), 0o644); err != nil {

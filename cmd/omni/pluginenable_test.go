@@ -371,7 +371,7 @@ func TestExpandTemplateGrants_Wildcard(t *testing.T) {
 // TestExpandTemplateGrants_LeavesOutTheConfiguration: "everything the plugin does" in
 // a group's role is not the plugin's configuration, which all groups share.
 func TestExpandTemplateGrants_LeavesOutTheConfiguration(t *testing.T) {
-	handlers := []string{"ledger.list", "ledger.config.describe", "ledger.config.set", "ledger.config.history"}
+	handlers := []string{"ledger.list", "ledger.config.describe", "ledger.config.set", "ledger.config.history", "ledger.logs.read"}
 	expand := func(resources ...string) string {
 		var tmpl pluginproto.RoleTemplate
 		for _, r := range resources {

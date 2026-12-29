@@ -226,6 +226,7 @@ func New(creds Credentials, opts ...Option) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
+	tailLog()
 	return &Plugin{
 		Client: client,
 		Dedup:  NewDeduper(),
@@ -291,6 +292,7 @@ func (p *Plugin) Run(ctx context.Context) error {
 	// ensureConfigHandlers), while every work handler stays dropped so a
 	// broken process never claims work it would fail.
 	p.ensureConfigHandlers()
+	p.ensureLogsHandler()
 	p.mu.Lock()
 	hfns = make(map[string]HandleFunc, len(p.handleFns))
 	for k, v := range p.handleFns {

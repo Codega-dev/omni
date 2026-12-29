@@ -25,12 +25,28 @@ var (
 	inlineScriptRE = regexp.MustCompile(`(?is)<script(\s[^>]*)?>(.*?)</script>`)
 	inlineStyleRE  = regexp.MustCompile(`(?is)<style(?:\s[^>]*)?>(.*?)</style>`)
 	scriptSrcRE    = regexp.MustCompile(`(?i)\ssrc\s*=`)
+
+	// frameMetaRE finds the sites the page asks to show in frames, and
+	// frameSiteRE is a site it may ask for: https and a host, whose first
+	// label may be a wildcard.
+	frameMetaRE = regexp.MustCompile(`(?i)<meta\s+name="omni-frame-src"\s+content="([^"]*)"\s*/?>`)
+	frameSiteRE = regexp.MustCompile(`^https://(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$`)
 )
 
 // webappCSP builds the policy for page, an HTML document the app serves.
 // apiOrigin is the server's public origin (OAUTH_REDIRECT_BASE); the app
 // talks to it by default even when loaded from another host (app.<domain>),
 // so connect-src names it alongside 'self', over https and wss.
+//
+// An app that shows pages of other sites, a film or a shared document, names
+// those sites in its page, separated by spaces:
+//
+//	<meta name="omni-frame-src" content="https://video.example https://*.maps.example">
+//
+// They become frame-src. A framed page cannot read the app around it; the list
+// keeps an app from framing whatever an address in its data says. Anything that
+// is not an https site is left out, and without the tag only this origin may be
+// framed.
 func webappCSP(page []byte, apiOrigin string) string {
 	scripts := []string{"'self'", "'wasm-unsafe-eval'"}
 	for _, m := range inlineScriptRE.FindAllSubmatch(page, -1) {
@@ -43,6 +59,14 @@ func webappCSP(page []byte, apiOrigin string) string {
 	if u, err := url.Parse(strings.TrimSpace(apiOrigin)); err == nil && u.Host != "" {
 		connect = append(connect, "https://"+u.Host, "wss://"+u.Host)
 	}
+	frames := []string{"'self'"}
+	if m := frameMetaRE.FindSubmatch(page); m != nil {
+		for _, site := range strings.Fields(string(m[1])) {
+			if frameSiteRE.MatchString(site) {
+				frames = append(frames, site)
+			}
+		}
+	}
 	return strings.Join([]string{
 		"default-src 'self'",
 		"script-src " + strings.Join(scripts, " "),
@@ -50,6 +74,7 @@ func webappCSP(page []byte, apiOrigin string) string {
 		"img-src 'self' data: blob:",
 		"font-src 'self' data:",
 		"connect-src " + strings.Join(connect, " "),
+		"frame-src " + strings.Join(frames, " "),
 		"object-src 'none'",
 		"base-uri 'none'",
 		"form-action 'self'",

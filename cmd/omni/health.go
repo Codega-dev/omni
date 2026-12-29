@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // backupStaleAfter is how long since the most recent omni-backup dump before
@@ -237,4 +240,56 @@ func newestBackup(stateFile string) (tier string, newest time.Time, ok bool, err
 	}
 	tier, newest, ok = newestFromState(st)
 	return tier, newest, ok, nil
+}
+
+// liveHandler serves GET /health/live: the process answers. It asks nothing of
+// anything else, so whoever restarts a server that fails it never does so because
+// the database is away.
+func liveHandler(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"live":true}` + "\n"))
+}
+
+// readyProbe is what readiness goes by.
+type readyProbe struct {
+	err     error    // why the database does not answer
+	waiting []string // plugins that are switched on and approved, and not connected
+}
+
+// probeReady asks the database, which is also where the plugins' state is.
+func probeReady(pool *pgxpool.Pool) func(*http.Request) readyProbe {
+	return func(r *http.Request) readyProbe {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		var p readyProbe
+		p.err = pool.QueryRow(ctx, `SELECT COALESCE(array_agg(name ORDER BY name), '{}') FROM plugins
+			WHERE enabled AND approved = 'approved' AND NOT connected`).Scan(&p.waiting)
+		return p
+	}
+}
+
+// readyHandler serves GET /health/ready: 200 when the server can answer requests,
+// 503 when its database does not answer. A plugin that is away does not make the
+// server unready, as it answers for all the others; on the machine itself the
+// answer names it. Like /health/backup it says no more than yes or no outside.
+func readyHandler(probe func(*http.Request) readyProbe) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := probe(r)
+		code, resp := http.StatusOK, map[string]any{"ready": p.err == nil}
+		if p.err != nil {
+			code = http.StatusServiceUnavailable
+		}
+		if isLoopbackRequest(r) {
+			if p.err != nil {
+				resp["reason"] = p.err.Error()
+			}
+			if len(p.waiting) > 0 {
+				resp["waiting_for"] = p.waiting
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(resp)
+	})
 }
