@@ -467,6 +467,10 @@ type pdfSelection struct {
 	single         []pdf.Page
 	entries        []pdf.Entry
 	partialAllowed bool
+
+	// deck is the text of a page target that is a deck of slides, whose page in
+	// single then has none.
+	deck string
 }
 
 // pdfSelect resolves a target against the default branch or a draft.
@@ -511,6 +515,9 @@ func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdf
 		if page != "" {
 			sel.source = "page:" + file
 			sel.single = []pdf.Page{{Level: 1, Title: sel.title, Place: file, Markdown: string(p.Body)}}
+			if p.Deck != nil {
+				sel.deck, sel.single[0].Markdown = string(p.Deck), ""
+			}
 		} else {
 			sel.source = "guide:" + file
 			err = s.pdfGuide(ctx, snap, sel, p, strings.TrimSpace(t.Lang))
@@ -536,7 +543,7 @@ func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdf
 func (s *server) pdfFolder(ctx context.Context, snap *pdfSnapshot, sel *pdfSelection, folder string) error {
 	pages := map[string]*wikitree.Page{}
 	for file := range snap.versions {
-		if !strings.HasSuffix(file, ".md") {
+		if !wikitree.IsPage(file) {
 			continue
 		}
 		p, err := snap.page(ctx, file)
@@ -550,8 +557,9 @@ func (s *server) pdfFolder(ctx context.Context, snap *pdfSnapshot, sel *pdfSelec
 	if len(sel.entries) == 0 {
 		return errPDFNotFound
 	}
+	withoutDecks(sel.entries)
 	dir := strings.TrimSuffix(folder, "/")
-	if base := path.Base(dir); base == "index" || base == "_index" {
+	if base := path.Base(dir); base == "index" || base == "_index" || base == "_index.ss" {
 		dir = path.Dir(dir)
 	}
 	sel.source = "folder:" + dir
@@ -604,7 +612,7 @@ func (s *server) pdfGuideFile(ctx context.Context, snap *pdfSnapshot, sel *pdfSe
 	}
 	var all []string
 	for f := range snap.versions {
-		if strings.HasSuffix(f, ".md") {
+		if wikitree.IsPage(f) {
 			all = append(all, f)
 		}
 	}
@@ -684,6 +692,7 @@ func (snap *pdfSnapshot) fill(ctx context.Context, sel *pdfSelection) error {
 		}
 		e.Title, e.Markdown = pdfTitle(p), string(p.Body)
 	}
+	withoutDecks(sel.entries)
 	return nil
 }
 
@@ -707,6 +716,9 @@ func languagesOf(sc sign.Scope) validate.Languages {
 // pdfTitle is a page's front-matter title, else its first heading, else its
 // file name.
 func pdfTitle(p *wikitree.Page) string {
+	if p.Deck != nil {
+		return p.DisplayTitle()
+	}
 	if t := strings.TrimSpace(p.Meta.Title); t != "" {
 		return t
 	}
@@ -750,6 +762,7 @@ func (s *server) pdfDocument(ctx context.Context, snap *pdfSnapshot, sel *pdfSel
 		Brand:    brand,
 		Draft:    snap.draft != "",
 		Pages:    pages,
+		Deck:     sel.deck,
 	}
 	if sel.head == "" {
 		return doc, nil
@@ -804,7 +817,9 @@ func (s *server) pdfFill(ctx context.Context, snap *pdfSnapshot, sel *pdfSelecti
 			}
 		}
 	}
-	doc.Images = pdfPictures(ctx, snap, sel.root, doc.Pages)
+	if doc.Images = pdfPictures(ctx, snap, sel.root, doc.Pages); doc.Deck != "" {
+		doc.Images = deckPictures(ctx, snap, sel.head, doc.Deck)
+	}
 	if doc.Year != 0 {
 		return nil
 	}

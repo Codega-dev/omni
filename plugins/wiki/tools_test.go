@@ -163,3 +163,24 @@ func TestWikiGetPageMissing(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestWikiTools_Decks proves a deck is found and read by its slug, by a hit's link and by
+// a link without the extension.
+func TestWikiTools_Decks(t *testing.T) {
+	fs := newFakeSource(nil)
+	fs.files["talks/tour.ss"] = fakeFile{content: "---\ntitle: Harbour tour\n---\n# Good morning\n", version: "v"}
+	s := &server{src: fs}
+	if err := s.reload(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.findPagesTool(context.Background(), []byte(`{"query":"tour"}`))
+	if want := "1. [Harbour tour](/talks/tour.ss) — `talks/tour.ss`"; err != nil || string(out) != want {
+		t.Errorf("found %q, %v", out, err)
+	}
+	for _, slug := range []string{"/talks/tour.ss", "/talks/tour.ss#slide-1", "talks/tour"} {
+		out, err := s.getPageTool(context.Background(), []byte(`{"slug":"`+slug+`"}`))
+		if err != nil || !strings.HasPrefix(string(out), "# Harbour tour") || !strings.Contains(string(out), "# Good morning") {
+			t.Errorf("%s: %q, %v", slug, out, err)
+		}
+	}
+}

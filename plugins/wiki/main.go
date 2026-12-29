@@ -34,7 +34,8 @@
 //	                                                     adds new errors (a delete's inbound links count) and nothing was written;
 //	                                                     saved has reviews: {path: {version, review, people?}} for the pages that sent one,
 //	                                                     or review_error when the pages are saved and the reviews are not
-//	wiki.page_path      { folder?, title, folder_page?, draft? } -> { path, slug }
+//	wiki.page_path      { folder?, title, folder_page?, deck?, draft? } -> { path, slug }
+//	                                                  deck asks for a deck of slides, a .ss file, whose slug keeps its extension
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
@@ -168,7 +169,7 @@
 //	  itself too, so it reloads twice; harmless, as reload is an
 //	  incremental, atomic swap.
 //	server:
-//	  reads .md files from the omni server's Files store (same files as the
+//	  reads .md and .ss files from the omni server's Files store (same files as the
 //	  garnish file editor); no extra config required. Reloads on the Files
 //	  table's filesEvents.
 //

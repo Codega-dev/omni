@@ -14,6 +14,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 	"example.com/omni-plugin-wiki/internal/urlize"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"github.com/ricochet2200/glimmer/editors"
 )
 
@@ -494,7 +495,8 @@ func (s *server) fileContent(ctx context.Context, draft string, f fileSave) ([]b
 		return []byte(*f.source), nil
 	}
 	content := *f.body
-	if _, bodyHasFM := frontmatter.Split([]byte(content)); hasFM && bodyHasFM {
+	// The settings of a deck's first slide look like front matter.
+	if _, bodyHasFM := frontmatter.Split([]byte(content)); hasFM && bodyHasFM && !wikitree.IsDeck(f.path) {
 		return nil, fmt.Errorf("wiki: save %s: body starts with front matter; "+
 			"send it as source, or send the page without front matter", label)
 	}
@@ -560,10 +562,11 @@ func (s *server) baseFile(ctx context.Context, draft string, f fileSave) ([]byte
 // --- paths -------------------------------------------------------------------
 
 // resolvePagePath turns a request's slug or path into a clean page file
-// path. path wins when both are sent; a slug is the path without `.md`.
+// path. path wins when both are sent; a slug is the path without `.md`, and the
+// whole path of a deck.
 //
 // **Ensures:** the result is repo-relative with forward slashes, ends in
-// `.md`, and has no empty, `.`, `..` or `.git` segment.
+// `.md` or `.ss`, and has no empty, `.`, `..` or `.git` segment.
 func resolvePagePath(slug, p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -571,10 +574,10 @@ func resolvePagePath(slug, p string) (string, error) {
 		if slug == "" {
 			return "", errors.New("wiki: slug or path is required")
 		}
-		p = slug + ".md"
+		p = wikitree.File(slug)
 	}
-	if !strings.HasSuffix(p, ".md") {
-		return "", fmt.Errorf("wiki: %q is not a page path (pages end in .md)", p)
+	if !wikitree.IsPage(p) {
+		return "", fmt.Errorf("wiki: %q is not a page path (pages end in .md, decks of slides in .ss)", p)
 	}
 	if err := checkRelPath(p); err != nil {
 		return "", err
@@ -607,10 +610,11 @@ func checkRelPath(p string) error {
 
 // pagePath is wiki.page_path: the file path a new page gets from its title.
 //
-// Request: { folder?, title, folder_page?, draft? }. Answer: { path, slug }.
+// Request: { folder?, title, folder_page?, deck?, draft? }. Answer: { path, slug }.
 // The file name is the title's slug (see urlize.Slug) plus `.md`; with
 // folder_page the title names a new folder and the path is
-// `<folder>/<slug>/_index.md`. A path already used, in the draft or on the
+// `<folder>/<slug>/_index.md`. With deck the file is a deck of slides, ending in
+// `.ss`, and the slug is its whole path. A path already used, in the draft or on the
 // default branch, gets `-2`, `-3` and so on. Nothing is written.
 //
 // **Requires:** title non-blank; folder a clean repo-relative folder or "".
@@ -619,6 +623,7 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 		Folder     string `json:"folder"`
 		Title      string `json:"title"`
 		FolderPage bool   `json:"folder_page"`
+		Deck       bool   `json:"deck"`
 		Draft      string `json:"draft"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -657,7 +662,11 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 			existing = append(existing, f.Path)
 		}
 	}
-	p, slug := urlize.Unique(folder, req.Title, req.FolderPage, existing)
+	unique := urlize.Unique
+	if req.Deck {
+		unique = urlize.UniqueDeck
+	}
+	p, slug := unique(folder, req.Title, req.FolderPage, existing)
 	return json.Marshal(struct {
 		Path string `json:"path"`
 		Slug string `json:"slug"`

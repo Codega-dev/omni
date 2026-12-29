@@ -91,15 +91,19 @@ type Document struct {
 	// Numbered numbers the top-level sections.
 	Numbered bool   `json:"numbered"`
 	Pages    []Page `json:"pages"`
-	// Images holds every picture the pages show, by the address written in
-	// the markdown.
+	// Deck, when set, is the SlideScript text of a deck of slides, which is all
+	// that is drawn: a 16:9 sheet for each slide, in place of the cover and Pages.
+	Deck string `json:"deck,omitempty"`
+	// Images holds every picture the pages or slides show, by the address
+	// written in the markdown.
 	Images map[string][]byte `json:"images"`
 }
 
 // buildMu guards the theme and the UI scale, which are global in a process.
 var buildMu sync.Mutex
 
-// Build draws doc as a PDF on Letter sheets in this process.
+// Build draws doc as a PDF in this process: on Letter sheets, or a deck on 16:9
+// ones.
 //
 // It sets glimmer's global theme and UI scale and leaves them set, so a
 // process that draws a screen calls Render instead.
@@ -116,6 +120,9 @@ func Build(doc Document) ([]byte, error) {
 
 	lang := wordsFor(doc.Language)
 	pictures := newPictures(doc.Images)
+	if doc.Deck != "" {
+		return buildDeck(doc, pictures)
+	}
 	flavor := editors.MarkdownFlavor{OnLoadImage: pictures.load}
 
 	// Every page is prepared before any is drawn: a link may lead to a heading

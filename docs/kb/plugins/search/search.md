@@ -93,8 +93,10 @@ candidate count is ever changed.
   push one document; the server parses, chunks and writes it. Its chunks are
   keyword-searchable at once and become semantic when the embedding queue
   fills in their vectors. `source_type` picks the splitter: `markdown` (by
-  heading), `go` (by declaration), `paragraph`, or `length`, also for an unknown
-  type. A source that names no types reads `.go` and `.md` files.
+  heading), `slides` (a SlideScript deck, one chunk for each slide, with the deck's
+  title and description in what is embedded and the anchor `#slide-N`, from 1), `go`
+  (by declaration), `paragraph`, or `length`, also for an unknown type. A source
+  that names no types reads `.go`, `.md` and `.ss` files.
 - `search.delete { repo_id, doc_id }`
 - `search.query { query, allowed_repos?, docs?, exclude_docs?, k?, mode?, include? }` — hybrid
   retrieval; `include.content` is `"excerpt"` (300-char cut) or `"full"`.

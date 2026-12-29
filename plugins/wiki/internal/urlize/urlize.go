@@ -95,7 +95,7 @@ func collapseHyphens(s string) string {
 // With folderPage false the path is `<folder>/<slug>.md`; with it true the
 // title names a new folder and the path is `<folder>/<slug>/_index.md`. While
 // the stem (`<folder>/<slug>`) is taken, `-2`, `-3` and so on are appended to
-// the slug. A stem is taken when `<stem>.md` exists or any path lies under
+// the slug. A stem is taken when `<stem>.md` or the deck `<stem>.ss` exists or any path lies under
 // `<stem>/` (they would be served at the same URL), compared without regard
 // to letter case so the pages stay distinct on a case-insensitive disk.
 //
@@ -104,6 +104,18 @@ func collapseHyphens(s string) string {
 // **Ensures:** the returned path is not in existing; slug is the page's slug
 // (the path without `.md`).
 func Unique(folder, title string, folderPage bool, existing []string) (filePath, slug string) {
+	stem := uniqueStem(folder, title, folderPage, existing)
+	return stem + ".md", stem
+}
+
+// UniqueDeck is Unique for a deck of slides: the path ends in .ss, and the slug
+// of a deck is its whole path.
+func UniqueDeck(folder, title string, folderPage bool, existing []string) (filePath, slug string) {
+	file := uniqueStem(folder, title, folderPage, existing) + ".ss"
+	return file, file
+}
+
+func uniqueStem(folder, title string, folderPage bool, existing []string) string {
 	taken := make(map[string]bool, len(existing))
 	for _, p := range existing {
 		taken[strings.ToLower(p)] = true
@@ -119,11 +131,11 @@ func Unique(folder, title string, folderPage bool, existing []string) (filePath,
 	}
 	base := Slug(title)
 	stem := path.Join(folder, base)
-	for i := 2; taken[strings.ToLower(stem+".md")] || under(stem); i++ {
+	for i := 2; taken[strings.ToLower(stem+".md")] || taken[strings.ToLower(stem+".ss")] || under(stem); i++ {
 		stem = path.Join(folder, base+"-"+strconv.Itoa(i))
 	}
 	if folderPage {
-		return stem + "/_index.md", stem + "/_index"
+		return stem + "/_index"
 	}
-	return stem + ".md", stem
+	return stem
 }

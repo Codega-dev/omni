@@ -20,18 +20,18 @@ import (
 // Visibility and access are unchanged: every call still goes through the
 // plugin's handler gate, and hidden pages stay readable by link.
 
-const wikiFindPagesDescription = `Find wiki pages whose title or slug contains the query (case-insensitive). Title matches are listed first, then slug-only matches, each group sorted by slug; hidden pages are left out. Use it to locate a page before reading it with wiki_get_page. Returns plain text, one line per page, with the page link in the form /<slug> and the file path. Read-only.`
+const wikiFindPagesDescription = `Find wiki pages whose title or slug contains the query (case-insensitive). Title matches are listed first, then slug-only matches, each group sorted by slug; hidden pages are left out. Decks of slides are pages too, with a slug that ends in .ss. Use it to locate a page before reading it with wiki_get_page. Returns plain text, one line per page, with the page link in the form /<slug> and the file path. Read-only.`
 
 const wikiFindPagesSchema = `{"type":"object","properties":{` +
 	`"query":{"type":"string","description":"substring to match against page titles and slugs (case-insensitive)"},` +
 	`"k":{"type":"integer","description":"maximum number of pages to return; default 10, at most 25"}}` +
 	`,"required":["query"]}`
 
-const wikiGetPageDescription = `Read one wiki page from the default branch. The slug may be copied from a page link: spaces, a #fragment, a leading /, a trailing / and a trailing .md are stripped. A folder link (for example "setup") reads setup/_index. Returns the title, a Page link in the form /<slug>, and the page body as stored. Hidden pages are readable. With source true it answers the file as it is stored instead, front matter included, with its path, as JSON: that is what to change and give to wiki_save_page. Read-only.`
+const wikiGetPageDescription = `Read one wiki page from the default branch. The slug may be copied from a page link: spaces, a #fragment, a leading /, a trailing / and a trailing .md are stripped. A folder link (for example "setup") reads setup/_index. Returns the title, a Page link in the form /<slug>, and the page body as stored; a deck of slides (slug ending in .ss) is SlideScript, its slides parted by --- lines. Hidden pages are readable. With source true it answers the file as it is stored instead, front matter included, with its path, as JSON: that is what to change and give to wiki_save_page. Read-only.`
 
 const wikiGetPageSchema = `{"type":"object","properties":{` +
 	`"slug":{"type":"string","description":"page slug or a link copied from the app, e.g. /setup/install/"},` +
-	`"path":{"type":"string","description":"page file path, e.g. setup/install.md"},` +
+	`"path":{"type":"string","description":"page file path, e.g. setup/install.md or talks/tour.ss"},` +
 	`"draft":{"type":"string","description":"the page as it is in this draft; the answer is then as with source"},` +
 	`"source":{"type":"boolean","description":"true answers the whole file, to edit it"}}` +
 	`}`

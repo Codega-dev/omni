@@ -38,6 +38,7 @@ func TestWikiE2ERepos(t *testing.T) {
 	yardOrigin := o.addOrigin("yard", map[string]string{
 		"docs/_index.md":       mdPage("title: Yard", "Start here."),
 		"docs/guides/setup.md": mdPage("title: Yard setup", "Chock the hull."),
+		"docs/talks/tour.ss":   "---\ntitle: Yard tour\n---\n---\n# Welcome\n---\n## The slip\nChock the hull.\n",
 		"secret.md":            mdPage("title: Not a page", ""),
 	})
 	o.step("GIT_REPOSITORIES, WIKI_GROUP_ID and WIKI_REPOSITORIES; start git and wiki again")
@@ -157,6 +158,24 @@ func TestWikiE2ERepos(t *testing.T) {
 			t.Errorf("published: %+v", page)
 		}
 		refused(t, rita, "wiki.page", obj{"path": "new.md"}, "502 NOT_FOUND")
+	})
+
+	o.run(t, "a deck of slides is a page and prints as slides", func(t *testing.T) {
+		var page e2ePage
+		if yara.must(t, "wiki.page", at("yard", obj{"slug": "talks/tour.ss"}), &page); page.Title != "Yard tour" {
+			t.Errorf("the deck: %+v", page)
+		}
+		if tree := jsonOf(t, yara, "wiki.tree", at("yard", nil)); !strings.Contains(tree, `"slug":"talks/tour.ss"`) {
+			t.Errorf("the menu has no deck: %s", tree)
+		}
+		var pdf struct {
+			URL   string
+			Pages int
+		}
+		yara.must(t, "wiki.pdf", at("yard", obj{"path": "talks/tour.ss"}), &pdf)
+		if code, raw := fetchLink(t, pdf.URL); code != 200 || !strings.HasPrefix(string(raw), "%PDF-") || pdf.Pages != 2 {
+			t.Errorf("the deck as PDF: %d, %d bytes, %d pages", code, len(raw), pdf.Pages)
+		}
 	})
 
 	o.run(t, "events stay in the group", func(t *testing.T) {

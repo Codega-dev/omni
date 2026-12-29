@@ -92,7 +92,7 @@ func (w *Wiki) Read(file string, text []byte) ([]Line, []Problem) {
 			for _, p := range places {
 				if f := w.under(p.root).Find(p.code, l.Path); f != "" {
 					l.Files[p.code] = path.Join(p.root, f)
-				} else if isMarkdown(l.Path) {
+				} else if isPage(l.Path) {
 					l.Missing = append(l.Missing, p.code)
 				}
 			}
@@ -102,7 +102,7 @@ func (w *Wiki) Read(file string, text []byte) ([]Line, []Problem) {
 			p := Problem{Line: l.Line, Path: l.Path, Kind: "not_found", Message: "There is no file " + l.Path + "."}
 			if name := strings.TrimLeft(l.Path, "#"); name != l.Path {
 				p.Kind, p.Message = "not_markdown", "A section needs a space after its #, and has six of them at most."
-			} else if !isMarkdown(l.Path) && !l.Guide && path.Ext(l.Path) == "" {
+			} else if !isPage(l.Path) && !l.Guide && path.Ext(l.Path) == "" {
 				p.Kind, p.Message = "not_markdown", l.Path+" is not a page. The path of a page ends in .md."
 			}
 			problems = append(problems, p)

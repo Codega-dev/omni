@@ -48,7 +48,7 @@ func (w wholeTree) Listing(ctx context.Context) (backend.Listing, error) {
 	l, err := wtVal{w.r}.Listing(ctx, w.wt)
 	out := backend.Listing{Head: l.Head}
 	for _, f := range l.Files {
-		if m := (backend.FileMeta{Path: f.Path, Version: f.Version}); strings.HasSuffix(f.Path, ".md") {
+		if m := (backend.FileMeta{Path: f.Path, Version: f.Version}); wikitree.IsPage(f.Path) {
 			out.Pages = append(out.Pages, m)
 		} else {
 			out.Assets = append(out.Assets, m)

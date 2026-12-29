@@ -142,7 +142,7 @@ type server struct {
 	pages  map[string]*wikitree.Page
 	guides map[string]guideFile // of the same listing as pages, by path
 	moved  *validate.Redirects  // of the same listing, nil without any
-	hashes map[string]string    // slug → sha256 of about and Body
+	hashes map[string]string    // slug → sha256 of about and Text
 	// loaded reports whether any reload has ever succeeded. Until it is
 	// true, tree and page report the waiting error instead of an empty
 	// result that looks like a wiki with no pages.
@@ -204,7 +204,7 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 	newPages, err := loadPages(ctx, s.src, files, prev, func(f backend.FileMeta, raw []byte) {
 		// A file replaced since the listing is not the version listed.
 		if s.val != nil && backend.BlobVersion(raw) == f.Version {
-			s.val.Prime(f.Version, raw)
+			s.val.Prime(f.Path, f.Version, raw)
 		}
 	})
 	if err != nil {
@@ -449,7 +449,7 @@ func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
 }
 
 // page serves one file. The file is named by path (`guides/setup.md`) or by
-// slug (`guides/setup`); with draft set it is read from that draft's worktree,
+// slug (`guides/setup`, `guides/tour.ss`); with draft set it is read from that draft's worktree,
 // so a page that exists only in the draft is found. With version it serves
 // that exact blob instead (the base of a three-way merge); path or slug then
 // only label the answer. With link it is the page that link leads to, as written
@@ -795,7 +795,7 @@ func (s *server) syncSearch(old, new map[string]string, pages map[string]*wikitr
 			continue
 		}
 		p := pages[slug]
-		if err := s.searchClient.index(ctx, slug, about(p), string(p.Body)); err != nil {
+		if err := s.searchClient.index(ctx, slug, about(p), string(p.Text())); err != nil {
 			log.Printf("wiki: search index %s: %v", slug, err)
 			s.markUnindexed(slug, hash)
 		}
@@ -845,7 +845,7 @@ func about(p *wikitree.Page) string {
 func computeHashes(pages map[string]*wikitree.Page) map[string]string {
 	h := make(map[string]string, len(pages))
 	for slug, p := range pages {
-		sum := sha256.Sum256(append([]byte(about(p)+"\x00"), p.Body...))
+		sum := sha256.Sum256(append([]byte(about(p)+"\x00"), p.Text()...))
 		h[slug] = fmt.Sprintf("%x", sum)
 	}
 	return h
@@ -910,11 +910,16 @@ func (c *searchClient) ensureRepo(ctx context.Context) error {
 	return c.call(ctx, "search.repo.register", repo, nil)
 }
 
+// index sends a page's text (Page.Text). A deck is split by its slides.
 func (c *searchClient) index(ctx context.Context, slug, about, body string) error {
+	sourceType := "markdown"
+	if wikitree.IsDeck(slug) {
+		sourceType = "slides"
+	}
 	return c.call(ctx, "search.index", map[string]any{
 		"repo_id":             c.repoID,
 		"doc_id":              slug,
-		"source_type":         "markdown",
+		"source_type":         sourceType,
 		"context_description": about,
 		"content":             body,
 		"metadata":            map[string]string{"path": slug},

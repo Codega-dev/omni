@@ -36,6 +36,10 @@ const (
 	// CodeTranslationDiffers is a translation with other blocks, items, columns,
 	// links or images than the default language's page (warning).
 	CodeTranslationDiffers = "translation_differs"
+	// CodeNotADeck is a deck file that cannot be read as a deck (error), and
+	// CodeDeckMarkup a part of a deck that does not come out as meant (warning).
+	CodeNotADeck   = "not_a_deck"
+	CodeDeckMarkup = "deck_markup"
 )
 
 // Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys),

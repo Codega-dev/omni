@@ -1,7 +1,7 @@
 # plugins / wiki
 
 Part of [plugin context pages](../index.md). The wiki plugin serves GLFM
-markdown pages to garnish's wiki viewer. It reads page bodies from the file
+markdown pages and [decks of slides](#decks-of-slides) to garnish's wiki viewer. It reads page bodies from the file
 store or through the [git](../git/git.md) plugin over HTTP, derives the sidebar
 hierarchy from YAML front matter and directory structure, and serves page
 content on demand.
@@ -72,7 +72,8 @@ plugin for storage, with the server authenticating the hop.
   answers `version` (the git blob id of `source`'s bytes: send it back as
   `base_version` on a save) and `head` (the commit it was read at), plus `owner`, `doc_version` (the page's
   own `version` key, as written) and `hidden`. A page is
-  named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
+  named by `path` (`guides/setup.md`) or `slug` (the path without `.md`; a
+  [deck](#decks-of-slides)'s is its whole path). With
   `draft` set the file is read from that draft, so a page that exists only in
   the draft is found. With `version` it serves that exact blob (the base of a
   three-way merge); `path` or `slug` then only label the answer. With `link` it
@@ -130,9 +131,10 @@ plugin for storage, with the server authenticating the hop.
   refused for staleness. A save that would add a new error is refused the same
   way: a `NOT_ALLOWED` error naming the count and the first few errors, with
   nothing written, so a client that reads only errors never marks it saved.
-- `wiki.page_path { folder?, title, folder_page?, draft? }` — `{ path, slug }`,
+- `wiki.page_path { folder?, title, folder_page?, deck?, draft? }` — `{ path, slug }`,
   the file a new page gets: the title's slug plus `.md` in `folder`, or with
-  `folder_page` the folder `<folder>/<slug>/_index.md`. The slug lower-cases the
+  `folder_page` the folder `<folder>/<slug>/_index.md`; with `deck` both end in `.ss`.
+  The slug lower-cases the
   title, turns white space and `_` into one `-`, drops every other character
   Hugo disallows (`&` is dropped, not spelled `and`), keeps Unicode letters,
   digits and marks, and is `untitled` when nothing is left. A name already used
@@ -580,6 +582,39 @@ plugin for storage, with the server authenticating the hop.
   take out what it holds of pages that are gone. For an index that is not what it should be: a
   reload sends only what changed since the plugin started. Publishers.
 
+## Decks of slides
+
+A `.ss` file is a page too: a deck in SlideScript, the format of glimmer's
+`slidescript` package, which is the only reader of it here. Its first YAML block
+is its front matter, so `title`, `description`, `weight`, `hidden` and `owner`
+mean what they mean in a page. What is different:
+
+- **Slug.** A deck's slug is its whole path: `talks/tour.ss`, and the node of a
+  menu has that slug. A client knows a deck by it.
+- **Addresses.** `/talks/tour`, `/talks/tour/` and `/talks/tour.ss` lead to
+  `talks/tour.ss`, after every markdown form, so `talks/tour.md` beside it wins the
+  first two. `/talks/tour.ss#slide-2` is its second slide; slide anchors are not
+  checked. `wiki.page_path` gives no page or deck a name the other has.
+- **Folder page.** `_index.ss` is the page of a folder with neither `_index.md` nor
+  `index.md`; with one of them it is named in `shadowed_page`.
+- **`wiki.page`** answers the deck's settings as `front_matter` and its slides as
+  `body`; `source` is the text to draw or edit. A `body` save keeps the settings, and
+  its body may start with the settings of the first slide.
+- **Checks.** The links and images of every part of a slide, and the pictures behind
+  slides (`background`, when it is not a colour), are checked as a page's, with their
+  line and column in the file; `occurrence` counts over the whole deck, backgrounds
+  among the images. `not_a_deck` (error, anchor kind `file`) is a file that does not
+  start with a deck's settings, and `deck_markup` (warning, `file`) a part that is not
+  shown as meant. The front-matter schema, `#anchor` and printable-character rules are
+  for markdown.
+- **PDF.** `wiki.pdf` with a deck's `path` has a 16:9 sheet for each slide, every
+  callout shown, and nothing else on it. The menu of a guide has its decks; the PDF
+  of a guide or a folder, and its outline, leave them out.
+- **Search** gets the whole file, as source type `slides`: a hit is a slide.
+- A deck is not signed and has no PDF in the archive. The languages of a page
+  (`wiki.languages`) and endings in file names are for markdown; in a language folder a
+  deck is a page of that language.
+
 ## Data files
 
 A `.json`, `.yaml`, `.yml`, `.csv` or `.txt` file beside the pages is a data file: a
@@ -868,7 +903,7 @@ the folder of it that is the wiki's root: with `content`, the file
 to it, and nothing says `content`. Empty, the default, makes the repository's root
 the wiki's.
 
-- **Pages** (`.md`) are only those in the folder. Other files in it (images beside a
+- **Pages** (`.md`, `.ss`) are only those in the folder. Other files in it (images beside a
   page) belong to the wiki too. Nothing else in the repository is listed, linked or
   read, whatever path a caller sends.
 - **`static/`, `pdf/` and `_drafts/`** at the repository's root keep their places and
@@ -1028,7 +1063,7 @@ safety.manifest
 ```
 
 - **`#` and a name** is a section, in the one before it that has fewer `#`.
-- **A path that ends in `.md`** is a page of the section above it. It is written from the
+- **A path that ends in `.md` or `.ss`** is a page of the section above it. It is written from the
   language folder (without languages, from the wiki's root), with or without a `/` in
   front and without the language's ending; case counts only where two names differ by it.
 - **`$` and a path** is the section's own page: it opens with the section, and names it.

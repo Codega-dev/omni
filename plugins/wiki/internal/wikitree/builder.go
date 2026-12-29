@@ -14,8 +14,9 @@ import (
 // index.md and _index.md in a directory become that directory's own node
 // (their title and weight apply to the directory entry, and clicking the
 // directory navigates to the index page). With both, _index.md is the folder's
-// page and index.md is left out, named in the node's ShadowedPage. The root's
-// page is no node: see RootPage.
+// page and index.md is left out, named in the node's ShadowedPage. A deck,
+// _index.ss, is the page of a folder that has neither. The root's page is no
+// node: see RootPage.
 //
 // Pages whose front matter says hidden (or bookHidden) are left out, and a
 // hidden folder page leaves out the whole folder; a folder with no page of its
@@ -53,7 +54,7 @@ func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*Page
 	for slug, page := range pages {
 		parts := strings.Split(slug, "/")
 		last := parts[len(parts)-1]
-		if last != "index" && last != "_index" {
+		if !isIndex(last) {
 			continue
 		}
 		parentPath := strings.Join(parts[:len(parts)-1], "/")
@@ -95,7 +96,7 @@ func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*Page
 			}
 		}
 
-		if last == "index" || last == "_index" {
+		if isIndex(last) {
 			continue // directory metadata only, not a leaf page
 		}
 
@@ -164,7 +165,7 @@ func BuildFolder(pages map[string]*Page, dir string, includeHidden bool) []*Page
 	return build(dir)
 }
 
-// RootPage is the root folder's own page (_index.md, else index.md) as a node
+// RootPage is the root folder's own page (_index.md, else index.md, else _index.ss) as a node
 // with no children, or nil when there is none. A hidden one is left out unless
 // includeHidden, as in BuildTreeFor; it hides nothing else.
 //
@@ -181,7 +182,7 @@ func FolderPage(pages map[string]*Page, dir string, includeHidden bool) *PageNod
 	}
 	title := p.Meta.Title
 	if title == "" {
-		title = extractH1(p.Body)
+		title = p.heading()
 	}
 	if title == "" {
 		title = "Home"
@@ -193,17 +194,20 @@ func FolderPage(pages map[string]*Page, dir string, includeHidden bool) *PageNod
 }
 
 // ownPage is the page of the folder dir ("" = root): _index, else index, else
-// nil. shadowed is the path of the index page that an _index page displaces.
+// the deck _index.ss, else nil. shadowed is the path of the next of them, which
+// the first displaces.
 func ownPage(pages map[string]*Page, dir string) (own *Page, shadowed string) {
 	if dir != "" {
 		dir += "/"
 	}
-	own, index := pages[dir+"_index"], pages[dir+"index"]
-	if own == nil {
-		return index, ""
-	}
-	if index != nil {
-		shadowed = index.Path
+	for _, name := range []string{"_index", "index", deckIndex} {
+		switch p := pages[dir+name]; {
+		case p == nil:
+		case own == nil:
+			own = p
+		case shadowed == "":
+			shadowed = p.Path
+		}
 	}
 	return own, shadowed
 }

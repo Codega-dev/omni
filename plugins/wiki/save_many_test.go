@@ -15,6 +15,7 @@ import (
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -456,7 +457,7 @@ func (v *wtView) List(context.Context) ([]backend.FileMeta, error) {
 	}
 	var out []backend.FileMeta
 	for p, c := range t {
-		if strings.HasSuffix(p, ".md") {
+		if wikitree.IsPage(p) {
 			out = append(out, backend.FileMeta{Path: p, Version: backend.BlobVersion([]byte(c))})
 		}
 	}
@@ -978,6 +979,7 @@ func TestPagePath(t *testing.T) {
 		"guides/getting-started.md": page("G", "g"),
 		"guides/faq/_index.md":      page("FAQ", "f"),
 		"Guides/Setup.md":           page("S", "s"),
+		"guides/slides.ss":          page("Slides", "# One"),
 	})
 	draft := saveMany(t, s, map[string]any{
 		"message": "Add one",
@@ -1007,6 +1009,10 @@ func TestPagePath(t *testing.T) {
 		{map[string]any{"folder": "guides", "title": "Billing & Refunds", "folder_page": true}, "guides/billing-refunds/_index.md", "guides/billing-refunds/_index"},
 		{map[string]any{"folder": "guides", "title": "Getting started", "folder_page": true}, "guides/getting-started-2/_index.md", "guides/getting-started-2/_index"},
 		{map[string]any{"title": "100% 日本語"}, "100-日本語.md", "100-日本語"},
+		{map[string]any{"folder": "guides", "title": "Harbour tour", "deck": true}, "guides/harbour-tour.ss", "guides/harbour-tour.ss"},
+		{map[string]any{"folder": "guides", "title": "Harbour tour", "deck": true, "folder_page": true}, "guides/harbour-tour/_index.ss", "guides/harbour-tour/_index.ss"},
+		{map[string]any{"folder": "guides", "title": "Getting started", "deck": true}, "guides/getting-started-2.ss", "guides/getting-started-2.ss"},
+		{map[string]any{"folder": "guides", "title": "Slides"}, "guides/slides-2.md", "guides/slides-2"},
 	} {
 		if got := get(tc.req); got.Path != tc.path || got.Slug != tc.slug {
 			t.Errorf("%v = %+v, want %s", tc.req, got, tc.path)

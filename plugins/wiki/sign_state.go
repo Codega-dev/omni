@@ -388,7 +388,8 @@ func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error
 // because git.changes does not look for renames. A page shown with an image the
 // draft changes is one: the signature covers the images, so replacing one under
 // an approved page needs approval again. Both trees are asked who shows an
-// image, because a removed one is shown only in the published tree.
+// image, because a removed one is shown only in the published tree. A deck of
+// slides is not signed.
 func signablePages(t draftTrees) map[string]string {
 	files := t.tree.Files()
 	out := map[string]string{}
@@ -400,7 +401,7 @@ func signablePages(t draftTrees) map[string]string {
 		}
 		for _, v := range views {
 			for _, ref := range v.InboundAll(f.Path) {
-				if _, has := files[ref.From]; ref.Img && has && out[ref.From] == "" {
+				if _, has := files[ref.From]; ref.Img && has && strings.HasSuffix(ref.From, ".md") && out[ref.From] == "" {
 					out[ref.From] = changedImage
 				}
 			}

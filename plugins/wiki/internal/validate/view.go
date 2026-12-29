@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"example.com/omni-plugin-wiki/internal/wikitree"
 )
 
 // File is one tracked file of a tree with its blob id.
@@ -93,7 +94,7 @@ func (s *Snapshot) Files() map[string]string { return s.files }
 
 // Engine builds snapshots and answers questions about them.
 //
-// Parsing is by blob id: a page is parsed once, whatever tree or draft it
+// Parsing is by blob id and kind of page: a page is parsed once, whatever tree or draft it
 // appears in, so a draft costs only the blobs it changed. A snapshot is
 // cached by (worktree, head) and its link index is built once.
 type Engine struct {
@@ -142,17 +143,18 @@ func NewEngine(src Source, opts ...Option) *Engine {
 
 // Prime records the parse of a page the caller has already read, so a snapshot
 // that holds that blob never fetches it.
-func (e *Engine) Prime(version string, raw []byte) {
+func (e *Engine) Prime(path, version string, raw []byte) {
 	if version == "" {
 		return
 	}
+	version = parseKey(path, version)
 	e.mu.Lock()
 	_, ok := e.parsed[version]
 	e.mu.Unlock()
 	if ok {
 		return
 	}
-	e.put(version, Parse(raw))
+	e.put(version, ParseFile(path, raw))
 }
 
 // Read returns the bytes of the file with this blob id.
@@ -175,9 +177,10 @@ func (e *Engine) put(version string, p *Parsed) {
 	e.parsed[version] = p
 }
 
-func (e *Engine) parsedFor(ctx context.Context, version string) (*Parsed, error) {
+func (e *Engine) parsedFor(ctx context.Context, path, version string) (*Parsed, error) {
+	key := parseKey(path, version)
 	e.mu.Lock()
-	p, ok := e.parsed[version]
+	p, ok := e.parsed[key]
 	e.mu.Unlock()
 	if ok {
 		return p, nil
@@ -186,8 +189,8 @@ func (e *Engine) parsedFor(ctx context.Context, version string) (*Parsed, error)
 	if err != nil {
 		return nil, err
 	}
-	p = Parse(raw)
-	e.put(version, p)
+	p = ParseFile(path, raw)
+	e.put(key, p)
 	return p, nil
 }
 
@@ -253,19 +256,19 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		s.files[f.Path] = f.Version
 		lc := strings.ToLower(f.Path)
 		s.fold[lc] = append(s.fold[lc], f.Path)
-		if !strings.HasSuffix(f.Path, ".md") {
+		if !wikitree.IsPage(f.Path) {
 			b := strings.ToLower(path.Base(f.Path))
 			s.base[b] = append(s.base[b], f.Path)
 		}
 	}
 	for _, f := range l.Files {
-		if !strings.HasSuffix(f.Path, ".md") {
+		if !wikitree.IsPage(f.Path) {
 			if err := e.readOther(ctx, s, f); err != nil {
 				return nil, fmt.Errorf("validate: read %s: %w", f.Path, err)
 			}
 			continue
 		}
-		p, err := e.parsedFor(ctx, f.Version)
+		p, err := e.parsedFor(ctx, f.Path, f.Version)
 		if err != nil {
 			return nil, fmt.Errorf("validate: read %s: %w", f.Path, err)
 		}
@@ -433,8 +436,8 @@ func (v *View) lay(overlay map[string]string, removed []string) {
 	}
 	for p, src := range overlay {
 		delete(v.removed, p)
-		if strings.HasSuffix(p, ".md") {
-			v.overlay[p] = Parse([]byte(src))
+		if wikitree.IsPage(p) {
+			v.overlay[p] = ParseFile(p, []byte(src))
 			continue
 		}
 		v.overlay[p] = nil
@@ -513,7 +516,7 @@ func (v *View) byName(name string) []string {
 		}
 	}
 	for o, pp := range v.overlay {
-		if pp == nil && !seen[o] && !strings.HasSuffix(o, ".md") && strings.ToLower(path.Base(o)) == name {
+		if pp == nil && !seen[o] && !wikitree.IsPage(o) && strings.ToLower(path.Base(o)) == name {
 			out = append(out, o)
 		}
 	}

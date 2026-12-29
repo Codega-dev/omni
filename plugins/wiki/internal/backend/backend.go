@@ -75,10 +75,10 @@ func As[T any](s Store, c Capability) (T, bool) {
 
 // Reader lists and reads the current files. Every store is one.
 //
-// **invariant:** List returns only .md files; callers may assume all
-// paths end with ".md".
+// **invariant:** List returns only pages (wikitree.IsPage): .md files and .ss
+// decks.
 type Reader interface {
-	// List enumerates all .md files reachable from the root of this source.
+	// List enumerates all pages reachable from the root of this source.
 	List(ctx context.Context) ([]FileMeta, error)
 
 	// Read returns the raw bytes of the file at path (as returned by List).

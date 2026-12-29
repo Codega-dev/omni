@@ -597,7 +597,7 @@ func TestEngineIndexesIncrementally(t *testing.T) {
 	// A primed blob is never fetched.
 	d["p4.md"] = page("P", "primed\n")
 	src.set("d2", d)
-	e.Prime(backend.BlobVersion([]byte(d["p4.md"])), []byte(d["p4.md"]))
+	e.Prime("p4.md", backend.BlobVersion([]byte(d["p4.md"])), []byte(d["p4.md"]))
 	before := src.blobReads
 	if _, err := e.Snapshot(ctx, "d2"); err != nil {
 		t.Fatal(err)

@@ -49,7 +49,7 @@ type Chunk struct {
 	// Provenance for the stored chunk and the result returned to callers.
 	SectionTitle   string
 	SectionParents []string
-	SectionAnchor  string // the heading's anchor on its page (package anchors); empty when Level == 0
+	SectionAnchor  string // Section.Anchor, else the heading's anchor on its page (package anchors); empty when Level == 0
 	SectionLevel   int
 	ChunkIndex     int // 0-based index across all chunks for this document
 
@@ -68,7 +68,7 @@ type Chunk struct {
 // Chunkify converts parsed sections into indexable chunks. contextDesc is
 // the document-level context string the producer supplied; it is prepended
 // to every chunk's EmbedInput (never to Content). sourceType selects the
-// splitter for oversize sections: "markdown" goes through langchaingo's
+// splitter for oversize sections: "markdown" and "slides" go through langchaingo's
 // CommonMark-aware splitter (fences, tables split per-row with the header
 // repeated, lists, quotes), everything else uses the built-in
 // structure-aware splitter below, which keeps exact byte offsets for code.
@@ -86,6 +86,9 @@ func Chunkify(sections []Section, contextDesc, sourceType string) []Chunk {
 			}
 			at = names.Name(title)
 		}
+		if sec.Anchor != "" {
+			at = sec.Anchor
+		}
 
 		prefix := buildPrefix(contextDesc, sec)
 		head := ""
@@ -93,8 +96,11 @@ func Chunkify(sections []Section, contextDesc, sourceType string) []Chunk {
 			head = strings.TrimSpace(sec.EmbedText) + "\n"
 		}
 		for _, part := range splitSectionFor(sec, sourceType) {
+			if sec.Anchor != "" {
+				part.startLine, part.endLine = sec.StartLine, sec.EndLine
+			}
 			words := part.text
-			if sourceType == "markdown" {
+			if sourceType == "markdown" || sourceType == "slides" {
 				words = markdownWords(words)
 			}
 			out = append(out, Chunk{
@@ -153,7 +159,7 @@ func splitSectionFor(sec Section, sourceType string) []piece {
 	if len(trimmed) <= MaxChunkChars {
 		return unsplit(sec)
 	}
-	if sourceType == "markdown" {
+	if sourceType == "markdown" || sourceType == "slides" {
 		if parts, ok := splitMarkdownSection(sec, trimmed); ok {
 			return parts
 		}

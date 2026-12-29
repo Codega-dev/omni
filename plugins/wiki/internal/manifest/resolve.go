@@ -1,11 +1,13 @@
 package manifest
 
 import (
+	"path"
 	"slices"
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 )
 
 // Files are the files of a language folder, relative to it.
@@ -31,8 +33,8 @@ func Index(files []string) Files {
 func (x Files) Find(lang, p string) string {
 	plain := strings.TrimPrefix(p, "/")
 	names := []string{plain}
-	if isMarkdown(plain) {
-		stem := len(plain) - len(".md")
+	if isPage(plain) {
+		stem := len(plain) - len(path.Ext(plain))
 		for _, ending := range validate.Endings(lang) {
 			names = append(names, plain[:stem]+ending+plain[stem:])
 		}
@@ -54,14 +56,14 @@ func (x Files) Find(lang, p string) string {
 //
 // A path may start with "/", which is the language folder too: paths are never
 // relative to the guide's own page. For each path Resolve takes the first match in
-// this order: the path exactly; the path with -<lang> before .md, or the same with
+// this order: the path exactly; the path with -<lang> before its .md or .ss, or the same with
 // the underscores of lang as hyphens; a file that differs from the first, then
 // from the second, only by case (strings.EqualFold). If more than one file
 // matches by case, the one that sorts first wins. The entry's Place is the
 // real file name.
 //
-// A path that does not end in .md (compared without case) is skipped with kind
-// not_markdown. A path that cannot be found is skipped with kind not_found.
+// A path that ends neither in .md nor in .ss, a deck of slides (compared without
+// case), is skipped with kind not_markdown. A path that cannot be found is skipped with kind not_found.
 // Both problems carry the line and the path. Section entries get their depth, whatever
 // their number of '#'; page entries sit one level below their section, or at level 1
 // outside a section. An intro is resolved the same way and set on its section. The line
@@ -73,12 +75,12 @@ func (m Manifest) Resolve(lang string, files []string) ([]pdf.Entry, []Problem) 
 		problems []Problem
 	)
 	resolve := func(p string, line int) (string, bool) {
-		if !isMarkdown(p) {
+		if !isPage(p) {
 			problems = append(problems, Problem{
 				Line:    line,
 				Path:    p,
 				Kind:    "not_markdown",
-				Message: "path is not a markdown file",
+				Message: "path is not a markdown file or a deck of slides",
 			})
 			return "", false
 		}
@@ -115,7 +117,5 @@ func (m Manifest) Resolve(lang string, files []string) ([]pdf.Entry, []Problem) 
 	return entries, problems
 }
 
-// isMarkdown reports whether p ends in .md, compared without case.
-func isMarkdown(p string) bool {
-	return len(p) >= 3 && strings.EqualFold(p[len(p)-3:], ".md")
-}
+// isPage is wikitree.IsPage compared without case.
+func isPage(p string) bool { return wikitree.IsPage(strings.ToLower(p)) }

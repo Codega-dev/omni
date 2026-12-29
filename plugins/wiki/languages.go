@@ -159,8 +159,7 @@ func folderMenu(l validate.Languages, lang string, pages map[string]*wikitree.Pa
 // hasPage reports whether pages holds the page of a path.
 func hasPage(pages map[string]*wikitree.Page) func(string) bool {
 	return func(p string) bool {
-		slug, ok := strings.CutSuffix(p, ".md")
-		return ok && pages[slug] != nil
+		return wikitree.IsPage(p) && pages[strings.TrimSuffix(p, ".md")] != nil
 	}
 }
 

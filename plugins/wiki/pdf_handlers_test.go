@@ -14,6 +14,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -92,7 +93,7 @@ func (g pdfGit) Listing(context.Context) (backend.Listing, error) {
 	}
 	for p, file := range g.files {
 		meta := backend.FileMeta{Path: p, Version: backend.BlobVersion([]byte(file.content))}
-		if strings.HasSuffix(p, ".md") {
+		if wikitree.IsPage(p) {
 			out.Pages = append(out.Pages, meta)
 		} else {
 			out.Assets = append(out.Assets, meta)

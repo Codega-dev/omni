@@ -72,8 +72,9 @@ type resolution struct {
 }
 
 // suffixes are the forms a page link may take: the file itself, a page
-// without its extension, and a folder page.
-var suffixes = []string{"", ".md", "/_index.md", "/index.md"}
+// without its extension, and a folder page. A deck of slides comes after the
+// markdown page of the same address.
+var suffixes = []string{"", ".md", "/_index.md", "/index.md", ".ss", "/_index.ss"}
 
 // join resolves the path part of a link written in file from, to a clean
 // repo-relative path. ok is false when it escapes the repo.
@@ -94,7 +95,7 @@ func join(from, written string) (string, bool) {
 // candidates lists the files a clean path may stand for, in order.
 func candidates(p string) []string {
 	if p == "." || p == "" {
-		return []string{"_index.md", "index.md"}
+		return []string{"_index.md", "index.md", "_index.ss"}
 	}
 	out := make([]string, len(suffixes))
 	for i, s := range suffixes {

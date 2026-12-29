@@ -37,6 +37,7 @@ const (
 var DefaultTypes = map[string]string{
 	".go": "go",
 	".md": "markdown",
+	".ss": "slides",
 }
 
 // DefaultExclude are the path patterns no source should ever index: build

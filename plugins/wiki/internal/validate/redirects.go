@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/ricochet2200/glimmer/slidescript"
+
 	"example.com/omni-plugin-wiki/internal/urlize"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 )
 
 // RedirectsFile is the file in the wiki's folder that says where addresses lead
@@ -106,11 +110,11 @@ func (r *Redirects) to(p string) string {
 }
 
 // addressKey is what two forms of one address have in common: letter case, a "/" at
-// the end, ".md", the name of a folder's page, and what a site generator makes of a
+// the end, ".md" or ".ss", the name of a folder's page, and what a site generator makes of a
 // file's name (urlize) are left out of it. "Guides/First Steps.md",
 // "/guides/first-steps/" and "guides/first-steps" are one.
 func addressKey(p string) string {
-	p = strings.TrimSuffix(strings.Trim(path.Clean("/"+p), "/"), ".md")
+	p = strings.TrimSuffix(strings.TrimSuffix(strings.Trim(path.Clean("/"+p), "/"), ".md"), slidescript.Extension)
 	if b := path.Base(p); b == "_index" || b == "index" {
 		p = strings.TrimSuffix(strings.TrimSuffix(p, b), "/")
 	}
@@ -126,7 +130,7 @@ func addressKey(p string) string {
 
 // pageKey is the addressKey of the page at file, without the language its name ends in.
 func (l Languages) pageKey(file string) string {
-	stem := strings.TrimSuffix(file, ".md")
+	stem := strings.TrimSuffix(strings.TrimSuffix(file, ".md"), slidescript.Extension)
 	for _, e := range Endings(l.language(file)) {
 		if s, ok := strings.CutSuffix(stem, e); ok {
 			stem = s
@@ -144,6 +148,12 @@ func (l Languages) addressesOf(pages []string) addresses {
 	for _, p := range pages {
 		if strings.HasSuffix(p, ".md") {
 			k := l.pageKey(p)
+			out[k] = append(out[k], p)
+		}
+	}
+	for _, p := range pages {
+		// A deck of slides comes after the markdown page of the same address.
+		if k := l.pageKey(p); wikitree.IsDeck(p) && !slices.ContainsFunc(out[k], func(o string) bool { return !wikitree.IsDeck(o) }) {
 			out[k] = append(out[k], p)
 		}
 	}

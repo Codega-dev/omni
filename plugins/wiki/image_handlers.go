@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/images"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -133,7 +134,7 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 }
 
 // imageRead answers a short link to a page image, from the default branch or a
-// draft. The page's file path is its slug plus ".md", so no page lookup is
+// draft. The page's file path is known from its slug (wikitree.File), so no page lookup is
 // needed and a page that exists only in a draft can still resolve its images.
 //
 // The request names the page (slug), the markdown reference the page uses
@@ -172,7 +173,7 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 	if s.files == nil {
 		return nil, errors.New("wiki: images require file storage")
 	}
-	repoPath, err := images.ResolveRef(req.Slug+".md", req.Ref)
+	repoPath, err := images.ResolveRef(wikitree.File(req.Slug), req.Ref)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 	}

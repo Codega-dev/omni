@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -118,7 +119,7 @@ func (s *ServerContentSource) List(ctx context.Context) ([]FileMeta, error) {
 		if f.ConfirmedAt == nil {
 			continue // skip in-flight uploads
 		}
-		if !strings.HasSuffix(f.Filename, ".md") {
+		if !wikitree.IsPage(f.Filename) {
 			continue
 		}
 		p := f.Filename

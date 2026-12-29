@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -86,7 +87,7 @@ func (g *GitContentSource) List(ctx context.Context) ([]FileMeta, error) {
 	return l.Pages, nil
 }
 
-// Assets enumerates every tracked file that is not a .md page (images and
+// Assets enumerates every tracked file that is not a page (images and
 // other data files), with its blob id.
 func (g *GitContentSource) Assets(ctx context.Context) ([]FileMeta, error) {
 	l, err := g.Listing(ctx)
@@ -122,7 +123,7 @@ func (g *GitContentSource) ls(ctx context.Context, prefix string) (Listing, erro
 	out := Listing{Head: resp.Head}
 	for _, f := range resp.Files {
 		m := FileMeta{Path: f.Path, Version: f.Version}
-		if strings.HasSuffix(f.Path, ".md") {
+		if wikitree.IsPage(f.Path) {
 			out.Pages = append(out.Pages, m)
 		} else {
 			out.Assets = append(out.Assets, m)

@@ -21,7 +21,12 @@ import (
 //     bundled font can draw, which prints as an empty box.
 //   - conflict_markers (error): the lines git leaves where it could not merge;
 //   - translation_differs (warning): a translation built otherwise than the
-//     default language's page (translationFinding).
+//     default language's page (translationFinding);
+//   - not_a_deck (error) and deck_markup (warning): a deck of slides that
+//     cannot be read as one, or a part of it that is not shown as meant.
+//
+// Of a deck the links, the images and the two rules of its own are checked;
+// front matter, #anchors in it and characters are not.
 //
 // External targets and links inside code are not checked. A character inside
 // code is not checked either.
@@ -37,7 +42,7 @@ func (v *View) Findings(p string) []Finding {
 		return slices.Clone(v.otherFindings()[p])
 	}
 	var out []Finding
-	if sc := v.snap.schema; sc != nil {
+	if sc := v.snap.schema; sc != nil && !pg.deck {
 		out = sc.findings(pg.meta, p)
 	}
 	var body []Finding
@@ -48,10 +53,14 @@ func (v *View) Findings(p string) []Finding {
 	}
 	body = append(body, v.contentFindings(pg)...)
 	body = append(body, v.imageFindings(p, pg)...)
-	body = append(body, printableFindings(pg)...)
-	body = append(body, conflictFindings(pg)...)
-	if f, ok := v.translationFinding(p, pg); ok {
-		body = append(body, f)
+	if pg.deck {
+		body = append(body, pg.problems...)
+	} else {
+		body = append(body, printableFindings(pg)...)
+		body = append(body, conflictFindings(pg)...)
+		if f, ok := v.translationFinding(p, pg); ok {
+			body = append(body, f)
+		}
 	}
 	sort.SliceStable(body, func(i, j int) bool {
 		if body[i].Line != body[j].Line {
@@ -79,7 +88,7 @@ func (v *View) check(from string, pg *Parsed, lk Link) (Finding, bool) {
 
 	// Same-page anchor.
 	if written == "" {
-		if !hasAnchor || anc == "" {
+		if !hasAnchor || anc == "" || pg.deck {
 			return Finding{}, false
 		}
 		if hasHeading(pg.Headings, anc) {

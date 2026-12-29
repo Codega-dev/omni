@@ -202,13 +202,13 @@ func byWord(pages []*wikitree.Page, query string) ([]foundPage, int, error) {
 	var out []foundPage
 	total := 0
 	for _, p := range pages {
-		title, text := p.DisplayTitle(), string(p.Body)
+		title, text := p.DisplayTitle(), string(p.Text())
 		marks := term.Marks(title)
 		if len(marks) == 0 && !term.In(text) {
 			continue
 		}
 		hit := foundPage{Path: p.Path, Slug: p.Slug, Title: title, Marks: marks}
-		for _, sec := range find.Sections(text) {
+		for _, sec := range sectionsOf(p) {
 			if f, ok := wordIn(sec, term); ok {
 				hit.Sections = append(hit.Sections, f)
 			}
@@ -320,7 +320,7 @@ func (s *server) located(h indexHit, words find.Term) (foundPage, bool) {
 	// The index can be a moment behind the page, so a heading of the same name counts for
 	// more than the line.
 	want := find.Plain(h.SectionTitle)
-	for _, sec := range find.Sections(string(p.Body)) {
+	for _, sec := range sectionsOf(p) {
 		if sec.Line <= max(1, h.StartLine) || at.Title != want && sec.Title == want {
 			at = sec
 		}

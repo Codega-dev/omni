@@ -66,7 +66,7 @@ func (s *server) owedLogs(ctx context.Context, t draftTrees) ([]owedLog, error) 
 		var all, guides []string
 		for f := range tree.Files() {
 			switch {
-			case strings.HasSuffix(f, ".md"):
+			case wikitree.IsPage(f):
 				all = append(all, f)
 			case isGuide(f):
 				guides = append(guides, f)

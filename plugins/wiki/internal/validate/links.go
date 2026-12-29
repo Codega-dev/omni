@@ -48,6 +48,10 @@ type Parsed struct {
 	// tree; the other rules read the fields above.
 	doc  ast.Node
 	body []byte
+	// deck marks a deck of slides, which has none of meta, doc and body;
+	// problems are the findings about the deck itself.
+	deck     bool
+	problems []Finding
 }
 
 // pageMarkdown is the converter pages are parsed with: GFM tables, task lists
