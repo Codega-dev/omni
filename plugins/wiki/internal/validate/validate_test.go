@@ -211,7 +211,7 @@ func TestAnchors(t *testing.T) {
 			"[x](b.md#getting-started)",          // ok
 			"[x](b.md#whats-new)",                // ok: punctuation dropped
 			"[x](b.md#repeat-1)",                 // ok: duplicate gets -1
-			"[x](b.md#my-id)",                    // ok: attribute id
+			"[x](b.md#my-id)",                    // {#my-id} is text, as the page shows it
 			"[x](b.md#gettingstarted)",           // hyphen tier fix
 			"[x](b.md#not-a-heading)",            // code is not a heading
 			"[x](b.md#)",                         // empty anchor: nothing to check
@@ -232,6 +232,7 @@ func TestAnchors(t *testing.T) {
 	eq(t, got, []string{
 		"broken_anchor:#locl->#local",
 		"broken_anchor:#nothing-like-it-at-all",
+		"broken_anchor:b.md#my-id",
 		"broken_anchor:b.md#gettingstarted->b.md#getting-started",
 		"broken_anchor:b.md#not-a-heading",
 	})

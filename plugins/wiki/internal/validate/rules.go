@@ -23,7 +23,8 @@ import (
 // External targets and links inside code are not checked. A character inside
 // code is not checked either.
 //
-// Images are checked by imageFindings (broken_image), front matter by the
+// Images are checked by imageFindings (broken_image), what the page holds by
+// contentFindings, as far as the wiki's Policy asks, front matter by the
 // engine's schema, when it has one, and the page's text by printableFindings.
 // The result lists the schema findings first, then the links, images and
 // unprintable characters in document order.
@@ -42,6 +43,7 @@ func (v *View) Findings(p string) []Finding {
 			body = append(body, f)
 		}
 	}
+	body = append(body, v.contentFindings(pg)...)
 	body = append(body, v.imageFindings(p, pg)...)
 	body = append(body, printableFindings(pg)...)
 	sort.SliceStable(body, func(i, j int) bool {

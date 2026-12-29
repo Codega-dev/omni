@@ -64,6 +64,8 @@ type Config struct {
 	Backend      string
 	GitWorktree  string
 	SearchRepoID string
+	// Content is what pages may hold: see contentConfig.
+	Content contentConfig
 	// ContentDir is WIKI_CONTENT_DIR without slashes at its ends: the folder of
 	// the repository that is the wiki's root, "" for the repository's own.
 	ContentDir string
@@ -121,6 +123,10 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if searchRepoID == "" {
 		searchRepoID = defaultSearchRepoID
 	}
+	content, err := parseContentConfig(get)
+	if err != nil {
+		return Config{Endpoint: endpoint}, err.Error()
+	}
 	contentDir, err := parseContentDir(get("WIKI_CONTENT_DIR"))
 	if err == nil && contentDir != "" && backend != "git" {
 		err = errors.New("needs WIKI_BACKEND = git")
@@ -157,6 +163,7 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		Backend:         backend,
 		GitWorktree:     get("WIKI_GIT_WORKTREE"),
 		SearchRepoID:    searchRepoID,
+		Content:         content,
 		ContentDir:      contentDir,
 		LanguageFolders: folders,
 		SignScope:       scope,
@@ -286,6 +293,9 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_BACKEND":        cfg.Backend,
 		"WIKI_GIT_WORKTREE":   cfg.GitWorktree,
 		"WIKI_SEARCH_REPO_ID": cfg.SearchRepoID,
+		"WIKI_IMAGE_HOSTS":    cfg.Content.imageHosts,
+		"WIKI_INLINE_IMAGES":  cfg.Content.inlineImages,
+		"WIKI_ICONS_FILE":     cfg.Content.iconsFile,
 
 		"WIKI_CONTENT_DIR":      cfg.ContentDir,
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,

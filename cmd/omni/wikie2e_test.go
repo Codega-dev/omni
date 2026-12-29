@@ -731,6 +731,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.save":                 {"draft": draft, "message": "x", "path": path, "source": file["source"], "base_version": pg.Version},
 		"wiki.save_many":            {"draft": draft, "message": "x", "files": []any{file}},
 		"wiki.page_path":            {"title": "New"},
+		"wiki.problems":             {},
 		"wiki.refresh":              {},
 		"wiki.draft.create":         {"name": "Mine"},
 		"wiki.draft.assign":         {"draft": draft, "assignee": w.rita.email},

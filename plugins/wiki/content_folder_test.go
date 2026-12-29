@@ -144,6 +144,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.page_path", editor, map[string]any{"folder": "guides", "title": "Tides"}, []string{`"path":"guides/tides-2.md"`}, ""},
 		{"wiki.validate", editor, map[string]any{"files": []any{map[string]any{"path": "guides/tides.md", "source": tides + "[x](/gone/)"}}}, []string{`"path":"guides/tides.md"`, "broken_link"}, ""},
 		{"wiki.inbound", editor, map[string]any{"paths": []string{"guides/tides.md"}}, []string{`"home.md"`}, ""},
+		{"wiki.problems", editor, nil, []string{`"files":[`}, ""},
 		{"wiki.image.read", editor, map[string]any{"slug": "guides/tides", "ref": "images/quay.png"}, []string{`"path":"guides/images/quay.png"`, `"file_id":"export"`}, ""},
 		{"wiki.image.read", editor, map[string]any{"slug": "home", "ref": "/images/map.png"}, []string{`"path":"static/images/map.png"`, `"file_id":"export"`}, ""},
 		{"wiki.image.upload", editor, map[string]any{"name": "x.png", "type": "image/png", "size": len(png)}, nil, ""},

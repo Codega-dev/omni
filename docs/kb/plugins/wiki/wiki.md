@@ -143,8 +143,8 @@ plugin for storage, with the server authenticating the hop.
     root-relative, slug, `_index`/`index` folder and percent-encoded forms
     resolve, and in a wiki with languages the rules of
     [Languages](#languages); external schemes and code are skipped), `broken_anchor` (error: no
-    heading id on the target page, ids as goldmark's auto ids and `{#id}`
-    attributes give) and `empty_link` (warning).
+    heading of the target page has that anchor, by glimmer's package `anchors`, which
+    the editor, the PDF and search use too) and `empty_link` (warning).
   - `broken_image` (error, anchor kind `image`): an image address that names no
     file of the draft or trunk. It is a file path: relative to the page's own
     folder (a folder page's too), or from the root when it starts with `/`;
@@ -154,6 +154,22 @@ plugin for storage, with the server authenticating the hop.
     three): a case-only correction, `/images/...` for a shared image the page
     reached by the wrong path, then files of the same name, nearest first.
     Adding or removing an image re-checks the pages that use it.
+  - `outside_image` (error, anchor kind `image`): a picture or an embed from a host
+    that `WIKI_IMAGE_HOSTS` does not name (`*`, the default, is any host, `-` none; a
+    host stands for its subdomains too). Nothing is fetched to find out.
+  - `inline_image` (error, always new): a picture a change puts into the text itself,
+    as a `data:` address, with `WIKI_INLINE_IMAGES = refuse`. It is a rule about a
+    change: a picture any page has in its text already is never reported, so such a page
+    can be edited, moved, split and translated. The anchor's target is the start of the
+    address and `…`.
+  - `unknown_icon` (error, anchor kind `image`): `icon:name` with a name that no icon
+    has, with up to three fixes that keep the query. The names are glimmer's built-in
+    icons and the keys of the JSON object in `WIKI_ICONS_FILE`. Without that file a name
+    in a set (`icon:set/name`) is not checked.
+  - `hidden_html` and `stray_backslash` (warnings, anchor kind `text`, `target` the tag
+    or the `\`): a tag no page shows, and a paragraph that ends in a `\`. They are the
+    editor's own format rules, for files that come by git; a client whose editor runs
+    them leaves these out.
   - Front matter, when the plugin holds a schema (it does: the same fields
     `wiki.meta_schema` serves). Anchor kind `key` with the schema's defined
     key, or `file` (no key) for invalid YAML. Only defined keys are checked;
@@ -190,6 +206,11 @@ plugin for storage, with the server authenticating the hop.
   gained after the draft was cut stay in, so they are not read as the draft
   deleting them. A file both sides changed is checked as the draft has it.
   Needs the git backend.
+- `wiki.problems { draft?, severity? }`: every finding in the wiki, or in a draft,
+  whoever caused it: `{ head, files: [{path, findings}], counts }`, the pages that have
+  findings only, by path. `severity: "error"` leaves the warnings out of `files`; `counts`
+  has them all the same. `new` is false throughout. Editors and publishers only. A commit
+  is checked once.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.
@@ -565,7 +586,7 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
 | `wiki.history` | `versions` |
-| `wiki.validate`, `wiki.inbound` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
+| `wiki.validate`, `wiki.inbound`, `wiki.problems` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
 | `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
@@ -812,8 +833,7 @@ follows the change.
   commits to `git.publish`, which refuses if either moved (see above). When the
   draft and trunk have both changed a file, the gate first has git merge trunk into
   the draft and validates the result, so what is checked is what gets published.
-- What stays open: the format rules the editor runs (hidden HTML, unknown
-  icons, paragraph-ending `\`) are not enforced on the server; `wiki.validate` with
+- What stays open: `wiki.validate` with
   scope `draft`, and the drafts list, check a file both sides changed as the draft
   has it, until a publish merges the two; and a caller holding the git plugin's own
   `git.publish` or `git.worktrees.merge` (its `git_writer` role) can land a draft

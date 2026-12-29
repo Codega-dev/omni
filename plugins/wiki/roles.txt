@@ -80,6 +80,7 @@ invoke wiki.pdf.outline
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
+invoke wiki.problems
 invoke wiki.history
 invoke wiki.draft.pages
 invoke wiki.draft.comments

@@ -15,7 +15,8 @@ import "sort"
 //
 // A finding is New when its (path, code, key, target) occurs more often in
 // after than in before: the highest occurrences are the new ones. Warnings are
-// never New. Findings that vanish are not reported.
+// never New. Findings that vanish are not reported. An inline_image is reported
+// only where the change brings it.
 //
 // **Ensures:** Files is sorted by path and holds every checked page, with an
 // empty Findings when it is clean; Counts totals the whole Result.
@@ -43,19 +44,12 @@ func Validate(before, after *View, seeds []string) Result {
 	for _, p := range sorted {
 		fs := after.Findings(p)
 		markNew(p, fs, before.Findings(p))
+		fs = append(fs, inlineImages(before, after, p)...)
 		if fs == nil {
 			fs = []Finding{}
 		}
 		for _, f := range fs {
-			switch {
-			case f.Severity == SeverityError:
-				res.Counts.Errors++
-				if f.New {
-					res.Counts.NewErrors++
-				}
-			case f.Severity == SeverityWarning:
-				res.Counts.Warnings++
-			}
+			res.Counts.add(f)
 		}
 		res.Files = append(res.Files, FileResult{Path: p, Findings: fs})
 	}

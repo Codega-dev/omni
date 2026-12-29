@@ -57,6 +57,8 @@ func (p *Parsed) entry(r Ref) Link {
 type Snapshot struct {
 	Worktree, Head string
 
+	all    everything
+	policy Policy
 	schema *Schema
 	langs  Languages
 	base   map[string][]string // lowercased base name -> non-page paths
@@ -85,6 +87,7 @@ func (s *Snapshot) Files() map[string]string { return s.files }
 // cached by (worktree, head) and its link index is built once.
 type Engine struct {
 	src    Source
+	policy Policy
 	schema *Schema
 	langs  Languages
 
@@ -227,6 +230,7 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		fold:    map[string][]string{},
 		parsed:  map[string]*Parsed{},
 		inbound: map[string][]Ref{},
+		policy:  e.policy,
 		schema:  e.schema,
 		langs:   e.langs,
 		base:    map[string][]string{},

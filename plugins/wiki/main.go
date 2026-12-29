@@ -29,6 +29,7 @@
 //	wiki.validate       { draft?, files?: [{path, source}], removed?: [path], scope? } -> { head, trunk, files: [{path, findings}], counts }
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
+//	wiki.problems       { draft?, severity? }      -> { head, files: [{path, findings}], counts }: the whole wiki's (editors)
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id, url, expires_at } | { path, missing: true }
 //	wiki.image.upload   { name, type, size }           -> { upload, url, method, headers: [{name, value}], expires_at } (editors)
 //	wiki.image.save     { slug, ref, upload | file_id, draft? } -> { draft, path, ref, written }
@@ -316,7 +317,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 	srv.publish = publishFor(p, cfg)
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
-		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)))
+		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)), validate.WithPolicy(cfg.Content.policy()))
 		mail, err := newCommsMailer(p.Client)
 		if err != nil {
 			log.Fatalf("wiki plugin: %v", err)
@@ -360,6 +361,7 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.page_path", s.pagePath},
 		{"wiki.validate", s.validate},
 		{"wiki.inbound", s.inbound},
+		{"wiki.problems", s.problems},
 		{"wiki.image.read", s.imageRead},
 		{"wiki.image.upload", s.imageUpload},
 		{"wiki.image.save", s.imageSave},
