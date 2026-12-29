@@ -294,7 +294,11 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		if !ok {
 			return engine.GroupSet{Direct: []string{}, Visible: []string{}, Ancestors: []string{}}, nil
 		}
-		return groupSetForUser(ctx, pool, u)
+		set, err := groupSetForUser(ctx, pool, u)
+		if err != nil {
+			return engine.GroupSet{}, err
+		}
+		return cutToLimit(ctx, pool, u.Limit, set)
 	}
 }
 
@@ -644,6 +648,7 @@ func main() {
 		u, _ := auth.UserFromContext(ctx)
 		return u.GroupBound
 	})
+	permEngine.SetLimits(engineLimit, resolveCeiling(pool))
 	// Plugin denial handling: enforce denies, record observes and allows.
 	// Never the default; set PLUGIN_PERMISSIONS=record only to migrate or
 	// for the checker's dynamic pass.
@@ -1242,11 +1247,13 @@ func main() {
 	http.Handle("/scim/v2/", obs.HTTPMiddleware("scim",
 		authenticator.Middleware(authIPRateLimit(authIPLimiter, http.HandlerFunc(scimH.serve)))))
 
-	// Self-service revocation: a signed-in person lists and revokes their
-	// own API keys, or signs out everywhere (revocation.go).
+	// Self-service: a signed-in person lists, makes (keylimits.go) and revokes
+	// their own API keys, or signs out everywhere (revocation.go).
 	self := selfService{db: pool, log: obs.Logger}
 	http.Handle("GET /auth/keys", obs.HTTPMiddleware("auth-keys",
 		authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(self.listKeys)))))
+	http.Handle("POST /auth/keys", obs.HTTPMiddleware("auth-key-make",
+		authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(self.makeKey)))))
 	http.Handle("DELETE /auth/keys/{id}", obs.HTTPMiddleware("auth-key-revoke",
 		authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(self.revokeKey)))))
 	http.Handle("POST /auth/signout-everywhere", obs.HTTPMiddleware("auth-signout-everywhere",
@@ -1316,7 +1323,7 @@ func main() {
 		if err := pool.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, base.UserID).Scan(&email); err == nil {
 			base.Email = email
 		}
-		rows, err := pool.Query(ctx, `SELECT DISTINCT group_id::text FROM memberships WHERE user_id = $1`, base.UserID)
+		rows, err := pool.Query(ctx, callerGroupsSQL, base.UserID, callerGroupPaths(ctx))
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {

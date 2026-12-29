@@ -36,6 +36,9 @@ type claims struct {
 	// Act names the plugin acting for the subject under a delegated token;
 	// absent on every other token.
 	Act *actClaim `json:"act,omitempty"`
+	// Limit is the ceiling of the credential the token stands for; absent when it
+	// has none.
+	Limit *Limit `json:"limit,omitempty"`
 }
 
 // Issuer signs and verifies the server's JSON Web Tokens with a shared HMAC
@@ -82,13 +85,15 @@ func (i *Issuer) IssueFor(u User, ttl time.Duration, audience string) (string, e
 		PermissionVersion: u.PermissionVersion,
 		Kind:              u.Kind,
 		Client:            u.Client,
+		Limit:             u.Limit,
 	})
 	return tok.SignedString(i.secret)
 }
 
 // IssueDelegated mints a delegated token for u, acted on by the plugin
 // identity actorID: audience DelegatedAudience, act.sub actorID, and the same
-// permission-version binding as a session token.
+// permission-version binding as a session token. A caller's limit goes with it, or
+// a plugin acting for a limited key could do more than the key.
 //
 // **invariant:** only a human or service account with an id is delegated, and
 // only to a named actor; every other request is refused.
@@ -114,6 +119,7 @@ func (i *Issuer) IssueDelegated(u User, actorID string, ttl time.Duration) (stri
 		PermissionVersion: u.PermissionVersion,
 		Kind:              u.Kind,
 		Act:               &actClaim{Sub: actorID},
+		Limit:             u.Limit,
 	})
 	return tok.SignedString(i.secret)
 }
@@ -168,5 +174,5 @@ func (i *Issuer) Verify(token string) (User, error) {
 	if c.Act != nil && aud != DelegatedAudience {
 		return User{}, fmt.Errorf("auth: invalid token: actor claim outside a delegated token")
 	}
-	return User{ID: c.Subject, PermissionVersion: c.PermissionVersion, Kind: c.Kind, Client: c.Client, Audience: aud, Actor: actor}, nil
+	return User{ID: c.Subject, PermissionVersion: c.PermissionVersion, Kind: c.Kind, Client: c.Client, Audience: aud, Actor: actor, Limit: c.Limit}, nil
 }

@@ -104,6 +104,18 @@ type Query struct {
 // in-memory function — so the engine itself never touches a database.
 type RuleResolver func(ctx context.Context, q Query) ([]Rule, error)
 
+// Limit is the ceiling of a credential that can do less than its owner. A request
+// is allowed only when the owner's rules allow it and it is within the limit.
+type Limit struct {
+	Roles    []string // role templates; the request must be one that one of them allows
+	InGroups bool     // only in Groups, as ltree paths, and the groups beneath them
+	Groups   []string
+}
+
+// CeilingResolver reports whether a role made from one of the templates allows
+// action on resource. Conditional and deny permissions allow nothing.
+type CeilingResolver func(ctx context.Context, templates []string, resource, action string) (bool, error)
+
 // Request is one authorization request.
 type Request struct {
 	UserID            string

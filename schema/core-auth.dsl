@@ -115,6 +115,7 @@ table ApiKeys {
   name        text                                      "Human-readable identifier"
   last_used   timestamptz  ?
   expires_at  timestamptz  ?
+  limits      jsonb        ?                            "What the key may do at most, {roles: [role template], groups: [group id]}; null = all that its owner may"
   created_at  timestamptz     default(now())
 }
 

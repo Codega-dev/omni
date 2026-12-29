@@ -142,6 +142,9 @@ func (g *adminGate) allowed(r *http.Request) bool {
 	if err != nil || user.ID == "" {
 		return false
 	}
+	if user.Limit != nil {
+		return false // never through a key that can do less than its owner
+	}
 	return g.hasSystemAdmin(r.Context(), user.ID)
 }
 
@@ -547,6 +550,9 @@ ORDER BY nlevel(mg.path) DESC LIMIT 1`,
 
 // isSystemAdmin reports the operator role, defaulting to the gate.
 func (s *schemaServer) isSystemAdmin(ctx context.Context, userID string) bool {
+	if u, ok := auth.UserFromContext(ctx); ok && u.Limit != nil {
+		return false // never through a key that can do less than its owner
+	}
 	if s.systemAdmin != nil {
 		return s.systemAdmin(ctx, userID)
 	}

@@ -173,6 +173,7 @@ var adminAuditRoutes = []adminRoute{
 	{Route: "apikey issuance (server apikey)", Handler: "ensureAPIKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "apikey issuance (SSO desktop)", Handler: "oidcHandler.mintAPIKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "apikey revocation", Handler: "deleteApiKeys mutation", Kind: "central", Event: "delete"},
+	{Route: "POST /auth/keys", Handler: "selfService.makeKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "DELETE /auth/keys/{id}", Handler: "selfService.revokeKey", Kind: "explicit", Event: "apikey.revoke"},
 	{Route: "POST /auth/signout-everywhere", Handler: "selfService.signOutEverywhere", Kind: "explicit", Event: "signout.everywhere"},
 	{Route: "/auth/sign/* (proof minted)", Handler: "signingHandler.mint", Kind: "explicit", Event: "signing.proof.mint"},

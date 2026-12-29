@@ -155,9 +155,11 @@ type ownKey struct {
 	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	LastUsed  *time.Time `json:"last_used,omitempty"`
+	Limits    *keyLimits `json:"limits,omitempty"`  // nil: all that its owner may
+	Current   bool       `json:"current,omitempty"` // the key this request was made with
 }
 
-// selfService serves GET /auth/keys, DELETE /auth/keys/{id}, and
+// selfService serves GET and POST /auth/keys, DELETE /auth/keys/{id}, and
 // POST /auth/signout-everywhere for the authenticated person. Each acts
 // only on the caller's own credentials, so it needs no grant: the
 // ApiKeys table itself stays a root-only write (writescope.go).
@@ -188,7 +190,7 @@ func (s selfService) listKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.Query(r.Context(),
-		`SELECT id::text, name, created_at, expires_at, last_used
+		`SELECT id::text, name, created_at, expires_at, last_used, limits
 		   FROM apikeys WHERE user_id = $1::uuid ORDER BY created_at DESC`, u.ID)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -198,10 +200,11 @@ func (s selfService) listKeys(w http.ResponseWriter, r *http.Request) {
 	keys := []ownKey{}
 	for rows.Next() {
 		var k ownKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.CreatedAt, &k.ExpiresAt, &k.LastUsed); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.CreatedAt, &k.ExpiresAt, &k.LastUsed, &k.Limits); err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+		k.Current = k.ID == u.KeyID
 		keys = append(keys, k)
 	}
 	w.Header().Set("Content-Type", "application/json")
