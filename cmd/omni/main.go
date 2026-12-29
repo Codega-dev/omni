@@ -1325,6 +1325,9 @@ func main() {
 		"wiki.extract_additions": 2 * time.Minute,
 		"wiki.check_coverage":    5 * time.Minute,
 		"wiki.check_text":        2 * time.Minute,
+		// A model rewrites up to some pages of text. The plugin gives up a
+		// little sooner, and says why.
+		"wiki.improve": 3 * time.Minute,
 		// chat.openai.completions: a non-streamed completion waits for
 		// the whole answer, so it gets a 10-minute budget. The other
 		// chat.openai.* handlers keep the default.

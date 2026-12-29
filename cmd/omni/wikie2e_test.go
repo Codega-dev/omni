@@ -250,11 +250,11 @@ func testWiki(t *testing.T, e *e2eEnv) {
 
 func (w *world) testAccess(t *testing.T) {
 	for p, want := range map[*person]string{
-		w.rita: `{"read":true,"edit":false,"publish":false}`,
+		w.rita: `{"read":true,"edit":false,"publish":false,"improve":false}`,
 		// Every editor also publishes, by the block in roles.txt that says so.
-		w.eli:  `{"read":true,"edit":true,"publish":true}`,
-		w.emma: `{"read":true,"edit":true,"publish":true}`,
-		w.pat:  `{"read":true,"edit":true,"publish":true}`,
+		w.eli:  `{"read":true,"edit":true,"publish":true,"improve":false}`,
+		w.emma: `{"read":true,"edit":true,"publish":true,"improve":false}`,
+		w.pat:  `{"read":true,"edit":true,"publish":true,"improve":false}`,
 	} {
 		if got := jsonOf(t, p, "wiki.access", nil); got != want {
 			t.Errorf("%s: %s, want %s", p.email, got, want)

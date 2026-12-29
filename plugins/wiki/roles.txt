@@ -111,6 +111,8 @@ invoke wiki.review.comment
 invoke wiki.review.write
 invoke wiki.views.describe
 invoke wiki.refresh
+invoke wiki.improve
+invoke wiki.autolink
 invoke wiki.save
 invoke wiki.save_many
 invoke wiki.history.restore

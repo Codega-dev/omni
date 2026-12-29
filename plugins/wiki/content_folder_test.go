@@ -158,6 +158,8 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.guide", editor, map[string]any{"path": "guides/port.manifest", "source": "guides/tides.md\n"}, []string{`"page":"guides/port.md"`, `"title":"Tides"`, `"file":"guides/tides.md"`}, ""},
 		{"wiki.can_publish", editor, nil, nil, ""},
 		{"wiki.access", editor, nil, nil, "a caller token"},
+		{"wiki.improve", editor, map[string]any{"text": "teh"}, nil, "switched off"},
+		{"wiki.autolink", editor, map[string]any{"text": "See the tides.", "path": "home.md"}, []string{`See the [tides](/guides/tides/).`}, ""},
 		{"wiki.views.describe", editor, nil, nil, ""},
 		{"wiki.save_many", editor, map[string]any{"message": "Work", "draft_name": "sop", "files": []any{
 			map[string]any{"path": "guides/tides.md", "source": tides, "base_version": base("guides/tides.md")},

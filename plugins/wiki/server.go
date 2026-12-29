@@ -56,6 +56,9 @@ type server struct {
 	// makes wiki.access an error.
 	graph graphClient
 
+	// improver has a model improve texts (improve.go). Nil when that is switched off.
+	improver *improver
+
 	// gitAt opens a store bound to a draft's worktree for draft-aware reads
 	// and comments. Nil on a store without drafts.
 	gitAt func(worktree string) (backend.Store, error)

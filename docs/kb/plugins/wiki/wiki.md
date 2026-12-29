@@ -443,14 +443,19 @@ plugin for storage, with the server authenticating the hop.
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard
   of one's own drafts).
-- `wiki.access {}` — `{ read, edit, publish }` for the caller, so a client can
+- `wiki.improve { text }` — `{ text }`, and `wiki.autolink { text, path, draft? }` —
+  `{ text, links }`: [another version of a text](#help-with-writing), for an editor to
+  accept or reject. Neither writes anything.
+- `wiki.access {}` — `{ read, edit, publish, improve }` for the caller, so a client can
   choose a read-only mode without probing. `read`, `edit` and `publish` are the
   server's [`canPerform`](../../permissions-and-scoping.md) answers for invoking
   `wiki.page`, `wiki.save_many` and `wiki.draft.publish`, asked with the
   caller's [delegated token](../../plugins.md#acting-as-the-caller): the same
   decision the server makes before relaying a call, and no grant of the
   plugin's own. `edit` is also false on a store with no `commit` capability, and
-  `publish` on one with no `publish` capability. A request with no caller token
+  `publish` on one with no `publish` capability. `improve` is whether they may use
+  `wiki.improve` and the chat plugin's models, and it is switched on; whether there is a
+  model is in `chat.models`' answer. A request with no caller token
   (a plugin or the operator token) is `NOT_ALLOWED`, and a failed question is
   an error, never a guess. It is advice for the client only: every handler
   keeps its own grant.
@@ -715,6 +720,8 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.signatures.state`, `wiki.signatures.request`, `wiki.signatures.unrequest`, `wiki.sign`, `wiki.sign.withdraw` | `drafts`, `draft_files`, `versions` |
 | `wiki.signatures.history` | `publish` |
 | `wiki.can_publish` | nothing: it answers for the caller's grant, not the store |
+| `wiki.autolink` | nothing; with a `draft` also `drafts` |
+| `wiki.improve` | nothing: it does not read the store |
 | `wiki.access` | nothing: a missing `commit` or `publish` answers `false` |
 
 The per-draft store and the validation engine are wired only when the store
@@ -1046,6 +1053,29 @@ read the table by itself.
 **In the index** each page's title and front-matter `description` go before every passage of
 it, so a page is also found by what its description says. A changed description is indexed
 again like a changed text.
+
+## Help with writing
+
+Two handlers take a piece of markdown and answer another version of it. They write
+nothing: the client shows the differences as
+[suggested edits](#comments-and-suggested-edits), and the editor decides.
+
+- **`wiki.improve`** has a model write it better. It asks through the
+  [chat](../chat/chat.md) plugin's `chat.openai.completions` with the caller's delegated
+  token, so the wiki has no model and no key of its own, the caller needs the
+  `chat_user` role too, and the cost counts as theirs. `WIKI_IMPROVE_PROMPT` is what the
+  model is told: empty for the built-in words (fix the grammar, make it clearer, keep the
+  meaning, the language and the links), `-` to switch it off, and then no text goes to a
+  model. The text may have 50,000 bytes. The answer comes within three minutes.
+- **`wiki.autolink`** links the pages that the text names by their title, without a
+  model. The first mention of a page is linked, in whole words and any case, and the
+  longer of two titles counts. A title is left alone when two pages have it, when it is
+  one word of three letters or fewer, and when the text links to its page already. Only
+  pages in the language of `path` that the menu shows are linked.
+
+- **invariant:** an answer the model did not finish is refused, never passed on.
+- **invariant:** `wiki.autolink` adds nothing but links, and none in a heading, a link,
+  code or HTML.
 
 ## Model tools
 

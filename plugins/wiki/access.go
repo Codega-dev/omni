@@ -19,7 +19,8 @@ type graphClient interface {
 // accessQuery asks the server's own permission engine, about whoever sends it,
 // the question the plugin proxy asks before relaying each handler, for each of
 // groups: the wiki.access of the repository that belongs to it, "" for one that
-// belongs to none. The fields of the first are read0, edit0 and publish0.
+// belongs to none. The fields of the first are read0, edit0, publish0 and
+// improve0. models is the chat plugin's, which belongs to no repository.
 func accessQuery(groups []string) string {
 	var sb strings.Builder
 	sb.WriteString("query {\n")
@@ -28,11 +29,11 @@ func accessQuery(groups []string) string {
 		if group != "" {
 			in = fmt.Sprintf(", groupId: %q", group)
 		}
-		for _, f := range [][2]string{{"read", "wiki.page"}, {"edit", "wiki.save_many"}, {"publish", "wiki.draft.publish"}} {
+		for _, f := range [][2]string{{"read", "wiki.page"}, {"edit", "wiki.save_many"}, {"publish", "wiki.draft.publish"}, {"improve", "wiki.improve"}} {
 			fmt.Fprintf(&sb, "  %s%d: canPerform(resource: \"handler:%s\", action: \"invoke\"%s)\n", f[0], i, f[1], in)
 		}
 	}
-	sb.WriteString("}")
+	sb.WriteString("  models: canPerform(resource: \"handler:chat.openai.completions\", action: \"invoke\")\n}")
 	return sb.String()
 }
 
@@ -41,6 +42,7 @@ type wikiAccess struct {
 	Read    bool `json:"read"`
 	Edit    bool `json:"edit"`
 	Publish bool `json:"publish"`
+	Improve bool `json:"improve"`
 }
 
 // access is wiki.access: what the caller may do, so a client can choose a
@@ -51,6 +53,8 @@ type wikiAccess struct {
 // **Ensures:** read, edit and publish are the server's canPerform answers for
 // invoking wiki.page, wiki.save_many and wiki.draft.publish; edit is false on a
 // store with no commit capability, publish on one with no publish capability.
+// improve is false when wiki.improve is switched off, and unless the caller may use
+// the chat plugin's models too. Whether a model is set up is chat.models' to say.
 // **invariant:** the question is asked with the caller's delegated token, never
 // the plugin's own key, whose grants are not the caller's.
 // **On error:** no caller token is NOT_ALLOWED with nothing sent; a failed or
@@ -92,7 +96,11 @@ func accessTo(ctx context.Context, servers []*server) ([]wikiAccess, error) {
 		}
 		_, noCommit := s.committer()
 		_, noPublish := s.publisher()
-		out[i] = wikiAccess{Read: *read, Edit: *edit && noCommit == nil, Publish: *publish && noPublish == nil}
+		improve, models := got[fmt.Sprint("improve", i)], got["models"]
+		out[i] = wikiAccess{
+			Read: *read, Edit: *edit && noCommit == nil, Publish: *publish && noPublish == nil,
+			Improve: s.improver != nil && improve != nil && *improve && models != nil && *models,
+		}
 	}
 	return out, nil
 }

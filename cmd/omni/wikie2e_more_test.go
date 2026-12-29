@@ -969,7 +969,7 @@ func testUpgrade(t *testing.T, e *e2eEnv) {
 	cannot("with the fragment applied and the roles as they were")
 
 	o.enable()
-	if got := jsonOf(t, rita, "wiki.access", nil); got != `{"read":true,"edit":false,"publish":false}` {
+	if got := jsonOf(t, rita, "wiki.access", nil); got != `{"read":true,"edit":false,"publish":false,"improve":false}` {
 		t.Errorf("after enabling again: %s", got)
 	}
 	// Changing a role ends the web sessions of the people who hold it; API keys stay.

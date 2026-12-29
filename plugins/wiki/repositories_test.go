@@ -172,8 +172,8 @@ func TestRepos_ListsWhatTheCallerReads(t *testing.T) {
 		}
 		return string(raw)
 	}
-	docs := `{"repo":"","title":"Docs","group_id":"docs","access":{"read":true,"edit":false,"publish":false}}`
-	sops := `{"repo":"sops","title":"sops","group_id":"lab","access":{"read":true,"edit":true,"publish":true}}`
+	docs := `{"repo":"","title":"Docs","group_id":"docs","access":{"read":true,"edit":false,"publish":false,"improve":false}}`
+	sops := `{"repo":"sops","title":"sops","group_id":"lab","access":{"read":true,"edit":true,"publish":true,"improve":false}}`
 	for roles, want := range map[string]string{
 		"wiki_reader@docs wiki_publisher@lab": docs + "," + sops,
 		"wiki_reader@docs":                    docs,
@@ -189,7 +189,7 @@ func TestRepos_ListsWhatTheCallerReads(t *testing.T) {
 	}
 	// wiki.access speaks of the repository, not of any role anywhere.
 	raw, err := register(rs).fns["wiki.access"](caller("wiki_reader@docs wiki_publisher@lab"), nil)
-	if err != nil || string(raw) != `{"read":true,"edit":false,"publish":false}` {
+	if err != nil || string(raw) != `{"read":true,"edit":false,"publish":false,"improve":false}` {
 		t.Errorf("access to the first: %s, %v", raw, err)
 	}
 }

@@ -56,7 +56,7 @@ func TestWikiE2ERepos(t *testing.T) {
 	})
 
 	o.run(t, "list", func(t *testing.T) {
-		const read, all = `{"read":true,"edit":false,"publish":false}`, `{"read":true,"edit":true,"publish":true}`
+		const read, all = `{"read":true,"edit":false,"publish":false,"improve":false}`, `{"read":true,"edit":true,"publish":true,"improve":false}`
 		harbour := func(access string) string {
 			return `{"repo":"","title":"Harbour","group_id":"` + first + `","access":` + access + `}`
 		}

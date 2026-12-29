@@ -43,7 +43,9 @@ func chatModelTranslates(prompt string) (string, bool) {
 // chatModel is a model server for the chat plugin that always does the same: it looks
 // for a page with wiki_find_pages, and answers with chatModelAnswer when it has seen
 // what the tool found. Asked to translate a page, it answers with the page, each of
-// chatModelWords in German.
+// chatModelWords in German. Asked anything else without tools, it is to
+// improve a text (wiki.improve): it answers the text with "carefully" before the last
+// full stop.
 func chatModel(t *testing.T) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -51,6 +53,8 @@ func chatModel(t *testing.T) *httptest.Server {
 				Role    string
 				Content json.RawMessage
 			}
+			Tools  []any
+			Stream bool
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasSuffix(r.URL.Path, "/chat/completions") || len(req.Messages) == 0 {
 			http.Error(w, "no", http.StatusNotFound)
@@ -62,9 +66,16 @@ func chatModel(t *testing.T) *httptest.Server {
 		_ = json.Unmarshal(last.Content, &prompt) // a chat's content may be a list
 		if text, ok := chatModelTranslates(prompt); ok {
 			delta = obj{"content": text}
+		} else if i := strings.LastIndex(prompt, "."); len(req.Tools) == 0 && i >= 0 {
+			delta = obj{"content": prompt[:i] + " carefully" + prompt[i:]}
 		} else if last.Role != "tool" {
 			delta, reason = obj{"tool_calls": []obj{{"index": 0, "id": "call-1", "type": "function",
 				"function": obj{"name": "wiki_find_pages", "arguments": `{"query":"setup"}`}}}}, "tool_calls"
+		}
+		if !req.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(obj{"choices": []obj{{"index": 0, "message": delta, "finish_reason": reason}}})
+			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, choice := range []obj{{"index": 0, "delta": delta}, {"index": 0, "delta": obj{}, "finish_reason": reason}} {

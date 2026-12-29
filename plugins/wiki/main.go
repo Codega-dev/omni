@@ -73,7 +73,11 @@
 //	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
 //	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
 //	wiki.can_publish    {}                            -> { publisher: true } (publishers only; a refusal means "not a publisher")
-//	wiki.access         {}                            -> { read, edit, publish }: the caller's own grants and the store's
+//	wiki.improve        { text }                      -> { text }: a model's better version of a piece of markdown, through the chat
+//	                                                     plugin as the caller (editors); nothing is written
+//	wiki.autolink       { text, path, draft? }        -> { text, links }: the text with links on the pages it names by title (editors);
+//	                                                     no model is asked and nothing is written
+//	wiki.access         {}                            -> { read, edit, publish, improve }: the caller's own grants and the store's
 //	                                                     capabilities; advice for a client, no handler decides on it
 //	wiki.draft.pages    { draft }                     -> { pages: [slug] }
 //	wiki.draft.comments { draft }                     -> { comments: [{at, author, author_name, text, datetime, comment}] }; on the draft's details
@@ -171,6 +175,8 @@
 //	                       holds a text against; "" = there is no such tool
 //	WIKI_SEARCH_REPO_ID  — repo_id for search plugin indexing (default: "-",
 //	                       which disables search indexing)
+//	WIKI_IMPROVE_PROMPT  — what the model is told for wiki.improve; "" = the
+//	                       built-in words, "-" switches it off
 package main
 
 import (
@@ -369,6 +375,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 		log.Fatalf("wiki plugin: %v", err)
 	}
 	srv.model = model
+	srv.improver = newImprover(model, cfg.ImprovePrompt)
 	// wiki.changed tells clients to read again; see events.go.
 	srv.publish = publishFor(p, cfg)
 	srv.keepFeedback = feedbackIn(p.Client)
@@ -454,6 +461,8 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.draft.discard_any", s.draftDiscardAny},
 		{"wiki.can_publish", s.canPublish},
 		{"wiki.access", s.access},
+		{"wiki.improve", s.improve},
+		{"wiki.autolink", s.autolink},
 		{"wiki.draft.pages", s.draftPages},
 		{"wiki.draft.comments", s.draftComments},
 		{"wiki.draft.comment", s.draftComment},

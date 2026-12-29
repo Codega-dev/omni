@@ -80,6 +80,9 @@ type Config struct {
 	// BrandDir is WIKI_BRAND_DIR as written: the folder holding brand.json and
 	// its pictures, or empty for no brand.
 	BrandDir string
+	// ImprovePrompt is WIKI_IMPROVE_PROMPT as written: "" for improvePrompt, noImprove
+	// for no wiki.improve.
+	ImprovePrompt string
 	// Brand is the brand loaded from BrandDir. It is the zero Brand when
 	// BrandDir is unset or its folder could not be read.
 	Brand brand.Brand
@@ -196,6 +199,7 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		GuideChangeLog:  changeLog,
 		BrandDir:        brandDir,
 		RulesPage:       rulesPage,
+		ImprovePrompt:   get("WIKI_IMPROVE_PROMPT"),
 		Brand:           loadedBrand,
 		Notify:          notify,
 		MailName:        mailName,
@@ -351,6 +355,7 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_GUIDE_CHANGE_LOG": map[bool]string{true: "on", false: "off"}[cfg.GuideChangeLog],
 		"WIKI_BRAND_DIR":        cfg.BrandDir,
 		"WIKI_RULES_PAGE":       cfg.RulesPage,
+		"WIKI_IMPROVE_PROMPT":   cfg.ImprovePrompt,
 
 		"WIKI_TITLE":        cfg.Title,
 		"WIKI_DESCRIPTION":  cfg.Description,
