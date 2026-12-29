@@ -279,7 +279,7 @@ func (s *server) sourceAdd(ctx context.Context, body []byte) ([]byte, error) {
 // sourceList reports every source the caller may see, with its current sync
 // state and indexed document count.
 func (s *server) sourceList(ctx context.Context, body []byte) ([]byte, error) {
-	id, hasID := plugin.IdentityFromContext(ctx)
+	sees := s.seer(ctx)
 
 	specs, err := s.db.ListSpecs(ctx)
 	if err != nil {
@@ -301,7 +301,7 @@ func (s *server) sourceList(ctx context.Context, body []byte) ([]byte, error) {
 		if err != nil {
 			continue
 		}
-		if !callerCanSee(repo.AllowedGroups, id.GroupIDs, hasID) {
+		if !sees(repo) {
 			continue
 		}
 		docs, err := s.db.CountDocs(ctx, spec.ID)

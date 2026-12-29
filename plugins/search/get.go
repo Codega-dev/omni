@@ -59,7 +59,7 @@ func (s *server) get(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unknown repo %q: %w", req.RepoID, err)
 	}
-	if !callerCanSee(repo.AllowedGroups, callerID.GroupIDs, hasID) {
+	if !s.seer(ctx)(repo) {
 		// Same text as a genuinely missing repo: whether a repo exists is
 		// itself information a caller without access should not learn.
 		return nil, fmt.Errorf("unknown repo %q", req.RepoID)

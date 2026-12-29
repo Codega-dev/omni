@@ -6,6 +6,8 @@ invoke search.query
 invoke search.get
 invoke search.symbol
 invoke search.summarize
+invoke search.answer
+invoke search.answer.rules
 invoke search.repo.list
 invoke search.source.list
 invoke search.find

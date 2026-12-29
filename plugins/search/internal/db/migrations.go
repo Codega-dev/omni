@@ -210,6 +210,35 @@ CREATE INDEX IF NOT EXISTS search_chunks_pending_idx
     ON search_chunks (embed_backfill, queued_at)
     WHERE embedding IS NULL AND embed_input IS NOT NULL AND embed_error IS NULL;
 `},
+	{11, `
+-- Maps of the corpus: the chunks of a scope placed in three dimensions by what
+-- they mean (search.map.build). A chunk's text is not copied, so what a map
+-- shows of it is always today's and always subject to who may see it.
+CREATE TABLE IF NOT EXISTS search_maps (
+    scope    TEXT PRIMARY KEY,
+    chunks   INTEGER     NOT NULL,
+    corpus   INTEGER     NOT NULL,
+    built_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS search_map_points (
+    scope       TEXT    NOT NULL REFERENCES search_maps(scope) ON DELETE CASCADE,
+    repo_id     TEXT    NOT NULL,
+    doc_id      TEXT    NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    z REAL NOT NULL,
+    PRIMARY KEY (scope, repo_id, doc_id, chunk_index)
+);
+`},
+	{12, `
+-- Who sees a repo whose readers another plugin decides: whoever may invoke
+-- read_handler for the group read_group. Empty means allowed_groups decides.
+ALTER TABLE search_repos
+    ADD COLUMN IF NOT EXISTS read_handler TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS read_group   TEXT NOT NULL DEFAULT '';
+`},
 }
 
 func (d *DB) migrate(ctx context.Context) error {

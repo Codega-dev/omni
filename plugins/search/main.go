@@ -18,9 +18,11 @@
 //
 // Handlers:
 //
-//	search.repo.register   { repo_id, display_name, base_url, allowed_groups }  -> { repo_id, collection }
+//	search.repo.register   { repo_id, display_name, base_url, allowed_groups, read_grant? } -> { repo_id, collection }
 //	search.repo.delete     { repo_id }                                           -> { ok }
 //	search.repo.list       {}                                                    -> { repos: [...] }
+//	search.overlap         { repo_id, min_similarity? }                          -> { groups: [{ similarity, figures_differ, passages: [...] }], total, passages, waiting }
+//	search.repo.invalidate { repo_id }                                           -> { documents: [doc_id] }; each is indexed in full the next time it is sent
 //	search.source.add      { source_id, driver, location, include?, exclude?,
 //	                         types?, interval?, display_name?, base_url?,
 //	                         allowed_groups? }                                   -> { source_id, collection, syncing }
@@ -42,6 +44,11 @@
 //	search.embed.status    {}                                                    -> { pending, pending_backfill, failed,
 //	                                                                                  lanes: [{ name, state, parity_mean?, parity_min?,
 //	                                                                                            embedded, last_error? }] }
+//	search.map.status      { repos?, path? }                                     -> { built, built_at?, chunks, corpus, changed,
+//	                                                                                  building, done, busy?, error? }
+//	search.map.build       { repos?, path? }                                     -> as search.map.status
+//	search.map.points      { repos?, path?, offset? }                            -> { built_at, total, next, repos, points }
+//	search.map.place       { repos?, path?, text }                               -> { x, y, z, radius }
 //	search.summarize       { query_id, query?, glfm? }                           -> { summary, source_ids,
 //	                                                                                  summary_glfm?, sources? }
 //	search.get             { repo_id, doc_id|path,
@@ -296,6 +303,7 @@ func main() {
 	srv.queue = embedqueue.New(database.Pool(), buildLanes(cfg, embedder)...)
 	go srv.queue.Run(ctx)
 
+	srv.mayInvoke = p.Client.CallerMayInvoke
 	srv.plugin = p // give server a ref so summarize can report AI spend
 
 	// Sources: the plugin pulls its own content on a schedule it owns. The
@@ -365,6 +373,8 @@ func main() {
 	p.Handle("search.repo.register", srv.repoRegister)
 	p.Handle("search.repo.delete", srv.repoDelete)
 	p.Handle("search.repo.list", srv.repoList)
+	p.Handle("search.repo.invalidate", srv.repoInvalidate)
+	p.Handle("search.overlap", srv.overlap)
 	p.Handle("search.source.add", srv.sourceAdd)
 	p.Handle("search.source.list", srv.sourceList)
 	p.Handle("search.source.sync", srv.sourceSync)
@@ -380,7 +390,13 @@ func main() {
 	registerSearchTools(p, srv)
 	p.Handle("search.embed", srv.embed)
 	p.Handle("search.embed.status", srv.embedStatus)
+	p.Handle("search.map.status", srv.mapStatus)
+	p.Handle("search.map.build", srv.mapBuild)
+	p.Handle("search.map.points", srv.mapPoints)
+	p.Handle("search.map.place", srv.mapPlace)
 	p.Handle("search.summarize", srv.summarize)
+	p.Handle("search.answer", srv.answerQuestion)
+	p.Handle("search.answer.rules", srv.answerRules)
 	p.Handle("search.get", srv.get)
 	p.Handle("search.symbol", srv.symbol)
 	// Served glimmer views: the card file lives in cards/

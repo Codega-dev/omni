@@ -45,9 +45,10 @@ rsync -a --exclude='.git/' --exclude='dist/' --exclude='build/' \
     --exclude='*.exe' --exclude='vendor/' \
     . "${TMPDIR}/omni-${VERSION}/"
 # go.mod replaces glimmer with ../glimmer, and the wiki plugin's PDF pages also
-# need ../ariadne, so the sibling checkouts have to sit beside the snapshot
-# while vendoring. The tarballs carry only the vendored copies.
-for sibling in glimmer ariadne; do
+# need ../ariadne and the search plugin ../umap, so the sibling checkouts have to
+# sit beside the snapshot while vendoring. The tarballs carry only the vendored
+# copies.
+for sibling in glimmer ariadne umap; do
     ln -s "$(cd "../${sibling}" && pwd)" "${TMPDIR}/${sibling}"
 done
 ( cd "${TMPDIR}/omni-${VERSION}" && go mod vendor )

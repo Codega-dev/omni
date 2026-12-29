@@ -1313,6 +1313,10 @@ func main() {
 		// publish. Stopping part way is safe to repeat, but reads as a
 		// failure.
 		"wiki.draft.publish": 2 * time.Minute,
+		// A grounded answer is a search, a call to a model and, when the model's
+		// reply cannot be read, a second one. The plugin gives up by itself
+		// after 55 seconds.
+		"search.answer": time.Minute,
 		// chat.openai.completions: a non-streamed completion waits for
 		// the whole answer, so it gets a 10-minute budget. The other
 		// chat.openai.* handlers keep the default.
