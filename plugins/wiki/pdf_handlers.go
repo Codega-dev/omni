@@ -321,6 +321,9 @@ func pdfPrints(entries []pdf.Entry, i int) bool {
 // git applies: a plugin or the server has checked its own user, anyone else
 // must be a member.
 func pdfCallerIn(ctx context.Context, group string) bool {
+	if g := repoGroup(ctx); g != "" {
+		return g == group
+	}
 	id, ok := plugin.IdentityFromContext(ctx)
 	if !ok {
 		return false

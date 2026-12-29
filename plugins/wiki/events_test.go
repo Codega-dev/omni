@@ -242,14 +242,16 @@ func TestChanged_PublishErrorIsNotFatal(t *testing.T) {
 }
 
 // Every wiki role hears wiki.changed; those who may save a page, and no reader,
-// may edit it together on doc.wiki.*. The plugin may publish wiki.changed, and the
+// may edit it together on doc.wiki.*; the same holds for the scoped channels of a
+// repository of a group. The plugin may publish wiki.changed, and the
 // fragment declares both, to be granted.
 func TestRoles_Channels(t *testing.T) {
 	tmpls, err := plugin.LoadRoles("roles.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const changed, together = "subscribe channel:wiki.changed", "subscribe channel:doc.wiki.*, write channel:doc.wiki.*"
+	const changed = "subscribe channel:wiki.changed, subscribe channel:wiki.repo.*"
+	const together = "subscribe channel:doc.wiki.*, write channel:doc.wiki.*, subscribe channel:doc.wiki_repo.*, write channel:doc.wiki_repo.*"
 	want := map[string]string{"wiki_reader": changed, "wiki_editor": changed + ", " + together, "wiki_publisher": changed + ", " + together}
 	for _, tm := range tmpls {
 		var got []string
@@ -262,11 +264,15 @@ func TestRoles_Channels(t *testing.T) {
 			t.Errorf("%s holds %q, want %q", tm.Name, got, want[tm.Name])
 		}
 	}
-	if raw, err := os.ReadFile("permissions.txt"); err != nil || !strings.Contains(string(raw), "\nwrite channel:wiki.changed\n") {
+	if raw, err := os.ReadFile("permissions.txt"); err != nil || !strings.Contains(string(raw), "\nwrite channel:wiki.changed\nwrite channel:wiki.repo.*\n") {
 		t.Errorf("permissions.txt does not let the plugin publish wiki.changed (%v)", err)
 	}
 	declared := regexp.MustCompile(`(?m)^channel (\S+) ".*" \{\n  access (\w+)\n\}$`).FindAllStringSubmatch(vocabulary, -1)
-	if len(declared) != 2 || declared[0][1] != "wiki.changed" || declared[1][1] != "doc.wiki.*" || declared[0][2] != "granted" || declared[1][2] != "granted" {
+	var access []string
+	for _, d := range declared {
+		access = append(access, d[1]+" "+d[2])
+	}
+	if strings.Join(access, ", ") != "wiki.changed granted, doc.wiki.* granted, wiki.repo.* scoped, doc.wiki_repo.* scoped" {
 		t.Errorf("wiki.dsl declares %q", declared)
 	}
 }

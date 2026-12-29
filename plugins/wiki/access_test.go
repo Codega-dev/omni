@@ -20,7 +20,7 @@ import (
 func canPerformServer(t *testing.T) (*plugin.Client, *[]string) {
 	t.Helper()
 	roles, _ := wikiRoles(t)
-	field := regexp.MustCompile(`(\w+): canPerform\(resource: "handler:([\w.]+)", action: "invoke"\)`)
+	field := regexp.MustCompile(`(\w+): canPerform\(resource: "handler:([\w.]+)", action: "invoke"(?:, groupId: "([\w-]+)")?\)`)
 	var bearers []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -31,7 +31,11 @@ func canPerformServer(t *testing.T) (*plugin.Client, *[]string) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		data := map[string]any{}
 		for _, m := range field.FindAllStringSubmatch(req.Query, -1) {
-			data[m[1]] = bearer == "plugin-key" || roles[bearer][m[2]]
+			role := bearer
+			if m[3] != "" { // a caller with roles in groups is "wiki_reader@docs wiki_editor@sops"
+				role = roleIn(bearer, m[3])
+			}
+			data[m[1]] = bearer == "plugin-key" || roles[role][m[2]]
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))

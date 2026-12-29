@@ -124,6 +124,7 @@ func TestLinkResolutionForms(t *testing.T) {
 			"[root](/)",                        // home page
 			"[data](../reference/data.csv)",    // existing non-markdown file
 			"[web](https://example.test/x)",    // external
+			"[app](#/yard/cranes/)",            // address of the application
 			"[mail](mailto:a@example.test)",    // other scheme
 			"[proto](//example.test/x)",        // protocol relative
 			"[enc](install%2Emd)",              // percent-encoded

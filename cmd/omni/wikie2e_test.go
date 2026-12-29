@@ -747,7 +747,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.image.save":           {"draft": draft, "slug": "guides/watch", "ref": "images/x.png", "file_id": w.rita.id},
 	}
 	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",
-		"wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.review.comment", "wiki.review.read", "wiki.search",
+		"wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.repos", "wiki.review.comment", "wiki.review.read", "wiki.search",
 		"wiki.sign", "wiki.sign.withdraw", "wiki.signatures.history", "wiki.signatures.state", "wiki.tree", "wiki.validate", "wiki.views.describe"}
 	for _, h := range w.plugin(w.op, "wiki").Handlers {
 		body, no := reader[h]
@@ -761,6 +761,10 @@ func (w *world) testRefusals(t *testing.T) {
 		refused(t, w.olga, h, body, "403")
 		refused(t, w.nobody, h, body, "401")
 	}
+
+	// The configuration is the whole plugin's: no wiki role has it.
+	refused(t, w.pat, "wiki.config.describe", obj{}, "403")
+	refused(t, w.pat, "wiki.config.set", reader["wiki.config.set"], "403")
 
 	// The git plugin answers the wiki, and never a person.
 	handlers := w.plugin(w.op, "git").Handlers

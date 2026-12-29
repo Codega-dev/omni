@@ -44,8 +44,8 @@ type signing struct {
 	people accounts
 	mail   mailer
 	scope  sign.Scope
-	// repo is the configured name of the repository, recorded on every row and
-	// never used to find one.
+	// repo is the configured name of the repository, recorded on every row. Only
+	// with several repositories is it used to find one (repoSigns).
 	repo string
 
 	// locks keep one person's requests on one draft in turn, so a double click

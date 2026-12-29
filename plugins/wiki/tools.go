@@ -52,7 +52,7 @@ func wikiToolSpecs() []plugin.ToolSpec {
 }
 
 // registerWikiTools advertises the model-facing text tools.
-func registerWikiTools(p *plugin.Plugin, s *server) {
+func registerWikiTools(p toolRegistrar, s *server) {
 	p.ToolReadOnly("wiki.find_pages", wikiFindPagesDescription, json.RawMessage(wikiFindPagesSchema), s.findPagesTool)
 	p.ToolReadOnly("wiki.get_page", wikiGetPageDescription, json.RawMessage(wikiGetPageSchema), s.getPageTool)
 	p.ToolReadOnly("wiki.search", wikiSearchDescription, json.RawMessage(wikiSearchSchema), s.searchTool)
@@ -123,7 +123,7 @@ func (s *server) findPagesTool(ctx context.Context, body []byte) ([]byte, error)
 		if strings.TrimSpace(title) == "" {
 			title = p.Slug
 		}
-		lines = append(lines, fmt.Sprintf("%d. [%s](/%s) — `%s`", i+1, title, p.Slug, p.Path))
+		lines = append(lines, fmt.Sprintf("%d. [%s](%s) — `%s`", i+1, title, s.pageLink(p.Slug), p.Path))
 	}
 	return []byte(strings.Join(lines, "\n")), nil
 }
@@ -165,7 +165,7 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 
 	title := p.Meta.Title
 	bodyText := string(p.Body)
-	out := "# " + title + "\n\n" + "Page link: [" + title + "](/" + p.Slug + ")\n\n" + bodyText
+	out := "# " + title + "\n\n" + "Page link: [" + title + "](" + s.pageLink(p.Slug) + ")\n\n" + bodyText
 	return []byte(out), nil
 }
 
@@ -258,7 +258,11 @@ func (s *server) searchTool(ctx context.Context, body []byte) ([]byte, error) {
 		sb.WriteString(strings.TrimSpace(r.Excerpt))
 		sb.WriteString("\n\n")
 	}
-	fmt.Fprintf(&sb, "Read a whole page with wiki_get_page {\"slug\": \"%s\"}.\n\n", resp.Results[0].Path)
+	where := ""
+	if s.repo != "" {
+		where = fmt.Sprintf(`"repo": %q, `, s.repo)
+	}
+	fmt.Fprintf(&sb, "Read a whole page with wiki_get_page {%s\"slug\": \"%s\"}.\n\n", where, resp.Results[0].Path)
 	// The search plugin's own sources list is the last thing in the text: it
 	// is what the consumer renders, so it is passed through untouched.
 	sb.WriteString(resp.ResultsGLFM)

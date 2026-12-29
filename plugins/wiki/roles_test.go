@@ -46,7 +46,7 @@ func grantedHandlers(t *testing.T, tmpl plugin.RoleTemplate, announced []string)
 // handlers.
 func wikiRoles(t *testing.T) (map[string]map[string]bool, []string) {
 	t.Helper()
-	var announced []string
+	announced := []string{"wiki.repos"} // of the plugin, not of one repository
 	for _, h := range (&server{}).handlers() {
 		announced = append(announced, h.name)
 	}

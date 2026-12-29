@@ -37,6 +37,10 @@ import (
 // them together. Saves are validated whenever val is set, so on the git
 // backend no save skips validation.
 type server struct {
+	// repo is the repository's name, "" for the first, and group its group, "" for
+	// none (repositories.go).
+	repo, group string
+
 	src          backend.Store
 	searchClient *searchClient // nil if WIKI_SEARCH_REPO_ID is "-"
 
@@ -813,6 +817,19 @@ type searchClient struct {
 	baseURL string
 	repoID  string
 	http    *http.Client
+	// title, base and group are the repository's (of).
+	title, base, group string
+}
+
+// of makes c the client of the repository cfg describes.
+func (c *searchClient) of(cfg Config) {
+	c.title, c.group = cfg.Title, cfg.GroupID
+	if cfg.Name != "" {
+		c.base = "/" + cfg.Name
+		if c.title == "" {
+			c.title = cfg.Name
+		}
+	}
 }
 
 func newSearchClient(omni *plugin.Client, repoID string) *searchClient {
@@ -833,12 +850,23 @@ func newSearchClient(omni *plugin.Client, repoID string) *searchClient {
 }
 
 func (c *searchClient) ensureRepo(ctx context.Context) error {
-	return c.call(ctx, "search.repo.register", map[string]any{
+	title := c.title
+	if title == "" {
+		title = "Wiki"
+	}
+	repo := map[string]any{
 		"repo_id":        c.repoID,
-		"display_name":   "Wiki",
-		"base_url":       "",
+		"display_name":   title,
+		"base_url":       c.base,
 		"allowed_groups": []string{},
-	}, nil)
+	}
+	if c.group != "" {
+		// Those may find a page who may read it. The group is what a search plugin
+		// goes by that does not know read_grant: fewer people, never more.
+		repo["allowed_groups"] = []string{c.group}
+		repo["read_grant"] = map[string]any{"handler": "wiki.page", "group_id": c.group}
+	}
+	return c.call(ctx, "search.repo.register", repo, nil)
 }
 
 func (c *searchClient) index(ctx context.Context, slug, title, body string) error {

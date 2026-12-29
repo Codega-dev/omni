@@ -30,6 +30,8 @@ type GitContentSource struct {
 	baseURL  string // e.g. http://localhost:8080
 	worktree string // "" = default branch
 	http     *http.Client
+	// Repo is the git plugin's repository, "" for its first. Set it before use.
+	Repo string
 }
 
 // NewGitContentSource builds a GitContentSource that calls the git plugin
@@ -632,6 +634,9 @@ func authorOf(ctx context.Context) (name, email string) {
 // result. Mirrors the GitFS.call pattern in garnish/widgets/files_git.go.
 func (g *GitContentSource) call(ctx context.Context, handler string, body, result any) error {
 	raw, err := json.Marshal(body)
+	if err == nil && g.Repo != "" {
+		raw, err = withRepo(raw, g.Repo)
+	}
 	if err != nil {
 		return fmt.Errorf("wikigit: encode request: %w", err)
 	}
@@ -668,4 +673,18 @@ func (g *GitContentSource) call(ctx context.Context, handler string, body, resul
 		}
 	}
 	return nil
+}
+
+// withRepo adds the git plugin's "repo" to a request body.
+func withRepo(body []byte, repo string) ([]byte, error) {
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	name, err := json.Marshal(repo)
+	if err != nil {
+		return nil, err
+	}
+	fields["repo"] = name
+	return json.Marshal(fields)
 }

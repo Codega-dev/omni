@@ -5,7 +5,8 @@
 # wiki.changed, which names drafts and paths and no page's text. Editors and
 # publishers also hold doc.wiki.*, on which people edit a page together: its
 # events carry the text being typed, and whoever publishes there edits with them,
-# so readers do not.
+# so readers do not. wiki.repo.* and doc.wiki_repo.* are the same two for a
+# repository that belongs to a group.
 # They also hold wiki.sign: being named on a page is what lets a person sign it,
 # and a signer need not be an editor. Readers comment on a page's text
 # (wiki.review.comment); only editors hold wiki.review.write, which changes
@@ -20,6 +21,9 @@
 # narrow, give the chosen people wiki_publisher, delete the block and
 # re-enable the module for each group.
 #
+# A role counts for the repositories of the group it is held in and of the groups
+# under it (WIKI_REPOSITORIES); wiki.repos lists those a person may read.
+#
 # No role has a grant on files, by design: wiki.image.read answers a short link
 # and wiki.image.upload takes one image for wiki.image.save.
 #
@@ -30,8 +34,10 @@
 
 [wiki_reader]
 subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
 invoke wiki.tree
 invoke wiki.access
+invoke wiki.repos
 invoke wiki.page
 invoke wiki.languages
 invoke wiki.pdf
@@ -59,10 +65,14 @@ invoke wiki.search
 
 [wiki_editor]
 subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
 subscribe channel:doc.wiki.*
 write channel:doc.wiki.*
+subscribe channel:doc.wiki_repo.*
+write channel:doc.wiki_repo.*
 invoke wiki.tree
 invoke wiki.access
+invoke wiki.repos
 invoke wiki.page
 invoke wiki.languages
 invoke wiki.pdf
@@ -107,8 +117,11 @@ invoke wiki.can_publish
 
 [wiki_publisher]
 subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
 subscribe channel:doc.wiki.*
 write channel:doc.wiki.*
+subscribe channel:doc.wiki_repo.*
+write channel:doc.wiki_repo.*
 invoke wiki.*
 invoke wiki.find_pages
 invoke wiki.get_page

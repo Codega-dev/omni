@@ -217,55 +217,12 @@ func main() {
 		return
 	}
 
-	// Build the store, and what opens it at a draft.
-	src, at, err := buildSource(p.Client, cfg)
-	if err != nil {
-		log.Fatalf("wiki plugin: %v", err)
+	all := append([]Config{cfg}, cfg.Repositories...)
+	repos := newRepositories(p.Client.CallerMayInvoke)
+	for _, c := range all {
+		repos.add(c, newServer(p, c, all))
 	}
-	log.Printf("wiki plugin: store capabilities: %v", src.Capabilities())
-
-	// Optional search indexing; "-" disables it.
-	var sc *searchClient
-	searchRepoID := cfg.SearchRepoID
-	if searchRepoID != "-" {
-		sc = newSearchClient(p.Client, searchRepoID)
-	}
-
-	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope}
-	// wiki.search runs as the caller: hand-built search requests carry the
-	// token Bearer chooses for their context, the caller's delegated token
-	// under plugin.AsCaller.
-	srv.callerBearer = p.Client.Bearer
-	// wiki.access asks the server what the caller may do, as the caller.
-	srv.graph = p.Client
-	// wiki.changed tells clients to read again; see events.go.
-	srv.publish = p.Publish
-	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
-		srv.gitAt = at
-		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)))
-		mail, err := newCommsMailer(p.Client)
-		if err != nil {
-			log.Fatalf("wiki plugin: %v", err)
-		}
-		records := gqlSigns{client: p.Client}
-		srv.signs.store, srv.signs.people, srv.signs.mail = records, records, mail
-		srv.signs.scope = cfg.SignScope
-		if cfg.SearchRepoID != defaultSearchRepoID {
-			srv.signs.repo = cfg.SearchRepoID
-		}
-	}
-
-	log.Printf("wiki plugin: loading pages ...")
-	if err := srv.reload(); err != nil {
-		log.Printf("wiki plugin: initial load: %v — serving waiting state until backend is ready", err)
-	} else {
-		log.Printf("wiki plugin: loaded %d pages", len(srv.pages))
-	}
-
-	for _, h := range srv.handlers() {
-		p.Handle(h.name, h.fn)
-	}
-	registerWikiTools(p, srv)
+	repos.register(p)
 
 	// Refresh strategy by backend — both event-driven, neither polls. Reload
 	// is incremental, so an event only downloads the file that changed.
@@ -273,10 +230,8 @@ func main() {
 	case "git":
 		// The git plugin publishes gitChangedEvent when a pull advances the
 		// default branch.
-		p.OnEventTypes([]string{gitChangedEvent}, func(ctx context.Context, _ plugin.Event) error {
-			if err := srv.reload(); err != nil {
-				log.Printf("wiki plugin: reload on %s: %v", gitChangedEvent, err)
-			}
+		p.OnEventTypes([]string{gitChangedEvent}, func(ctx context.Context, e plugin.Event) error {
+			repos.reloadFor(gitRepoOf(e))
 			return nil
 		})
 	default:
@@ -286,7 +241,7 @@ func main() {
 		// reload instead of one full List (and re-download of changed files)
 		// per file touched.
 		reloadDebounced := newDebouncer(750*time.Millisecond, func() {
-			if err := srv.reload(); err != nil {
+			if err := repos.list[0].srv.reload(); err != nil {
 				log.Printf("wiki plugin: reload on filesEvents: %v", err)
 			}
 		})
@@ -300,8 +255,10 @@ func main() {
 	// may be down: retry the initial load in the background with a capped
 	// backoff until the first success, then stop. Event-driven reloads
 	// count as the first success too, so the loop exits if one lands first.
-	if !srv.isLoaded() {
-		go srv.retryInitialLoad(ctx)
+	for _, r := range repos.list {
+		if !r.srv.isLoaded() {
+			go r.srv.retryInitialLoad(ctx)
+		}
 	}
 
 	// Sweep expired staging uploads: one sweep at startup, then every hour
@@ -328,6 +285,58 @@ func main() {
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("wiki plugin: %v", err)
 	}
+}
+
+// newServer is the server of the repository cfg describes, one of all, with its
+// pages loaded, or waiting for retryInitialLoad when they could not be.
+func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
+	// Build the store, and what opens it at a draft.
+	src, at, err := buildSource(p.Client, cfg)
+	if err != nil {
+		log.Fatalf("wiki plugin: %v", err)
+	}
+	log.Printf("wiki plugin: store capabilities: %v", src.Capabilities())
+
+	// Optional search indexing; "-" disables it.
+	var sc *searchClient
+	searchRepoID := cfg.SearchRepoID
+	if searchRepoID != "-" {
+		sc = newSearchClient(p.Client, searchRepoID)
+		sc.of(cfg)
+	}
+
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope, repo: cfg.Name, group: cfg.GroupID}
+	// wiki.search runs as the caller: hand-built search requests carry the
+	// token Bearer chooses for their context, the caller's delegated token
+	// under plugin.AsCaller.
+	srv.callerBearer = p.Client.Bearer
+	// wiki.access asks the server what the caller may do, as the caller.
+	srv.graph = p.Client
+	// wiki.changed tells clients to read again; see events.go.
+	srv.publish = publishFor(p, cfg)
+	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
+		srv.gitAt = at
+		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)))
+		mail, err := newCommsMailer(p.Client)
+		if err != nil {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		records := gqlSigns{client: p.Client}
+		srv.signs.store, srv.signs.people, srv.signs.mail = records, records, mail
+		if len(all) > 1 {
+			srv.signs.store = repoSigns{records, signedElsewhere(cfg, all)}
+		}
+		srv.signs.scope = cfg.SignScope
+		srv.signs.repo = signRepo(cfg)
+	}
+
+	log.Printf("wiki plugin: loading pages ...")
+	if err := srv.reload(); err != nil {
+		log.Printf("wiki plugin: initial load: %v — serving waiting state until backend is ready", err)
+	} else {
+		log.Printf("wiki plugin: loaded %d pages", len(srv.pages))
+	}
+	return srv
 }
 
 // namedHandler is one handler the plugin registers.
@@ -395,7 +404,7 @@ func buildSource(omni *plugin.Client, cfg Config) (src backend.Store, at func(wo
 	case "server":
 		return backend.NewServerContentSource(omni), nil, nil
 	case "git":
-		at = gitOpener(omni, cfg.ContentDir)
+		at = gitOpener(omni, cfg.GitRepo, cfg.ContentDir)
 		src, err = at(cfg.GitWorktree)
 		return src, at, err
 	default:
@@ -405,18 +414,20 @@ func buildSource(omni *plugin.Client, cfg Config) (src backend.Store, at func(wo
 	}
 }
 
-// gitOpener opens the git backend bound to a worktree ("" = trunk), with
+// gitOpener opens the git backend of the git plugin's repository repo ("" = its
+// first) bound to a worktree ("" = trunk), with
 // contentDir of the repository as its root.
 //
 // **invariant:** every store the plugin uses is opened here, so every path a
 // handler sees or sends is the wiki's own: only backend.InFolder knows the
 // content folder.
-func gitOpener(omni *plugin.Client, contentDir string) func(worktree string) (backend.Store, error) {
+func gitOpener(omni *plugin.Client, repo, contentDir string) func(worktree string) (backend.Store, error) {
 	return func(worktree string) (backend.Store, error) {
 		src, err := backend.NewGitContentSource(omni, worktree)
 		if err != nil {
 			return nil, err // never a typed nil
 		}
+		src.Repo = repo
 		return backend.InFolder(src, contentDir), nil
 	}
 }

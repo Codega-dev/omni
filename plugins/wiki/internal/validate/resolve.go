@@ -11,9 +11,11 @@ import (
 var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
 // external reports a target that names no file of the wiki: another site, a
-// mail address, a data URI or any other scheme.
+// mail address, a data URI or any other scheme. An address of the application that
+// shows the wiki ("#/yard/cranes/") is one too: it can lead to a page of another
+// repository, which this one's files do not tell. No heading's anchor begins with "/".
 func external(t string) bool {
-	return strings.HasPrefix(t, "//") || schemeRE.MatchString(t)
+	return strings.HasPrefix(t, "#/") || strings.HasPrefix(t, "//") || schemeRE.MatchString(t)
 }
 
 // splitTarget cuts a link target into its path as written (query removed)

@@ -78,6 +78,15 @@ type Config struct {
 	// Brand is the brand loaded from BrandDir. It is the zero Brand when
 	// BrandDir is unset or its folder could not be read.
 	Brand brand.Brand
+	// Name is the repository's name in WIKI_REPOSITORIES, "" for the first one.
+	// Title and Description are for people. GroupID is the group whose wiki roles
+	// reach the repository, "" for everybody's (one repository only).
+	Name, Title, Description, GroupID string
+	// GitRepo is the repository's name in the git plugin, "" for its first.
+	GitRepo string
+	// Repositories are the others, and RepositoriesList what WIKI_REPOSITORIES says.
+	Repositories     []Config
+	RepositoriesList string
 }
 
 // loadWikiConfig reads the config file and applies dev defaults. A non-empty
@@ -137,7 +146,13 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 			loadedBrand = b
 		}
 	}
-	return Config{
+	cfg := Config{
+		Title:            get("WIKI_TITLE"),
+		Description:      get("WIKI_DESCRIPTION"),
+		GroupID:          get("WIKI_GROUP_ID"),
+		GitRepo:          get("WIKI_GIT_REPO"),
+		RepositoriesList: get("WIKI_REPOSITORIES"),
+
 		Endpoint:        endpoint,
 		Backend:         backend,
 		GitWorktree:     get("WIKI_GIT_WORKTREE"),
@@ -147,7 +162,13 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		SignScope:       scope,
 		BrandDir:        brandDir,
 		Brand:           loadedBrand,
-	}, ""
+	}
+	repos, reason := loadRepositories(values, cfg)
+	if reason != "" {
+		return Config{Endpoint: endpoint}, reason
+	}
+	cfg.Repositories = repos
+	return cfg, ""
 }
 
 // parseContentDir reads the folder of the repository that is the wiki's root.
@@ -269,5 +290,11 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_CONTENT_DIR":      cfg.ContentDir,
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
 		"WIKI_BRAND_DIR":        cfg.BrandDir,
+
+		"WIKI_TITLE":        cfg.Title,
+		"WIKI_DESCRIPTION":  cfg.Description,
+		"WIKI_GROUP_ID":     cfg.GroupID,
+		"WIKI_GIT_REPO":     cfg.GitRepo,
+		"WIKI_REPOSITORIES": cfg.RepositoriesList,
 	}
 }

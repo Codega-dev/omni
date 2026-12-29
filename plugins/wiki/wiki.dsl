@@ -51,3 +51,16 @@ channel wiki.changed "Fired when the published pages or a draft change; subscrib
 channel doc.wiki.* "Co-editing session of one page of a wiki draft" {
   access granted
 }
+
+# The same two for a repository that belongs to a group (WIKI_REPOSITORIES). An
+# event names the group, and only those take part whose grant reaches it, so an
+# editor of one repository neither hears nor types into a draft of another.
+# The payload of wiki.repo.changed also has repo, the repository's name; garnish
+# names a session doc.wiki_repo.<group id>/<repo>/<draft id, escaped><page path>.
+channel wiki.repo.* "Fired when a repository of a group changes; subscribers re-read" {
+  access scoped
+}
+
+channel doc.wiki_repo.* "Co-editing session of one page of a draft in a repository of a group" {
+  access scoped
+}

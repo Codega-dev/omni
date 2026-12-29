@@ -5,6 +5,7 @@ subscribe files
 subscribe channel:git.changed
 # Publishes wiki.changed; its schema fragment (wiki.dsl) declares the channel.
 write channel:wiki.changed
+write channel:wiki.repo.*
 invoke handler:git.ls
 invoke handler:git.read
 invoke handler:git.commit

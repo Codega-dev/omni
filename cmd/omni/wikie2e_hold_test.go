@@ -241,6 +241,14 @@ func (w *world) holdControl(secret string, jobs chan<- func()) http.Handler {
 		w.answers(w.t, w.rita)
 		return "", nil
 	})
+	handle("POST /repository", func(r *http.Request, body string) (string, error) {
+		var pages map[string]string
+		if err := json.Unmarshal([]byte(body), &pages); err != nil {
+			return "", err
+		}
+		q := r.URL.Query()
+		return "", w.addRepository(q.Get("name"), q.Get("title"), pages, q["editor"])
+	})
 	handle("POST /app", func(r *http.Request, _ string) (string, error) {
 		return w.publishApp(r.URL.Query().Get("dir"))
 	})

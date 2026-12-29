@@ -512,6 +512,10 @@ handlers answer the new state, and not when the operation failed.
   fragment, publishing and subscribing are refused; the plugin logs the failed
   publish and the operation stands.
 
+**A repository of a group** announces on `wiki.repo.changed` instead, with `repo` in the
+payload. That channel is `scoped`: an event names the repository's group, and only
+subscribers whose grant reaches it hear it.
+
 ## Editing a page together
 
 People who have the same page of a draft open edit it together over the channel
@@ -524,6 +528,11 @@ talk to each other, and the page is saved as usual.
   neither: the events carry text that is not saved yet, and publishing changes what the
   others have in front of them.
 - The grant is for every page of every draft, as the editors' other grants are.
+- In a repository of a group the name is
+  `doc.wiki_repo.<group id>/<repo>/<draft id, escaped><page path>` and the family is
+  `scoped`: a client publishes with the group's `groupID`, and takes part only where the
+  grant reaches it. A client that has roles in several groups leaves out an event whose
+  group is not the one in the name.
 - Until the fragment is applied the names fall under core's `doc.*`, which nobody
   holds, and until the module is enabled again a group's editors do not have the grant.
   Each person then edits alone.
@@ -573,6 +582,59 @@ draft read (`draft` set) also needs `drafts`.
 
 The per-draft store and the validation engine are wired only when the store
 declares `drafts`.
+
+## Several repositories
+
+One wiki can show several repositories, each with people of its own. The repository
+in `WIKI_GIT_REPO` (the git plugin's first, when that is empty) is the wiki's first;
+`WIKI_REPOSITORIES` lists the others, as a JSON list on one line:
+
+```ini
+WIKI_GROUP_ID = 0d2f…
+WIKI_TITLE = Guides
+WIKI_REPOSITORIES = [{"name":"runbooks","title":"Runbooks","group_id":"5b0c…","content_dir":"docs"}]
+```
+
+**A repository belongs to a group**, and who may do what in it are the wiki roles held
+in that group or one above it. There are no other roles and no table of who may use
+which repository: an operator enables the module for the group and adds people, as for
+one repository. Somebody who publishes in one repository and has no role in another
+does not learn that the other exists.
+
+- Every handler and model tool takes `repo`, the name; without it the call is about the
+  first. One gate stands before all of them (`repositories.go`): it finds the
+  repository and asks omni whether the caller's grant on that very handler reaches its
+  group ([Plugins](../../plugins.md#one-plugin-several-groups)). A repository one may
+  not use and one that does not exist are both `NOT_FOUND`.
+- `wiki.repos {}` → `{ repos: [{ repo, title, description?, group_id?, access: { read,
+  edit, publish } }] }` lists those the caller may read, in the configured order. It
+  answers with one repository too, and is a model tool when there are several.
+- Drafts, reviews, checks and PDFs are each repository's own; two repositories may have
+  a draft of the same name. A signature row carries the repository, and no repository
+  reads another's rows.
+- A copy of a picture and a drawn PDF are kept in the repository's group, never in
+  another group the reader is in.
+- The entry's other settings are the keys of `wiki-plugin.ini` without `WIKI_` and in
+  lower case. What says what a repository is (`title`, `description`, `content_dir`,
+  `language_folders`, `git_worktree`) an entry has or has not; the rest, such as the
+  brand, is the first's unless the entry has its own. `git_repo` is the name.
+- With `WIKI_SEARCH_REPO_ID` set, each repository has its own index,
+  `<that id>-<name>` unless `search_repo_id` says otherwise, found by those who may
+  invoke `wiki.page` there (`read_grant`, [search](../search/search.md)). A hit's
+  address starts with the repository's name.
+- With several, every repository names a group, the first too; the plugin says what is
+  missing and does nothing until it is there. With one and no `WIKI_GROUP_ID`
+  everything is as without this section.
+
+The name is what a client puts before the addresses of the repository's pages, so
+choose one that is no folder of the first repository. Going from one repository to
+several: set `WIKI_GROUP_ID` to the group that has the wiki roles today, or everybody
+whose role is in another group loses the first repository.
+
+A page links to a page of another repository with the address the client gives it,
+`#/runbooks/guides/setup/`. The checks take a link that starts with `#/` for an address
+of the application and do not look behind it: the writer may not be allowed to read
+that repository, and an error would say what is in it.
 
 ## The content folder
 
@@ -1163,7 +1225,8 @@ syncs the group's roles to the current file (memberships are never touched).
   suggestions (`wiki.review.write`), asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
 - `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
-  and answers `wiki.can_publish`.
+  and answers `wiki.can_publish`. The plugin's configuration is not part of `wiki.*`: it
+  is that of every repository ([Plugins](../../plugins.md)).
 
 **Day one, every editor also publishes.** `wiki_editor` carries the three
 publisher handlers in a block marked `editors-also-publish`, so publishing
