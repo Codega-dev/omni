@@ -513,23 +513,18 @@ func TestPgBackRestScheduleAsync_NoOverlapNoLock(t *testing.T) {
 	oldAvail, oldExists := pgBackRestExists, pgUnitExists
 	pgBackRestExists = func() bool { return true }
 	pgUnitExists = func(string) bool { return true }
-	oldSwitch, oldArch := walSwitchFunc, walArchivedFunc
-	t.Cleanup(func() {
-		pgBackRestExists, pgUnitExists = oldAvail, oldExists
-		walSwitchFunc, walArchivedFunc = oldSwitch, oldArch
-	})
+	t.Cleanup(func() { pgBackRestExists, pgUnitExists = oldAvail, oldExists })
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	var switches int32
-	walSwitchFunc = func() (string, error) {
-		if atomic.AddInt32(&switches, 1) == 1 {
-			close(entered)
-		}
-		<-release
-		return "00000001000000000000000A", nil
-	}
-	walArchivedFunc = func() (string, error) { return "00000001000000000000000A", nil }
+	var backups int32
 	withRunner(t, &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
+		if contains(args, "--type=full") {
+			if atomic.AddInt32(&backups, 1) == 1 {
+				close(entered)
+			}
+			<-release
+			return nil, nil
+		}
 		if contains(args, "--output=json") {
 			return []byte(`[{"name":"omni","backup":[]}]`), nil
 		}
@@ -555,12 +550,12 @@ func TestPgBackRestScheduleAsync_NoOverlapNoLock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if n := atomic.LoadInt32(&switches); n != 1 {
-		t.Errorf("WAL switches = %d, want 1 (no overlap)", n)
+	if n := atomic.LoadInt32(&backups); n != 1 {
+		t.Errorf("base backups = %d, want 1 (no overlap)", n)
 	}
 	backupMu.Lock()
 	defer backupMu.Unlock()
-	if st.LastBackupAt["wal"] != now.Format(time.RFC3339) || st.LastBackupAt["5min"] != "x" {
-		t.Errorf("state = %v, want wal merged and the tier key kept", st.LastBackupAt)
+	if st.LastBackupAt["base"] != now.Format(time.RFC3339) || st.LastBackupAt["5min"] != "x" {
+		t.Errorf("state = %v, want base merged and the tier key kept", st.LastBackupAt)
 	}
 }

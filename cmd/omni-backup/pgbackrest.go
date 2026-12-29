@@ -573,8 +573,10 @@ func pgBackRestLatestBackups() (full, any time.Time, err error) {
 // client). Nil in tests that do not exercise them.
 var pgBackRestClient *b2.Client
 
-// pgBackRestSchedule runs the periodic pgBackRest duties: a 5-minute WAL
-// check and a base-backup decision. Called from the agent loop.
+// pgBackRestSchedule runs the periodic pgBackRest duties: setup until it
+// succeeds, a base backup when one is due, and the daily expire. The change
+// log check is separate (walconfirm.go), so a long base backup never delays
+// it.
 func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
@@ -597,10 +599,6 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 			backoff.recordSuccess()
 		}
 	}
-	// WAL check every 5 minutes, driven by the caller cadence.
-	if pgBackRestWALDue(st, now) {
-		pgBackRestWALCheck(st, now)
-	}
 	pgBackRestBaseBackup(st, now, backoff)
 	// Daily expire + hidden-version sweep, after an expire.
 	if pgBackRestExpireDue(st, now) {
@@ -617,13 +615,12 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 var pgBackRestRunning atomic.Bool
 
 // pgBackRestScheduleAsync runs pgBackRestSchedule in the background without
-// holding backupMu for its duration: a multi-hour base backup, or the WAL
-// poll waiting up to a minute, must not make a schema change (the on-demand
+// holding backupMu for its duration: a multi-hour base backup must not make a schema change (the on-demand
 // pre-migration backup) or the dump tiers wait. At most one pass runs at a
 // time; a call while one is in flight does nothing.
 //
 // The pass works on a private copy of the state keys it owns (lastBackupAt
-// "wal" and "base", lastPgBackRestExpire) and merges them into st under
+// "base", lastPgBackRestExpire) and merges them into st under
 // backupMu when it ends, so st is only ever touched under backupMu. backoff
 // is the pgBackRest pass's own: it is read and written by the one running
 // pass only, and a pgBackRest failure never delays a dump tier.
@@ -640,7 +637,7 @@ func pgBackRestScheduleAsync(st *localState, now time.Time, backoff *backupBacko
 		}()
 		scratch := &localState{LastBackupAt: map[string]string{}}
 		backupMu.Lock()
-		for _, k := range []string{"wal", "base"} {
+		for _, k := range []string{"base"} {
 			if v, ok := st.LastBackupAt[k]; ok {
 				scratch.LastBackupAt[k] = v
 			}
@@ -655,7 +652,7 @@ func pgBackRestScheduleAsync(st *localState, now time.Time, backoff *backupBacko
 		if st.LastBackupAt == nil {
 			st.LastBackupAt = map[string]string{}
 		}
-		for _, k := range []string{"wal", "base"} {
+		for _, k := range []string{"base"} {
 			if v, ok := scratch.LastBackupAt[k]; ok {
 				st.LastBackupAt[k] = v
 			}

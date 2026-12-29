@@ -271,18 +271,12 @@ func TestPgBackRestSchedule_RetriesSetup(t *testing.T) {
 	oldAvail, oldExists := pgBackRestExists, pgUnitExists
 	pgBackRestExists = func() bool { return true }
 	pgUnitExists = func(string) bool { return true }
-	oldSwitch, oldArch := walSwitchFunc, walArchivedFunc
-	walSwitchFunc = func() (string, error) { return "A", nil }
-	walArchivedFunc = func() (string, error) { return "A", nil }
-	t.Cleanup(func() {
-		pgBackRestExists, pgUnitExists = oldAvail, oldExists
-		walSwitchFunc, walArchivedFunc = oldSwitch, oldArch
-	})
+	t.Cleanup(func() { pgBackRestExists, pgUnitExists = oldAvail, oldExists })
 	st := &localState{LastBackupAt: map[string]string{}, LastPgBackRestExpire: time.Now().Format(time.RFC3339)}
 	bo := &backupBackoff{}
 	now := time.Now()
 	pgBackRestSchedule(st, now, bo)
-	if pgBackRestSetupOK.Load() || st.LastBackupAt["wal"] != "" {
+	if pgBackRestSetupOK.Load() {
 		t.Fatal("first pass should fail setup and stop")
 	}
 	// Inside the back-off nothing is retried.
@@ -291,7 +285,7 @@ func TestPgBackRestSchedule_RetriesSetup(t *testing.T) {
 		t.Errorf("retried inside the back-off: %d calls", calls)
 	}
 	pgBackRestSchedule(st, now.Add(time.Hour), bo)
-	if !pgBackRestSetupOK.Load() || st.LastBackupAt["wal"] == "" {
+	if !pgBackRestSetupOK.Load() {
 		t.Errorf("retry did not complete setup and continue: ok=%v state=%v", pgBackRestSetupOK.Load(), st.LastBackupAt)
 	}
 }

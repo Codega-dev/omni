@@ -73,6 +73,8 @@ bucket, over the S3 API.
   was written since the last confirmation — `lastBackupAt["wal"]`
   becomes the time the check began. A segment not there within a minute
   leaves the time alone and is logged.
+  This check runs on its own, so a dump upload or a base backup that
+  takes long never makes the change log look stopped.
 - **Hidden versions:** deleting through S3 only hides an object on B2,
   and hidden versions are still billed. Once a day, after an expire, the
   agent deletes for good the hidden versions under `<prefix>/pgbackrest/`

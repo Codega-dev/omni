@@ -85,8 +85,9 @@ func runAgent() error {
 	// pgBackoff is the pgBackRest pass's own, so its failures never delay a dump tier.
 	pgBackoff := &backupBackoff{}
 	runBackupPass := func(now time.Time) {
+		walPassAsync(now)
 		testRestorePassAsync(st, now)
-		// pgBackRest WAL checks and base backups run in the background,
+		// pgBackRest base backups run in the background,
 		// one pass at a time, and never hold backupMu while they run: a
 		// multi-hour base backup must not delay the dump tiers, the audit
 		// archive, the path backups or a schema change's pre-migration backup.

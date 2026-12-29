@@ -231,7 +231,7 @@ func runTestRestore(st *localState, now time.Time) (ran bool, err error) {
 		return true, fmt.Errorf("list live tables: %w", err)
 	}
 	backupMu.Lock()
-	walAt := st.LastBackupAt["wal"]
+	walAt := newestWAL(st)
 	backupMu.Unlock()
 
 	size, err := dbSizeFunc()
@@ -392,7 +392,7 @@ func backupsProven(st *localState, now time.Time) bool {
 	if err != nil || now.Sub(checked) > 35*24*time.Hour {
 		return false
 	}
-	wal, err := time.Parse(time.RFC3339, st.LastBackupAt["wal"])
+	wal, err := time.Parse(time.RFC3339, newestWAL(st))
 	if err != nil || now.Sub(wal) > 15*time.Minute {
 		return false
 	}
