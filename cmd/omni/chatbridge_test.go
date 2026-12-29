@@ -32,6 +32,9 @@ type fakeChatConn struct {
 	script func(handler string, body []byte) ([]byte, error)
 	// blockNext, when non-nil, blocks next calls until closed.
 	blockNext chan struct{}
+	// delay, when set, holds every answer back without blocking Send, as a
+	// slow plugin does.
+	delay time.Duration
 }
 
 type fakeChatCall struct {
@@ -44,6 +47,14 @@ func (f *fakeChatConn) Identity() string { return f.identity }
 func (f *fakeChatConn) Close(string)     {}
 
 func (f *fakeChatConn) Send(frame engine.PluginFrame) error {
+	if f.delay > 0 {
+		time.AfterFunc(f.delay, func() { _ = f.answer(frame) })
+		return nil
+	}
+	return f.answer(frame)
+}
+
+func (f *fakeChatConn) answer(frame engine.PluginFrame) error {
 	if frame.Type != engine.FrameRPCRequest {
 		return nil
 	}
@@ -213,6 +224,38 @@ func TestChatBridgeHandler_RoutesByModelPrefix(t *testing.T) {
 	}
 }
 
+// TestChatBridgeHandler_ConcurrentFirstCompletions: the first completions
+// for a provider arrive together with other plugin calls. The bridge must not
+// write the shim's shared Timeouts map, which every call reads without a lock:
+// that is a fatal error in Go and takes the whole server down. Run with -race.
+func TestChatBridgeHandler_ConcurrentFirstCompletions(t *testing.T) {
+	ok := func(string, []byte) ([]byte, error) { return []byte(`{"status":200,"body":{"id":"x"}}`), nil }
+	h := newMultiProviderShim(t, chatTestConn(t, ok), &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: ok})
+	// The same handler value for every request, as in main.go.
+	handler := chatBridgeHandler(chatBridgeFrom(h))
+	budgets := len(h.Timeouts)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		model := []string{"plain", "mci/x"}[i%2]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`"}`)))
+			if rec.Code != 200 {
+				t.Errorf("%s: status %d body %s", model, rec.Code, rec.Body)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if len(h.Timeouts) != budgets {
+		t.Errorf("the bridge wrote the shared Timeouts map: %v", h.Timeouts)
+	}
+}
+
 func TestChatBridgeHandler_StreamedPrefixPollsProviderNext(t *testing.T) {
 	conn := chatTestConn(t, func(string, []byte) ([]byte, error) {
 		return nil, errors.New("chat should not be called")
@@ -244,21 +287,22 @@ func TestChatBridgeHandler_StreamedPrefixPollsProviderNext(t *testing.T) {
 	}
 }
 
-func TestChatBridgeHandler_ProviderCompletionGetsTenMinuteBudget(t *testing.T) {
+func TestChatBridgeHandler_ProviderCompletionOutlivesTheDefaultBudget(t *testing.T) {
 	conn := chatTestConn(t, func(string, []byte) ([]byte, error) {
 		return []byte(`{"status":200,"body":{}}`), nil
 	})
-	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", script: func(string, []byte) ([]byte, error) {
+	second := &fakeChatConn{id: "mci-test", identity: "mci-plugin", delay: 150 * time.Millisecond, script: func(string, []byte) ([]byte, error) {
 		return []byte(`{"status":200,"body":{}}`), nil
 	}}
 	h := newMultiProviderShim(t, conn, second)
+	h.Timeout = 20 * time.Millisecond
 	rec := httptest.NewRecorder()
 	chatBridgeHandler(chatBridgeFrom(h)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mci/x"}`)))
 	if rec.Code != 200 {
-		t.Fatalf("status = %d", rec.Code)
+		t.Fatalf("status = %d: the completion was cut off at the default budget", rec.Code)
 	}
-	if got := h.Budget("mci.openai.completions"); got != 10*time.Minute {
-		t.Errorf("mci budget = %v, want 10m", got)
+	if completionBudget != 10*time.Minute {
+		t.Errorf("completion budget = %v, want 10m", completionBudget)
 	}
 }
 
