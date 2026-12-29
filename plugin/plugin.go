@@ -44,8 +44,9 @@ func RequireServer(fn HandleFunc) HandleFunc {
 // before dispatching a reverse-RPC request to a handler. It exists so
 // out-of-module plugin tests can fabricate an authenticated context for a
 // handler under test without reaching into internal/pluginproto (the same
-// reason Event aliases eventbus.Event). Production plugin code never needs
-// it — the SDK attaches the identity itself.
+// reason Event aliases eventbus.Event). Production plugin code needs it only
+// for work it does later for the person who ordered it, once it has asked
+// canPerform again; for a request the SDK attaches the identity itself.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
 	return pluginproto.WithIdentity(ctx, id)
 }
@@ -439,6 +440,17 @@ func (p *Plugin) Publish(ctx context.Context, eventType string, payload any) err
 	return p.Mutate(ctx,
 		"mutation($type: String!, $payload: JSON) { publish(type: $type, payload: $payload) }",
 		map[string]any{"type": eventType, "payload": payload}, &out)
+}
+
+// PublishTo is Publish on a scoped channel: only subscribers whose grant on the
+// channel reaches groupID hear it.
+func (p *Plugin) PublishTo(ctx context.Context, groupID, eventType string, payload any) error {
+	var out struct {
+		Publish bool `json:"publish"`
+	}
+	return p.Mutate(ctx,
+		"mutation($type: String!, $payload: JSON, $group: ID!) { publish(type: $type, payload: $payload, groupID: $group) }",
+		map[string]any{"type": eventType, "payload": payload, "group": groupID}, &out)
 }
 
 // Ensure eventbus.Event is reachable so doc examples compile.

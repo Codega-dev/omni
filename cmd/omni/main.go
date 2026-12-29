@@ -116,40 +116,6 @@ func effectivePermissionQuery(pool *pgxpool.Pool) *graphql.Field {
 	}
 }
 
-// canPerformQuery returns a GraphQL field answering "would the permission
-// engine allow me to <action> on <resource>?" — the same decision every
-// resolver hook makes, exposed read-only so clients can show or hide edit
-// affordances instead of offering writes that will be refused. Pure policy
-// introspection: no consumer concepts, no side effects.
-func canPerformQuery(eng *permissions.Engine) *graphql.Field {
-	return &graphql.Field{
-		Type:        graphql.Boolean,
-		Description: "Whether the caller may perform action (read/write/delete/subscribe/invoke) on the resource (lowercased table name, or handler:<name> for invoke).",
-		Args: graphql.FieldConfigArgument{
-			"resource": {Type: graphql.NewNonNull(graphql.String)},
-			"action":   {Type: graphql.NewNonNull(graphql.String)},
-		},
-		Resolve: func(p graphql.ResolveParams) (any, error) {
-			u, ok := auth.UserFromContext(p.Context)
-			userID := ""
-			if ok {
-				userID = u.ID
-			}
-			resource, _ := p.Args["resource"].(string)
-			action, _ := p.Args["action"].(string)
-			allowed, err := eng.Authorize(p.Context, permissions.Request{
-				UserID:       userID,
-				ResourceType: strings.ToLower(resource),
-				Action:       strings.ToLower(action),
-			})
-			if err != nil {
-				return false, err
-			}
-			return allowed, nil
-		},
-	}
-}
-
 // enrichQuota resolves the billing quotas for userID: the user's own plan
 // limits + usage, and the billing group's plan limits + usage. It returns
 // one Quota per axis; an action is allowed only while NEITHER axis is over
@@ -888,6 +854,7 @@ func main() {
 		Log:         obs.Logger,
 		MarkDropped: auditDropped.Inc,
 	}
+	var router *engine.PluginRouter // the engine's, which asks canPerform once it serves
 	eng, err := engine.New(engine.Config{
 		IR:          ir,
 		Pool:        pool,
@@ -915,7 +882,7 @@ func main() {
 			// groups they curate: the same two functions the
 			// SavedTreeFilters write hooks call.
 			"savedTreeFilterAccess": engine.SavedTreeFilterAccessField(engine.NewPgxSource(pool), ir.Tables["Groups"], groupResolver(pool), permEngine),
-			"canPerform":            canPerformQuery(permEngine),
+			"canPerform":            canPerformQuery(permEngine, writeScope{db: pool}, func(h string) string { return router.Owner(h) }, pool),
 			"ticketFunnel":          ticketFunnelQuery(engine.NewPgxSource(pool), permEngine, groupResolver(pool), ir.Tables["Tickets"]),
 		},
 		ExtraMutations: graphql.Fields{
@@ -925,6 +892,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("engine.New: %v", err)
 	}
+	router = eng.PluginRouter()
 	registrations := newPluginStore(pool, obs.Logger)
 	// Trail writer for plugin config sets (nil in tests, pool here).
 	registrations.audit = pool

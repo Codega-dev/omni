@@ -116,6 +116,8 @@ is the bytes the handler returned.
 | `p.Query / p.Mutate(ctx, q, vars, &out)` | Typed-decoded GraphQL query / mutation |
 | `p.Client.HTTPClient(timeout)` | An `http.Client` for hand-built requests to omni, such as calls to another plugin, that keeps up with the plugin's key |
 | `p.Publish(ctx, type, payload)` | Emit an ephemeral event (no table, no row) |
+| `p.PublishTo(ctx, groupID, type, payload)` | The same on a `scoped` channel, for one group |
+| `p.Client.CallerMayInvoke(ctx, handler, groupID)` | Whether the caller holds the grant to invoke `handler` for that group |
 | `p.Dedup.Seen(ev)` | Idempotency guard — first line of every side-effecting event handler |
 | `p.Run(ctx)` | Connect everything; block until ctx is done |
 
@@ -399,8 +401,38 @@ p.Tool("notes.add", "Add a note for the caller.", schema, func(ctx context.Conte
   [Calling another plugin](#calling-another-plugin)), which carries the caller token under
   `AsCaller` and the plugin's key otherwise. `p.Client.Bearer(ctx)` returns that token for a
   request sent some other way.
+- **Work done later.** A caller token is gone when its request is. A plugin that does
+  something later for the person who ordered it (publish at nine tomorrow) asks again at that
+  time, with its own key: `canPerform(resource: "handler:<name>", action: "invoke", user: $id)`.
+  Only the plugin that serves the handler may name another user; everyone else is refused,
+  whatever the answer. A disabled or deleted account may do nothing, and a grant taken away
+  counts at once.
 - **Tests.** `plugin.WithCallerToken(ctx, token)` fabricates the envelope's token for a
   handler under test, as `plugin.WithIdentity` does for the identity.
+
+### One plugin, several groups
+
+omni lets a call through to a handler when the caller holds its `invoke` grant in any group. For
+a plugin with one subject that is the whole question. A plugin that keeps something of its own
+for each of several groups (a repository, a mailbox) has to ask one more: may this person do
+this *here*?
+
+```go
+if ok, err := p.Client.CallerMayInvoke(ctx, "docs.read", repo.GroupID); err != nil {
+    return nil, err
+} else if !ok {
+    return nil, plugin.Refusef(plugin.CodeNotFound, "there is no repository %q", name)
+}
+```
+
+- The operator enables the module for each of the groups, and the templates of `roles.txt` do the
+  rest: a role held in a group above reaches all of them, one held in a neighbour none.
+- The question goes to omni's permission engine as the caller, so the plugin decides nothing
+  itself. Ask it in one place that every handler passes, before the request's subject is touched.
+- Answer a refusal as you answer a name that does not exist, or the refusal tells that it does.
+- Events go out with `p.PublishTo` on a channel declared `access scoped`.
+
+The wiki plugin's repositories are the worked example ([wiki](plugins/wiki/wiki.md)).
 
 ### Calling another plugin
 

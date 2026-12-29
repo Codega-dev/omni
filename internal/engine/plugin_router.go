@@ -677,6 +677,15 @@ func (r *PluginRouter) pickEntryLocked(handler string) *handlerEntry {
 	return best
 }
 
+// Owner is the account of the plugin that serves handler, "" when none does or
+// its connection has none.
+func (r *PluginRouter) Owner(handler string) string {
+	if e := r.pickEntry(handler); e != nil {
+		return e.identity
+	}
+	return ""
+}
+
 // HandlerStats reports current registration state. Used by tests and
 // (eventually) by a /admin/plugins endpoint.
 func (r *PluginRouter) HandlerStats() map[string]int {
