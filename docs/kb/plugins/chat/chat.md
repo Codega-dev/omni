@@ -122,6 +122,12 @@ person, like their messages: `ChatTurnRequests` is
 - `chat.conversation.stop { ticket_id }` — stops the running turn on
   the ticket (body from the last draft, row `stopped`, state back to
   `idle`); answers `{}` when no turn is running.
+- `chat.conversation.usage { ticket_id }` — how full the caller's
+  conversation is (`context_tokens`, `context_limit`, `compact_at`,
+  `compactions`) and what it took: `turn` for the last question and
+  `conversation` for all of them, each `{ input_tokens,
+  cached_input_tokens, output_tokens, calls, cost_usd }`. `cost_usd` is
+  null when a model that answered has no price.
 - `chat.conversations.import { group_id? }` and
   `chat.conversations.pending {}` — the conversations import and its
   operator report (see the README's Conversations import section).
@@ -209,6 +215,27 @@ entry's `modalities.input` or `architecture.input_modalities` when the
 server reported one, else `CHAT_VISION_MODELS`. `omni-file:` URLs are
 resolved for requests without a conversation too, without saving
 anything.
+
+The model gets the thread as it is saved, behind the configured system
+prompt and the client's own `system` messages. The client's
+`tool_choice` and `reasoning_effort` go with it. A picture sent earlier
+in the conversation is sent again from the thread, so a client that
+opened a stored conversation need not have its bytes.
+
+A turn that fails after its stream began ends the stream with an `error`
+event, so the client stops waiting and can say why.
+
+### Long conversations
+
+A model answers worse, and costs more, the longer a conversation gets,
+and refuses one that is over its window. `CHAT_MAX_CONTEXT_TOKENS`
+bounds it; without it nothing does. From three quarters of the limit on, the next question first
+has the model write notes of the conversation so far, which replace the
+messages they cover in what is sent from then on. The notes are the
+ticket's `summary`, the thread itself keeps every message, and a
+`system` row says where it was done. When writing the notes fails, the
+question is answered from the whole conversation. A client reads how
+near the limit a conversation is with `chat.conversation.usage`.
 
 Disconnect versus stop: for a stream that named a conversation,
 `chat.openai.completions.cancel` and the 60 second idle rule end only
@@ -309,6 +336,7 @@ no `Authorization` header.
 | `CHAT_STRONG_SESSION_HEADER` | second server's session header (default `x-opencode-session`) |
 | `CHAT_STRONG_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_CACHED_INPUT_PRICE_PER_MILLION`, `CHAT_STRONG_OUTPUT_PRICE_PER_MILLION` | second server's prices, same rules |
 | `CHAT_TURN_TIMEOUT_SECS` | one turn's bound (default 600) |
+| `CHAT_MAX_CONTEXT_TOKENS` | how long a saved conversation may get before its older messages are summarised (at least 16000; default 0 = never) |
 | `CHAT_API_KEY`, `CHAT_STRONG_API_KEY` | per-seat keys (secrets file only; optional) |
 
 A cleared endpoint or model, or a half-set second server, registers the

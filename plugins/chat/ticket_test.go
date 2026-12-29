@@ -57,6 +57,7 @@ type fakeTurn struct {
 	ToolCallsJSON string
 	Error         string
 	InputTokens   int
+	CachedTokens  int
 	OutputTokens  int
 	CostCents     int
 	FinishReason  string
@@ -92,6 +93,7 @@ type fakeTickets struct {
 	moves      []string            // "ticketID:from->to"
 	bodyWrites map[string][]string // comment id → bodies written, in order
 	modelSet   map[string]string   // ticket id → model
+	summaries  map[string]string   // ticket id → notes
 
 	createdTicket NewTicket
 	pluginUser    string
@@ -326,6 +328,8 @@ func (f *fakeTickets) ListThread(ctx context.Context, ticketID string) ([]Thread
 		if tr, ok := turnByComment[c.ID]; ok {
 			item.TurnID, item.Turn, item.Role, item.Status = tr.ID, tr.Turn, tr.Role, tr.Status
 			item.ToolCalls, item.ToolCallID = tr.ToolCallsJSON, tr.ToolCallID
+			item.Model, item.FinishReason = tr.Model, tr.FinishReason
+			item.InputTokens, item.CachedInputTokens, item.OutputTokens = tr.InputTokens, tr.CachedTokens, tr.OutputTokens
 		}
 		for _, a := range f.atts {
 			if a.TicketID == ticketID && a.CommentID == c.ID {
@@ -428,7 +432,7 @@ func (f *fakeTickets) FinishTurn(ctx context.Context, tf TurnFinish) error {
 		if f.turns[i].ID == tf.TurnID {
 			f.turns[i].Status, f.turns[i].DraftBody = "done", ""
 			f.turns[i].ToolCallsJSON = tf.ToolCallsJSON
-			f.turns[i].InputTokens, f.turns[i].OutputTokens = tf.InputTokens, tf.OutputTokens
+			f.turns[i].InputTokens, f.turns[i].CachedTokens, f.turns[i].OutputTokens = tf.InputTokens, tf.CachedInputTokens, tf.OutputTokens
 			f.turns[i].CostCents, f.turns[i].FinishReason = tf.CostCents, tf.FinishReason
 		}
 	}
@@ -483,6 +487,22 @@ func (f *fakeTickets) MoveTicketState(ctx context.Context, ticketID, kind, toSta
 	defer f.mu.Unlock()
 	f.moves = append(f.moves, fmt.Sprintf("%s:%s->%s", ticketID, f.ticketState[ticketID], toState))
 	f.ticketState[ticketID] = toState
+	return nil
+}
+
+func (f *fakeTickets) TicketSummary(_ context.Context, ticketID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.summaries[ticketID], nil
+}
+
+func (f *fakeTickets) SetTicketSummary(_ context.Context, ticketID, notes string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.summaries == nil {
+		f.summaries = map[string]string{}
+	}
+	f.summaries[ticketID] = notes
 	return nil
 }
 

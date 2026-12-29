@@ -17,7 +17,7 @@ func TestRegisteredHandlers(t *testing.T) {
 	}, srv, voice)
 	sort.Strings(got)
 	want := []string{
-		"chat.conversation.create", "chat.conversation.stop",
+		"chat.conversation.create", "chat.conversation.stop", "chat.conversation.usage",
 		"chat.conversations.import", "chat.conversations.pending",
 		"chat.models", "chat.openai.completions",
 		"chat.openai.completions.cancel", "chat.openai.completions.next",

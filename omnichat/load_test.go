@@ -3,6 +3,7 @@ package omnichat
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/ricochet2200/glimmer/inputs"
@@ -28,9 +29,9 @@ func TestLoadThread(t *testing.T) {
 		}{Rows: []map[string]any{
 			{"id": "tr1", "commentId": "m1", "turn": 1, "role": "user", "status": "done"},
 			{"id": "tr2", "commentId": "m2", "turn": 2, "role": "assistant", "status": "done",
-				"toolCalls": json.RawMessage(`[{"id":"call-1","type":"function","function":{"name":"mutate","arguments":"{}"}}]`)},
+				"toolCalls": json.RawMessage(`[{"id":"call-1","type":"function","function":{"name":"mutate","arguments":"{\"input\":1}"}}]`)},
 			{"id": "tr3", "commentId": "m3", "turn": 3, "role": "tool", "status": "done",
-				"toolCallId": "call-1", "toolName": "mutate",
+				"toolCallId": "call-1", "toolName": "mutate", "toolArgs": nil,
 				"toolOutput":  `{"data":{"createTicket":{"id":"t-1"},"createNote":{"id":"t-2"}}}`,
 				"toolOutcome": "ok"},
 			{"id": "tr4", "commentId": "m4", "turn": 4, "role": "assistant", "status": "done"},
@@ -54,17 +55,21 @@ func TestLoadThread(t *testing.T) {
 	if h.Messages[2].ToolCallID != "call-1" {
 		t.Fatalf("tool message id = %q, want call-1", h.Messages[2].ToolCallID)
 	}
-	if len(h.Rows) != 4 {
-		t.Fatalf("Rows = %+v, want 4", h.Rows)
+	// The answer that only called the tool has no text, and so no row.
+	if len(h.Rows) != 3 {
+		t.Fatalf("Rows = %+v, want 3", h.Rows)
 	}
-	if h.Rows[0].Role != inputs.ChatRoleUser || h.Rows[1].Role != inputs.ChatRoleAssistant ||
-		h.Rows[2].Role != inputs.ChatRoleTool || h.Rows[3].Role != inputs.ChatRoleAssistant {
-		t.Fatalf("Row roles = %v,%v,%v,%v", h.Rows[0].Role, h.Rows[1].Role, h.Rows[2].Role, h.Rows[3].Role)
+	if h.Rows[0].Role != inputs.ChatRoleUser || h.Rows[1].Role != inputs.ChatRoleTool ||
+		h.Rows[2].Role != inputs.ChatRoleAssistant {
+		t.Fatalf("Row roles = %v,%v,%v", h.Rows[0].Role, h.Rows[1].Role, h.Rows[2].Role)
 	}
-	if h.Rows[2].Meta["status"] != "done" {
-		t.Fatalf("tool row status = %q, want done", h.Rows[2].Meta["status"])
+	if h.Rows[1].Meta["status"] != "done" {
+		t.Fatalf("tool row status = %q, want done", h.Rows[1].Meta["status"])
 	}
-	if got := h.Rows[2].Meta[MetaFiled]; got != "t-1,t-2" {
+	if want := `{"input":1}` + "\n"; !strings.HasPrefix(h.Rows[1].Detail, want) {
+		t.Fatalf("tool row detail = %q, want the arguments of its call first", h.Rows[1].Detail)
+	}
+	if got := h.Rows[1].Meta[MetaFiled]; got != "t-1,t-2" {
 		t.Fatalf("tool row Meta[filed] = %q, want t-1,t-2", got)
 	}
 }

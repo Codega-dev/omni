@@ -2,8 +2,10 @@ package omnichat
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/ricochet2200/glimmer/inputs"
 	"github.com/ricochet2200/glimmer/llmchat"
@@ -59,6 +61,14 @@ func (s *Service) SetApprover(a llmchat.Approver) { s.sess.SetApprover(a) }
 
 // SetMaxSteps sets the round limit; 0 means llmchat.DefaultMaxSteps.
 func (s *Service) SetMaxSteps(n int) { s.sess.SetMaxSteps(n) }
+
+// SetMaxToolCalls sets how many tools may run for one message; 0
+// means no limit but the rounds'.
+func (s *Service) SetMaxToolCalls(n int) { s.sess.SetMaxToolCalls(n) }
+
+// SetMaxToolResult sets how many characters of a tool's result the
+// model gets; 0 means all of it.
+func (s *Service) SetMaxToolResult(n int) { s.sess.SetMaxToolResult(n) }
 
 // SetDefaultModel sets the model used when a request carries none.
 func (s *Service) SetDefaultModel(id string) { s.sess.SetDefaultModel(id) }
@@ -122,6 +132,16 @@ func (s *Service) Reset() {
 	s.mu.Unlock()
 	s.sess.SetHeader("X-Omni-Conversation", "")
 	s.sess.Reset()
+}
+
+// Usage says how full the current conversation is and what it took;
+// the zero Usage while there is none.
+func (s *Service) Usage(ctx context.Context) (Usage, error) {
+	id := s.ConversationID()
+	if id == "" {
+		return Usage{}, nil
+	}
+	return s.store.Usage(ctx, id)
 }
 
 // Decide answers a server approval for proposalID on the current
@@ -203,8 +223,21 @@ func (s *Service) Respond(ctx context.Context, req inputs.ChatRequest, sink func
 	if ctx.Err() != nil {
 		// Best effort: stop the saved turn with a live context.
 		_ = s.Stop(context.Background())
+	} else if err != nil {
+		s.resync(ctx, id)
 	}
 	return err
+}
+
+// resync takes conversation id's messages from the store after a turn failed: the server
+// keeps the rounds that came before the failure, and refuses a next message that does not
+// go on from them. Best effort.
+func (s *Service) resync(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if h, err := s.store.Load(ctx, id); err == nil {
+		s.sess.SetMessages(h.Messages)
+	}
 }
 
 func (s *Service) respondMCI(ctx context.Context, req inputs.ChatRequest, sink func(inputs.ChatChunk), convID, model string) error {
@@ -222,15 +255,35 @@ func (s *Service) respondMCI(ctx context.Context, req inputs.ChatRequest, sink f
 
 // uploadEncoder uploads image attachments through Transport.Upload
 // and sends them as omni-file:<file id>.
-type uploadEncoder struct{ cfg Config }
+//
+// **invariant:** a picture is uploaded once, however many rounds and
+// questions send it again: sent holds the id of each by its bytes.
+type uploadEncoder struct {
+	cfg  Config
+	mu   sync.Mutex
+	sent map[[sha256.Size]byte]string
+}
 
 func (e *uploadEncoder) EncodeAttachment(ctx context.Context, a inputs.ChatAttachment) (string, error) {
 	if e.cfg.Transport == nil {
 		return "", fmt.Errorf("omnichat: no Transport to upload attachment %s", a.Name)
 	}
+	sum := sha256.Sum256(a.Data)
+	e.mu.Lock()
+	id := e.sent[sum]
+	e.mu.Unlock()
+	if id != "" {
+		return "omni-file:" + id, nil
+	}
 	id, err := e.cfg.Transport.Upload(ctx, a.Name, a.MIME, a.Data)
 	if err != nil {
 		return "", err
 	}
+	e.mu.Lock()
+	if e.sent == nil {
+		e.sent = map[[sha256.Size]byte]string{}
+	}
+	e.sent[sum] = id
+	e.mu.Unlock()
 	return "omni-file:" + id, nil
 }

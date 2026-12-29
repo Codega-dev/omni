@@ -52,6 +52,12 @@ type ThreadItem struct {
 	Status     string
 	ToolCalls  string // raw JSON array, "" = none
 	ToolCallID string
+	// What a model's row took, on which model, and how it ended; zero on others.
+	Model             string
+	InputTokens       int
+	CachedInputTokens int
+	OutputTokens      int
+	FinishReason      string
 	// Attachments are the files that rode along with the comment.
 	Attachments []TicketAttachment
 }
@@ -201,6 +207,10 @@ type TicketStore interface {
 	// SetTicketModel records the model id the next turn runs on,
 	// through the same typed mutation and the plugin's write grant.
 	SetTicketModel(ctx context.Context, ticketID, model string) error
+	// TicketSummary returns the notes that stand for a conversation's earlier messages.
+	TicketSummary(ctx context.Context, ticketID string) (string, error)
+	// SetTicketSummary writes them.
+	SetTicketSummary(ctx context.Context, ticketID, notes string) error
 }
 
 // graphQLTicketStore is the TicketStore over omni's GraphQL API. Field
@@ -435,10 +445,16 @@ func (s *graphQLTicketStore) ListThread(ctx context.Context, ticketID string) ([
 			Status     string          `json:"status"`
 			ToolCalls  json.RawMessage `json:"toolCalls"`
 			ToolCallID string          `json:"toolCallId"`
+
+			Model             string `json:"model"`
+			InputTokens       int    `json:"inputTokens"`
+			CachedInputTokens int    `json:"cachedInputTokens"`
+			OutputTokens      int    `json:"outputTokens"`
+			FinishReason      string `json:"finishReason"`
 		} `json:"ticketCommentTurns"`
 	}
 	if err := s.mutate(ctx,
-		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { id commentId turn role status toolCalls toolCallId } }`,
+		`query($t: UUID!) { ticketCommentTurns(filter: {ticketId: {_eq: $t}}) { id commentId turn role status toolCalls toolCallId model inputTokens cachedInputTokens outputTokens finishReason } }`,
 		map[string]any{"t": ticketID}, &turns); err != nil {
 		return nil, fmt.Errorf("chat: list thread turns: %w", err)
 	}
@@ -457,27 +473,18 @@ func (s *graphQLTicketStore) ListThread(ctx context.Context, ticketID string) ([
 	}
 
 	turnByComment := map[string]int{}
-	turnsByComment := map[string]struct {
-		ID         string
-		Turn       int
-		Role       string
-		Status     string
-		ToolCalls  string
-		ToolCallID string
-	}{}
+	turnsByComment := map[string]ThreadItem{}
 	for _, row := range turns.Rows {
 		toolCalls := string(row.ToolCalls)
 		if toolCalls == "null" {
 			toolCalls = ""
 		}
-		turnsByComment[row.CommentID] = struct {
-			ID         string
-			Turn       int
-			Role       string
-			Status     string
-			ToolCalls  string
-			ToolCallID string
-		}{row.ID, row.Turn, row.Role, row.Status, toolCalls, row.ToolCallID}
+		turnsByComment[row.CommentID] = ThreadItem{
+			TurnID: row.ID, Turn: row.Turn, Role: row.Role, Status: row.Status,
+			ToolCalls: toolCalls, ToolCallID: row.ToolCallID, Model: row.Model,
+			InputTokens: row.InputTokens, CachedInputTokens: row.CachedInputTokens, OutputTokens: row.OutputTokens,
+			FinishReason: row.FinishReason,
+		}
 		turnByComment[row.CommentID] = row.Turn
 	}
 	attByComment := map[string][]TicketAttachment{}
@@ -487,20 +494,9 @@ func (s *graphQLTicketStore) ListThread(ctx context.Context, ticketID string) ([
 
 	items := make([]ThreadItem, 0, len(comments.Rows))
 	for _, c := range comments.Rows {
-		item := ThreadItem{
-			CommentID:   c.ID,
-			Body:        c.Body,
-			CreatedAt:   parseTicketTime(c.CreatedAt),
-			Attachments: attByComment[c.ID],
-		}
-		if row, ok := turnsByComment[c.ID]; ok {
-			item.TurnID = row.ID
-			item.Turn = row.Turn
-			item.Role = row.Role
-			item.Status = row.Status
-			item.ToolCalls = row.ToolCalls
-			item.ToolCallID = row.ToolCallID
-		}
+		item := turnsByComment[c.ID]
+		item.CommentID, item.Body = c.ID, c.Body
+		item.CreatedAt, item.Attachments = parseTicketTime(c.CreatedAt), attByComment[c.ID]
 		items = append(items, item)
 	}
 	// Thread order is the comment order; the stable sort keeps the
@@ -780,6 +776,27 @@ func (s *graphQLTicketStore) MoveTicketState(ctx context.Context, ticketID, kind
 }
 
 func (s *graphQLTicketStore) SetTicketModel(ctx context.Context, ticketID, model string) error {
+	return s.updateConversation(ctx, ticketID, map[string]any{"model": model})
+}
+
+func (s *graphQLTicketStore) SetTicketSummary(ctx context.Context, ticketID, notes string) error {
+	return s.updateConversation(ctx, ticketID, map[string]any{"summary": notes})
+}
+
+func (s *graphQLTicketStore) TicketSummary(ctx context.Context, ticketID string) (string, error) {
+	var out struct {
+		Conversation struct {
+			Summary string `json:"summary"`
+		} `json:"conversationsByID"`
+	}
+	if err := s.mutate(ctx, `query($id: ID!) { conversationsByID(id: $id) { summary } }`,
+		map[string]any{"id": ticketID}, &out); err != nil {
+		return "", fmt.Errorf("chat: read ticket summary: %w", err)
+	}
+	return out.Conversation.Summary, nil
+}
+
+func (s *graphQLTicketStore) updateConversation(ctx context.Context, ticketID string, in map[string]any) error {
 	var out struct {
 		Update struct {
 			ID string `json:"id"`
@@ -787,8 +804,8 @@ func (s *graphQLTicketStore) SetTicketModel(ctx context.Context, ticketID, model
 	}
 	if err := s.mutate(ctx,
 		`mutation($id: ID!, $in: ConversationsUpdateInput!) { updateConversations(id: $id, input: $in) { id } }`,
-		map[string]any{"id": ticketID, "in": map[string]any{"model": model}}, &out); err != nil {
-		return fmt.Errorf("chat: set ticket model: %w", err)
+		map[string]any{"id": ticketID, "in": in}, &out); err != nil {
+		return fmt.Errorf("chat: update conversation: %w", err)
 	}
 	return nil
 }
