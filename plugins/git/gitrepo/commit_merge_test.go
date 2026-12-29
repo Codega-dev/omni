@@ -302,3 +302,40 @@ func TestCommitMerge_RefusesWhatIsNotTrunk(t *testing.T) {
 		t.Error("an empty commit without merge_trunk succeeded")
 	}
 }
+
+// TestCommitMerge_KeepsADeletion proves a file the draft deleted and trunk
+// changed can be resolved either way: deleted for good, or taken from trunk.
+func TestCommitMerge_KeepsADeletion(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		op   CommitOp
+		want string
+	}{
+		{"deleted", CommitOp{Op: OpRemove, Path: "guides/refunds.md"}, ""},
+		{"kept", CommitOp{Op: OpWrite, Path: "guides/refunds.md", Content: []byte("Refunds within 7 days.\n")}, "Refunds within 7 days.\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, origin := commitFixture(t)
+			id := mustDraft(t, r, "guides/new.md", "New.\n", "Drop refunds")
+			del, err := r.Commit(CommitRequest{Worktree: id, Message: "Drop refunds", Ops: []CommitOp{{Op: OpRemove, Path: "guides/refunds.md"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			advanceOrigin(t, origin, "guides/refunds.md", "Refunds within 7 days.\n")
+			tip := trunkTip(t, origin)
+			req := CommitRequest{Worktree: id, ExpectHead: del.Commit, MergeTrunk: tip, Message: "Bring in the published changes"}
+			res, err := r.Commit(req)
+			if err != nil || res.Status != StatusConflict || len(res.Files) != 1 || res.Files[0].DraftVersion != "" || res.Files[0].TrunkVersion == "" {
+				t.Fatalf("unresolved = %+v err=%v", res, err)
+			}
+			req.Ops = []CommitOp{c.op}
+			if res, err = r.Commit(req); err != nil || res.Status != StatusCommitted || !res.Merged {
+				t.Fatalf("resolved = %+v err=%v", res, err)
+			}
+			if got, _ := r.Read(id, "guides/refunds.md"); string(got) != c.want {
+				t.Errorf("the draft has %q, want %q", got, c.want)
+			}
+			draftClean(t, r, id)
+		})
+	}
+}

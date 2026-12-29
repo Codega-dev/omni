@@ -18,6 +18,7 @@ invoke git.changes
 invoke git.drafts.list
 invoke git.drafts.meta.read
 invoke git.log
+invoke git.times
 invoke git.show
 invoke git.contains
 invoke git.stat

@@ -3,6 +3,7 @@ package gitrepo
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -77,7 +78,8 @@ type CommitRequest struct {
 	// draft's head is the first parent and this trunk commit (a full id that
 	// is on trunk, normally the Trunk a Publish conflict named) the second.
 	// Files git merges cleanly take its result; every conflicted file must be
-	// resolved by a write or remove op, else the answer is StatusConflict.
+	// resolved by a write or remove op, else the answer is StatusConflict. A
+	// remove may name a file that only trunk still has.
 	// Ops may be empty. The details branch is never touched.
 	MergeTrunk string
 	// Meta, for a new draft only, are extra details ops written with the
@@ -277,7 +279,16 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	if len(stale) > 0 {
 		return CommitResult{Status: StatusStale, Worktree: id, Head: start, Stale: stale}, nil
 	}
-	if err := checkExistence(ops, tree); err != nil {
+	present := tree
+	if req.MergeTrunk != "" {
+		// A file the draft deleted and trunk changed is resolved by deleting
+		// it again: a remove may name what only the merge brings.
+		if present, err = lsPaths(treeDir, req.MergeTrunk, opPaths(ops)); err != nil {
+			return CommitResult{}, err
+		}
+		maps.Copy(present, tree)
+	}
+	if err := checkExistence(ops, present); err != nil {
 		return CommitResult{}, err
 	}
 

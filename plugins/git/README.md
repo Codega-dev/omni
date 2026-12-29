@@ -44,7 +44,8 @@ it never trusts identity from the request body.
 | `git.worktrees.delete` | `{ worktree, expect_head? }` | `{ ok: true }`; with `expect_head`, `{ ok: true, status: "deleted" }` or `{ status: "moved", head }` |
 | `git.worktrees.merge` | `{ worktree, delete_after?, author_name?, author_email? }` | `{ merged, commit }` or `{ conflict: true, files }` |
 | `git.publish` | `{ worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }` | `{ status: "published", commit, trunk_before, trunk_after }`, `{ status: "moved", head }`, `{ status: "trunk_moved", trunk }` or `{ status: "conflict", trunk, files: [{path, base_version, draft_version, trunk_version}] }` |
-| `git.log` | `{ worktree?, path, limit? }` | `{ history: [{sha, date, message}] }` (newest first) |
+| `git.log` | `{ worktree?, path, limit?, versions? }` | `{ history: [{sha, date, message, author, version}] }` (newest first, at most 100; `version` is the file as that commit left it, for `git.read`, `""` where it was deleted). With `versions: true` only what the branch itself got: a merge is one entry, whatever it brought, and each entry also has `authors` (of a merge, who made its changes), `before` (the file's blob id before it, `""` for no file) and `diff`; a last entry with a `before` has older ones behind it |
+| `git.times` | `{ worktree? }` | `{ head, files: {path: date} }`: when every file last changed, in one call |
 | `git.show` | `{ worktree?, sha, path }` | `{ diff }` (unified, truncated past 32 KB) |
 | `git.contains` | `{ commit }` | `{ status: "contained"\|"not_contained"\|"unknown", trunk }` |
 

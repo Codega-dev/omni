@@ -28,6 +28,9 @@ rejected. Commit authorship comes from the server-vouched identity
   is named. Blobs not yet local are fetched in one fetch.
 - `git.ls { worktree?, prefix? }` — `{ head, files: [{path, version, size}] }`:
   every tracked file at the worktree's HEAD, in one call.
+- `git.times { worktree? }` — `{ head, files: {path: date} }`: when every file last
+  changed, by its newest commit's time (merges do not count), in one walk of the
+  history. It is `git.log` with `limit: 1` for all files at once.
 - `git.changes { worktree }` — `{ head, trunk, base, files: [{path, status,
   version, old_version}] }`: a draft's own changes since its merge base with
   trunk (`A`, `M`, `D`).
@@ -45,7 +48,8 @@ rejected. Commit authorship comes from the server-vouched identity
   `merge_trunk` (existing draft only) folds a trunk commit into the draft as a
   merge commit (second parent), so a publish conflict is resolved inside the
   draft: `ops` may be empty, clean files arrive unchanged, every conflicted
-  file must be covered by a write or remove op else `{status: "conflict",
+  file must be covered by a write or remove op (a `remove` may name a file only the
+  trunk commit still has, which keeps the draft's deletion) else `{status: "conflict",
   head, trunk, files}` lists the unresolved ones (nothing written), and a
   commit not on trunk answers `{status: "trunk_moved", trunk}`. The details
   branch is untouched. `allow_empty` (new draft only) permits no `ops`: the
@@ -68,6 +72,14 @@ rejected. Commit authorship comes from the server-vouched identity
   exists, its size and the lower-case hex sha256 of its bytes, without
   sending them. A missing file answers `{ exists: false }`; a directory is an
   error.
+- `git.status {}` → `{ repositories: [{ repo, url, branch, commit, subject, author, at, ahead,
+  behind, drafts, pulled_at?, error? }] }`: how every repository stands that the caller may
+  use. `error` is why one is not open, or why its last pull failed. For whoever looks after
+  the server: no `git_reader` has it, as it names the remotes.
+- `git.pull { repo?, reset? }` → `{ changed, commit, drafts }`: the timed pull now, with the
+  drafts that origin has and the clone has not. A pull refuses to follow a default branch whose
+  history was rewritten on origin; `reset: true` follows it, and drops the commits that only the
+  clone has. `git.changed` is published either way, so subscribers look again.
 - `git.export { worktree?, path, group_id } -> { file_id, sha256, size }` or
   `{ missing: true }` — copies a file into Files storage. `group_id` is
   required. A missing file answers `{ missing: true }`.
@@ -175,6 +187,31 @@ fails with `git: that file belongs to a group you are not in`.
 Conflicts fail rather than resolve. Drafts are public — no per-user scoping
 yet (identity is still recorded as commit author). No garbage collection of
 stale worktrees yet.
+
+## Several repositories
+
+`GIT_REPO_URL` is the first repository. `GIT_REPOSITORIES` lists others, as a JSON
+list on one line; one plugin then serves them all:
+
+```ini
+GIT_REPOSITORIES = [{"name":"runbooks","url":"git@example.com:org/runbooks.git","ssh_key":"/etc/omni/runbooks-key","group_id":"…"}]
+```
+
+- Every handler takes `repo`, the name. Without it a call is about the first
+  repository, so nothing changes for a caller that knows of one.
+- With several, the grant to invoke a handler is not enough: a role somebody was given
+  for one repository would open the rest. A person's grant has to reach the
+  repository's group (`group_id`; `GIT_GROUP_ID` for the first), as asked of omni for
+  every call. A repository without a group answers other plugins only, which is right
+  for one the wiki plugin serves: people go through the wiki's roles.
+- A repository somebody may not use is answered like one that does not exist
+  (`NOT_FOUND`).
+- `git.changed` carries `repo` for all but the first.
+- Each has its own clone, `<repository directory>/repositories/<name>`, deploy key and
+  turn of git operations. One that cannot be reached is tried again until it can, and
+  the others answer meanwhile. The first is still what the plugin needs to start.
+- A list that says something the plugin does not know leaves it unconfigured with the
+  reason, rather than open to the wrong people.
 
 ## The search plugin reads through here
 

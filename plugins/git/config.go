@@ -75,6 +75,11 @@ type Config struct {
 	SSHKey       string
 	DraftPrefix  string
 	PullInterval time.Duration
+	// GroupID is GIT_GROUP_ID, the first repository's group, and Repositories
+	// the others, GIT_REPOSITORIES, which RepositoriesList has as written.
+	GroupID          string
+	Repositories     []Repository
+	RepositoriesList string
 }
 
 // loadGitConfig reads the config file and applies dev defaults. A non-empty
@@ -113,7 +118,16 @@ func loadGitConfigFrom(values map[string]string) (Config, string) {
 	if get("GIT_REPO_URL") == "" {
 		return Config{Endpoint: endpoint}, "GIT_REPO_URL is required"
 	}
+	list := get("GIT_REPOSITORIES")
+	repos, err := parseRepositories(list, get("GIT_SSH_KEY"))
+	if err != nil {
+		return Config{Endpoint: endpoint}, "GIT_REPOSITORIES: " + err.Error()
+	}
 	return Config{
+		GroupID:          get("GIT_GROUP_ID"),
+		Repositories:     repos,
+		RepositoriesList: list,
+
 		Endpoint:     endpoint,
 		RepoURL:      get("GIT_REPO_URL"),
 		RepoDir:      repoDir,
@@ -176,6 +190,8 @@ func declareValues(cfg Config) map[string]any {
 		"GIT_SSH_KEY":       cfg.SSHKey,
 		"GIT_DRAFT_PREFIX":  cfg.DraftPrefix,
 		"GIT_PULL_INTERVAL": cfg.PullInterval.String(),
+		"GIT_GROUP_ID":      cfg.GroupID,
+		"GIT_REPOSITORIES":  cfg.RepositoriesList,
 	}
 }
 

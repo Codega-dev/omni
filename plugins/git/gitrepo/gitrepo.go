@@ -22,7 +22,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // Config configures a Repo. URL + Dir are required.
@@ -36,8 +35,9 @@ type Config struct {
 	// distinguishable from branches created elsewhere. Default
 	// "garnish-draft".
 	DraftPrefix string
-	// SSHCommand, when set, becomes git's core.sshCommand for every
-	// invocation. git itself prefers a GIT_SSH_COMMAND in the environment
+	// SSHCommand, when set, becomes core.sshCommand of the clone, which its
+	// worktrees share, so that several repositories in one process each use
+	// their own key. git itself prefers a GIT_SSH_COMMAND in the environment
 	// over core.sshCommand, so an operator's own value always wins and the
 	// plugin never reads or overwrites it.
 	SSHCommand string
@@ -97,7 +97,6 @@ func Open(cfg Config) (*Repo, error) {
 	if prefix == "" {
 		prefix = "garnish-draft"
 	}
-	sshCommand.Store(cfg.SSHCommand)
 	mainDir := filepath.Join(cfg.Dir, "main")
 	r := &Repo{
 		mainDir:      mainDir,
@@ -108,9 +107,11 @@ func Open(cfg Config) (*Repo, error) {
 		if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
 			return nil, fmt.Errorf("gitrepo: mkdir %s: %w", cfg.Dir, err)
 		}
-		if err := cloneMain(cfg.URL, mainDir); err != nil {
+		if err := cloneMain(cfg.URL, mainDir, cfg.SSHCommand); err != nil {
 			return nil, err
 		}
+	} else if err := useSSHCommand(mainDir, cfg.SSHCommand); err != nil {
+		return nil, err
 	} else if err := convertShallow(mainDir); err != nil {
 		return nil, err
 	}
@@ -144,14 +145,32 @@ func Open(cfg Config) (*Repo, error) {
 //
 // **Ensures:** on success mainDir is a complete (non-shallow) clone.
 // **On error:** both clone attempts failed; mainDir is removed.
-func cloneMain(url, mainDir string) error {
-	if _, err := run("", "clone", "--filter=blob:none", "-c", "core.autocrlf=false", url, mainDir); err == nil {
+func cloneMain(url, mainDir, sshCommand string) error {
+	args := []string{"-c", "core.autocrlf=false"}
+	if sshCommand != "" {
+		args = append(args, "-c", "core.sshCommand="+sshCommand)
+	}
+	args = append(args, url, mainDir)
+	if _, err := run("", append([]string{"clone", "--filter=blob:none"}, args...)...); err == nil {
 		return nil
 	}
 	_ = os.RemoveAll(mainDir)
-	if _, err := run("", "clone", "-c", "core.autocrlf=false", url, mainDir); err != nil {
+	if _, err := run("", append([]string{"clone"}, args...)...); err != nil {
 		_ = os.RemoveAll(mainDir)
 		return fmt.Errorf("gitrepo: clone: %w", err)
+	}
+	return nil
+}
+
+// useSSHCommand gives an existing clone the ssh command configured now, or
+// takes an earlier one away.
+func useSSHCommand(mainDir, sshCommand string) error {
+	if sshCommand == "" {
+		_, _ = run(mainDir, "config", "--unset-all", "core.sshCommand") // fails when there is none
+		return nil
+	}
+	if _, err := run(mainDir, "config", "core.sshCommand", sshCommand); err != nil {
+		return fmt.Errorf("gitrepo: set the ssh command: %w", err)
 	}
 	return nil
 }
@@ -211,18 +230,6 @@ func (r *Repo) dirFor(worktree string) string {
 	return filepath.Join(r.worktreeRoot, worktree)
 }
 
-// sshCommand is the Config.SSHCommand of the most recently opened Repo,
-// applied by run and runAuthored as core.sshCommand.
-var sshCommand atomic.Value
-
-// sshConfig returns the -c override carrying the configured ssh command.
-func sshConfig() []string {
-	if v, _ := sshCommand.Load().(string); v != "" {
-		return []string{"-c", "core.sshCommand=" + v}
-	}
-	return nil
-}
-
 // run executes `git [-C dir] args...` and returns trimmed stdout. On a
 // non-zero exit the error carries the combined output so callers can
 // surface git's own message.
@@ -231,7 +238,7 @@ func run(dir string, args ...string) (string, error) {
 	if dir != "" {
 		full = append([]string{"-C", dir}, args...)
 	}
-	cmd := exec.Command("git", append(sshConfig(), full...)...)
+	cmd := exec.Command("git", full...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -256,10 +263,10 @@ func runAuthored(dir, name, email string, args ...string) (string, error) {
 	if email == "" {
 		email = "garnish@localhost"
 	}
-	pre := append(sshConfig(), "-C", dir,
-		"-c", "user.name="+name,
-		"-c", "user.email="+email,
-		"-c", "merge.directoryRenames=false")
+	pre := []string{"-C", dir,
+		"-c", "user.name=" + name,
+		"-c", "user.email=" + email,
+		"-c", "merge.directoryRenames=false"}
 	cmd := exec.Command("git", append(pre, args...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out

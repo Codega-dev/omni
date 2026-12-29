@@ -344,7 +344,7 @@ func (r *Repo) metaTreeLocked(commit string) (map[string]string, error) {
 
 // hashBlobLocked stores content as a blob and returns its id.
 func (r *Repo) hashBlobLocked(content []byte) (string, error) {
-	cmd := exec.Command("git", append(sshConfig(), "-C", r.mainDir, "hash-object", "-w", "--stdin")...)
+	cmd := exec.Command("git", "-C", r.mainDir, "hash-object", "-w", "--stdin")
 	cmd.Stdin = bytes.NewReader(content)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -389,7 +389,7 @@ func (r *Repo) mktreeLocked(files map[string]string) (string, error) {
 		}
 		recs = append(recs, "040000 tree "+sub+"\t"+n)
 	}
-	cmd := exec.Command("git", append(sshConfig(), "-C", r.mainDir, "mktree", "-z")...)
+	cmd := exec.Command("git", "-C", r.mainDir, "mktree", "-z")
 	cmd.Stdin = strings.NewReader(strings.Join(recs, "\x00") + "\x00")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

@@ -10,6 +10,9 @@
 // the verified user from the request envelope (plugin.IdentityFromContext)
 // for commit authorship and the worktree id.
 //
+// Every handler but git.views.describe takes { repo? }, the name of one of
+// GIT_REPOSITORIES; without it the call is about GIT_REPO_URL's (repos.go).
+//
 // Handlers:
 //
 //	git.read              { worktree?, path?, version? }      -> { content_b64, version }
@@ -32,7 +35,9 @@
 //	git.worktrees.merge   { worktree, delete_after?, author_name?, author_email? } -> MergeResult
 //	git.publish           { worktree, expect_head, expect_trunk?, message?, delete_after? (default true), author_name?, author_email? }
 //	                      -> { status: "published"|"moved"|"trunk_moved"|"conflict", ... } (see gitrepo.PublishResult)
-//	git.log               { worktree?, path, limit? }   -> { history: [{sha, date, message, author}] }
+//	git.log               { worktree?, path, limit?, versions? } -> { history: [{sha, date, message, author, version}] }; with versions: true
+//	                      what the branch itself got, a merge as one: each also { authors, before, diff }
+//	git.times             { worktree? }                 -> { head, files: {path: date} }
 //	git.show              { worktree?, sha, path }      -> { diff }
 //	git.contains          { commit }                          -> { status: "contained"|"not_contained"|"unknown", trunk }
 //
@@ -47,7 +52,8 @@
 // only if the draft is still at expect_head (else "moved") and trunk is still
 // at expect_trunk when given (else "trunk_moved"), answers a conflict with
 // base, trunk and draft versions per file, and on landing deletes the draft
-// and its details. A landed publish or merge also publishes git.changed, once.
+// and its details. A landed publish or merge also publishes git.changed
+// { branch, repo? }, once.
 //
 // Configuration comes from /etc/omni/git-plugin.ini (production) or
 // configs/git-plugin.ini (dev fallback), read directly — never from the
@@ -143,70 +149,62 @@ func main() {
 		}
 		return
 	}
-	repoURL := cfg.RepoURL
-	repoDir := cfg.RepoDir
-
-	// SSH auth (recommended): when GIT_SSH_KEY names a private key, drive
-	// git's ssh transport with it explicitly, so no secret ever rides in
-	// GIT_REPO_URL (and thus never reaches the logs or .git/config). The
-	// host key is trusted on first use. The command goes in as git config,
-	// not environment: git prefers its own GIT_SSH_COMMAND, so operators
-	// preferring an agent or ~/.ssh/config set that and it wins.
-	sshCommand := ""
-	if key := cfg.SSHKey; key != "" {
-		sshCommand = "ssh -i " + key + " -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-	}
-
-	log.Printf("git plugin: cloning/opening %s under %s ...", gitrepo.RedactURL(repoURL), repoDir)
-	repo, err := gitrepo.Open(gitrepo.Config{
-		URL:         repoURL,
-		Dir:         repoDir,
-		DraftPrefix: cfg.DraftPrefix,
-		SSHCommand:  sshCommand,
-	})
-	if err != nil {
+	files := pluginFileStore{p: p}
+	repos := newRepositories(cfg, p.Client.CallerMayInvoke)
+	// The first repository is the plugin's reason to run: without it a restart
+	// tries again, where the unit's failures are seen.
+	first := repos.byName[""]
+	if err := first.open(cfg.DraftPrefix, files, first.announce(p)); err != nil {
 		log.Fatalf("git plugin: open repo: %v", err)
 	}
-	log.Printf("git plugin: ready on branch %q", repo.DefaultBranch())
-
-	srv := &server{repo: repo, files: pluginFileStore{p: p}, changed: func(ctx context.Context) {
-		publishChanged(ctx, p, repo)
-	}}
-	p.Handle("git.read", srv.read)
-	p.Handle("git.read_many", srv.readMany)
-	p.Handle("git.readdir", srv.readdir)
-	p.Handle("git.ls", srv.ls)
-	p.Handle("git.changes", srv.changes)
-	p.Handle("git.commit", srv.commit)
-	p.Handle("git.drafts.list", srv.draftsList)
-	p.Handle("git.drafts.meta.read", srv.metaRead)
-	p.Handle("git.drafts.meta.write", srv.metaWrite)
-	p.Handle("git.write", srv.write)
-	p.Handle("git.remove", srv.remove)
-	p.Handle("git.rename", srv.rename)
-	p.Handle("git.worktrees.list", srv.list)
-	p.Handle("git.worktrees.create", srv.create)
-	p.Handle("git.worktrees.delete", srv.del)
-	p.Handle("git.worktrees.merge", srv.merge)
-	p.Handle("git.publish", srv.publish)
-	p.Handle("git.log", srv.log)
-	p.Handle("git.show", srv.show)
-	p.Handle("git.contains", srv.contains)
-	p.Handle("git.stat", srv.stat)
-	p.Handle("git.export", srv.export)
+	handle := func(name string, fn handler) { p.Handle(name, repos.handle(name, fn)) }
+	handle("git.read", (*server).read)
+	handle("git.read_many", (*server).readMany)
+	handle("git.readdir", (*server).readdir)
+	handle("git.ls", (*server).ls)
+	handle("git.changes", (*server).changes)
+	handle("git.commit", (*server).commit)
+	handle("git.drafts.list", (*server).draftsList)
+	handle("git.drafts.meta.read", (*server).metaRead)
+	handle("git.drafts.meta.write", (*server).metaWrite)
+	handle("git.write", (*server).write)
+	handle("git.remove", (*server).remove)
+	handle("git.rename", (*server).rename)
+	handle("git.worktrees.list", (*server).list)
+	handle("git.worktrees.create", (*server).create)
+	handle("git.worktrees.delete", (*server).del)
+	handle("git.worktrees.merge", (*server).merge)
+	handle("git.publish", (*server).publish)
+	handle("git.log", (*server).log)
+	handle("git.times", (*server).times)
+	handle("git.show", (*server).show)
+	handle("git.contains", (*server).contains)
+	handle("git.stat", (*server).stat)
+	handle("git.export", (*server).export)
+	handle("git.pull", (*server).pull)
+	p.Handle("git.status", repos.status) // of every repository, so it asks for each itself
 	p.Handle("git.views.describe", serveGitViews)
 
 	// Periodic fast-forward pull — assume many editors upstream. Publishes
 	// gitChangedEvent on every pull that advances the branch so subscribers
 	// (e.g. the wiki plugin) refresh on real changes without polling.
-	go pullLoop(ctx, p, repo, pullInterval(cfg))
+	for _, r := range repos.byName {
+		if r == first {
+			go pullLoop(ctx, first.srv, pullInterval(cfg))
+			continue
+		}
+		go r.keepOpening(ctx, func() error { return r.open(cfg.DraftPrefix, files, r.announce(p)) }, func(s *server) {
+			s.changed(ctx) // whoever asked before it was open asks again
+			pullLoop(ctx, s, pullInterval(cfg))
+		})
+	}
 
 	// Sweep expired exports: one sweep at startup, then every hour until
 	// the plugin's context ends. Runs in its own goroutine so startup is
 	// never blocked on Files storage.
 	go func() {
 		for {
-			n, err := sweepExports(ctx, srv.files, time.Now())
+			n, err := sweepExports(ctx, files, time.Now())
 			if err != nil {
 				log.Printf("git plugin: export sweep: %v", err)
 			}
@@ -235,6 +233,7 @@ type server struct {
 	// changed, when set, publishes gitChangedEvent; the merge handler calls
 	// it after a publish lands, since the timed pull will not see it.
 	changed func(ctx context.Context)
+	pulled  lastPull
 }
 
 func (s *server) read(ctx context.Context, body []byte) ([]byte, error) {
@@ -768,12 +767,20 @@ func (s *server) log(_ context.Context, body []byte) ([]byte, error) {
 		Worktree string `json:"worktree"`
 		Path     string `json:"path"`
 		Limit    int    `json:"limit"`
+		Versions bool   `json:"versions"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
 	if req.Path == "" {
 		return nil, fmt.Errorf("git: path is required")
+	}
+	if req.Versions {
+		list, err := s.repo.Versions(req.Worktree, req.Path, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		return jsonResp(map[string]any{"history": list})
 	}
 	entries, err := s.repo.Log(req.Worktree, req.Path, req.Limit)
 	if err != nil {
@@ -858,10 +865,10 @@ func authorFrom(ctx context.Context) (name, email string) {
 // plugin's subscriber.
 const gitChangedEvent = "git.changed"
 
-// pullLoop fast-forwards the repo from origin on a timer until ctx is
+// pullLoop fast-forwards s's repository from origin on a timer until ctx is
 // cancelled, publishing gitChangedEvent whenever a pull advances the default
 // branch so subscribers refresh on real changes rather than polling.
-func pullLoop(ctx context.Context, p *plugin.Plugin, repo *gitrepo.Repo, every time.Duration) {
+func pullLoop(ctx context.Context, s *server, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -869,7 +876,8 @@ func pullLoop(ctx context.Context, p *plugin.Plugin, repo *gitrepo.Repo, every t
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			changed, err := repo.Pull()
+			changed, err := s.repo.Pull()
+			s.pulled.note(err)
 			if err != nil {
 				log.Printf("git plugin: pull: %v", err)
 				continue
@@ -877,16 +885,22 @@ func pullLoop(ctx context.Context, p *plugin.Plugin, repo *gitrepo.Repo, every t
 			if !changed {
 				continue
 			}
-			publishChanged(ctx, p, repo)
+			s.changed(ctx)
 		}
 	}
 }
 
-// publishChanged publishes gitChangedEvent for repo's default branch. Both the
-// pull loop and a landed publish use it, so the payload is identical.
-func publishChanged(ctx context.Context, p *plugin.Plugin, repo *gitrepo.Repo) {
-	if err := p.Publish(ctx, gitChangedEvent, map[string]any{"branch": repo.DefaultBranch()}); err != nil {
-		log.Printf("git plugin: publish %s: %v", gitChangedEvent, err)
+// announce publishes gitChangedEvent for r's default branch. Both the pull loop
+// and a landed publish use it, so the payload is identical.
+func (r *served) announce(p *plugin.Plugin) func(ctx context.Context, repo *gitrepo.Repo) {
+	return func(ctx context.Context, repo *gitrepo.Repo) {
+		payload := map[string]any{"branch": repo.DefaultBranch()}
+		if r.Name != "" {
+			payload["repo"] = r.Name
+		}
+		if err := p.Publish(ctx, gitChangedEvent, payload); err != nil {
+			log.Printf("git plugin: publish %s: %v", gitChangedEvent, err)
+		}
 	}
 }
 

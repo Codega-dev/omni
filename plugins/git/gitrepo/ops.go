@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,7 +113,13 @@ func (r *Repo) Read(worktree, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(full)
+	content, err := os.ReadFile(full)
+	if pe := (*os.PathError)(nil); errors.As(err, &pe) {
+		// Callers hand the error on to people: it names the file as they did,
+		// not where the server keeps it.
+		return nil, &os.PathError{Op: pe.Op, Path: path, Err: pe.Err}
+	}
+	return content, err
 }
 
 // Write puts content at path and commits and pushes it, through Commit's

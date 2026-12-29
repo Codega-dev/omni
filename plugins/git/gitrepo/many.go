@@ -186,7 +186,7 @@ func fetchObjects(dir string, ids []string) error {
 // **Ensures:** on success there is one entry per id.
 // **On error:** git failed, or (lazy) an object is unknown.
 func checkBlobs(dir string, ids []string, lazy bool) (map[string]blobInfo, error) {
-	full := append(sshConfig(), "-C", dir, "cat-file", "--batch-check")
+	full := []string{"-C", dir, "cat-file", "--batch-check"}
 	cmd := exec.Command("git", full...)
 	cmd.Stdin = strings.NewReader(idLines(ids))
 	if !lazy {
@@ -243,7 +243,7 @@ func idLines(ids []string) string { return strings.Join(ids, "\n") + "\n" }
 //
 // **On error:** the error carries git's stderr.
 func runInput(dir, stdin string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append(append(sshConfig(), "-C", dir), args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
