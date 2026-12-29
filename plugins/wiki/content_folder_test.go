@@ -184,6 +184,9 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.review.read", editor, draft(map[string]any{"path": "guides/tides.md"}), []string{"How high?"}, ""},
 		{"wiki.image.save", editor, draft(map[string]any{"slug": "guides/tides", "ref": "images/new.png", "upload": s.uploads.seal(uploadTicket{"up", camID, 1 << 40})}), []string{`"path":"guides/images/new.png"`, `"ref":"images/new.png"`}, ""},
 		{"wiki.image.save", editor, draft(map[string]any{"slug": "guides/tides", "ref": "/images/new.png", "upload": s.uploads.seal(uploadTicket{"up", camID, 1 << 40})}), []string{`"path":"static/images/new.png"`}, ""},
+		{"wiki.data.read", editor, draft(map[string]any{"path": "guides/none.csv"}), []string{`"path":"guides/none.csv"`, `"missing":true`}, ""},
+		// A picture that is had is saved as wiki.image.save does, above.
+		{"wiki.image.import", editor, draft(map[string]any{"slug": "guides/tides", "ref": "images/far", "url": "file:///etc/hosts"}), nil, "picture could not be fetched"},
 		{"wiki.signatures.request", editor, draft(nil), nil, ""},
 		{"wiki.signatures.state", in(ana), draft(nil), []string{`"path":"guides/ferry.md"`}, ""},
 		{"wiki.sign", in(ana), nil, []string{`"status":"signed"`, `"path":"guides/ferry.md"`}, ""},

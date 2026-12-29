@@ -140,6 +140,17 @@ func TestLinkResolutionForms(t *testing.T) {
 	eq(t, got, []string{"broken_link:missing.md", "broken_link:../../../outside.md", "broken_link:also-missing.md"})
 }
 
+// Markdown needs a backslash before some characters of an address; the file's name
+// has none.
+func TestEscapedAddress(t *testing.T) {
+	s := snap(t, map[string]string{
+		"scan-(all).md": page("Scan", "# All of it\n"),
+		"pic_(1).png":   "x",
+		"a.md":          page("A", `[x](/scan-\(all\)) [y](scan-\(all\).md#all\-of-it) ![p](pic\_\(1\).png) [z](no-\(one\).md)`),
+	})
+	eq(t, codes(plain(s).Findings("a.md")), []string{"broken_link:no-\\(one\\).md"})
+}
+
 func TestMultiSegmentRelativeFixIsLeadingSlash(t *testing.T) {
 	s := snap(t, map[string]string{
 		"reference/api.md": page("API", ""),

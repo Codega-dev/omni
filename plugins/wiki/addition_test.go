@@ -14,15 +14,15 @@ import (
 )
 
 // scripted is a model that gives its answers in order, the last one again and again.
-func scripted(answers ...string) *scriptedModel { return &scriptedModel{answers: answers} }
+func scripted(answers ...string) *queuedModel { return &queuedModel{answers: answers} }
 
-type scriptedModel struct {
+type queuedModel struct {
 	answers []string
 	prompts []string
 	err     error
 }
 
-func (m *scriptedModel) Ask(_ context.Context, prompt string) (string, error) {
+func (m *queuedModel) Ask(_ context.Context, prompt string) (string, error) {
 	m.prompts = append(m.prompts, prompt)
 	return m.answers[min(len(m.prompts), len(m.answers))-1], m.err
 }
@@ -117,7 +117,7 @@ func TestPlanAddition_Refusals(t *testing.T) {
 	refusedTool(t, s, editorCtx(), "wiki.plan_addition", map[string]any{"text": strings.Repeat("é", maxAdditionText+1)}, "too long")
 	refusedTool(t, s, asAna(), "wiki.plan_addition", map[string]any{"text": "x"}, "sign in")
 
-	s, _, _ = libraryServer(t, &scriptedModel{answers: []string{""}, err: plugin.Refusef(plugin.CodeNotAllowed, "needs chat_user")}, "lending")
+	s, _, _ = libraryServer(t, &queuedModel{answers: []string{""}, err: plugin.Refusef(plugin.CodeNotAllowed, "needs chat_user")}, "lending")
 	if _, err := callTool[plan](t, s, editorCtx(), "wiki.plan_addition", map[string]any{"text": "x"}); !isCode(err, plugin.CodeNotAllowed) {
 		t.Errorf("a person without the model: %v", err)
 	}

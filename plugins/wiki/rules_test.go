@@ -15,7 +15,7 @@ func TestCheckText(t *testing.T) {
 	rules := "Never say that a book is free.\n" + strings.Repeat("Name the branch when you give its hours. ", 8)
 	files := map[string]string{"writing/rules.md": page("Rules", rules), "moved.md": page("Rules", "This page has moved.")}
 	const broken = `{"rule":"No free books","excerpt":"free books","why":"They are lent.","suggestion":"books to borrow"}`
-	check := func(t *testing.T, m *scriptedModel) (*server, verdict) {
+	check := func(t *testing.T, m *queuedModel) (*server, verdict) {
 		t.Helper()
 		s, _ := wtServer(t, files)
 		s.rulesPage, s.model = "writing/rules.md", m

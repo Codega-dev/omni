@@ -152,7 +152,10 @@ func (s *server) pageFile(ctx context.Context, draft, named string) (string, err
 	if err := checkRelPath(link + ".md"); err != nil {
 		return "", err
 	}
-	file, err := s.linkedPage(ctx, draft, "", "/"+(&url.URL{Path: link}).EscapedPath())
+	file, away, err := s.linkedPage(ctx, draft, "", "/"+(&url.URL{Path: link}).EscapedPath())
+	if away != "" {
+		return "", pageNotFound("wiki: %q has moved to %s in the app, out of these pages", named, away)
+	}
 	if err != nil {
 		var refused *plugin.CodedError
 		if errors.As(err, &refused) && refused.Code == plugin.CodeNotFound {

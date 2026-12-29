@@ -200,7 +200,7 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 	if p == nil {
 		// As a link from the root: a folder's page, or one named without its
 		// language.
-		if file, err := s.linkedPage(ctx, "", "", "/"+url.PathEscape(requested)); err == nil {
+		if file, _, err := s.linkedPage(ctx, "", "", "/"+url.PathEscape(requested)); err == nil && file != "" {
 			p = pages[strings.TrimSuffix(file, ".md")]
 		}
 	}

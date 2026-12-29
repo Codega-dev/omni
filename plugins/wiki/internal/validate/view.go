@@ -3,7 +3,9 @@ package validate
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,6 +64,8 @@ type Snapshot struct {
 	schema *Schema
 	langs  Languages
 	base   map[string][]string // lowercased base name -> non-page paths
+	addrs  addresses
+	moved  *Redirects
 
 	kinds  []FileKind
 	others map[string]other // files of kinds, by path
@@ -79,6 +83,10 @@ func (s *Snapshot) foldMatches(p string) []string {
 }
 func (s *Snapshot) byName(name string) []string { return s.base[name] }
 func (s *Snapshot) languages() Languages        { return s.langs }
+func (s *Snapshot) byAddress(key string) []string {
+	return s.addrs[key]
+}
+func (s *Snapshot) redirects() *Redirects { return s.moved }
 
 // Files lists the tree's paths with their blob ids.
 func (s *Snapshot) Files() map[string]string { return s.files }
@@ -263,6 +271,16 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		}
 		s.parsed[f.Path] = p
 	}
+	pages := slices.Collect(maps.Keys(s.parsed))
+	slices.Sort(pages)
+	s.addrs = s.langs.addressesOf(pages)
+	if v, ok := s.files[RedirectsFile]; ok {
+		raw, err := e.src.Blob(ctx, v)
+		if err != nil {
+			return nil, fmt.Errorf("validate: read %s: %w", RedirectsFile, err)
+		}
+		s.moved, _ = ParseRedirects(raw)
+	}
 	for from, p := range s.parsed {
 		for i, lk := range p.Links {
 			path, ok := linkedFile(s, from, lk.Target)
@@ -321,8 +339,7 @@ func linkedFile(fs fileSet, from, target string) (file string, named bool) {
 //
 // **Ensures:** named is false for a link that names no file of the wiki (another
 // site, any scheme, only a #anchor); otherwise file is what it leads to, "" when
-// the tree holds none. It is the answer the broken_link rule uses, so a link that
-// opens is a link that passes, and the other way round.
+// the tree holds none.
 func ResolveLink(l Languages, has func(path string) bool, from, target string) (file string, named bool) {
 	return linkedFile(langSet{has, l}, from, target)
 }
@@ -334,6 +351,48 @@ type langSet struct {
 }
 
 func (s langSet) languages() Languages { return s.l }
+
+// Site is a wiki's pages and redirects, for finding what an address leads to without
+// a Snapshot.
+type Site struct {
+	langSet
+	addrs addresses
+	moved *Redirects
+}
+
+// NewSite makes one from the paths of the pages and the redirects, nil for none.
+func NewSite(l Languages, pages []string, moved *Redirects) *Site {
+	have := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		have[p] = true
+	}
+	return &Site{langSet{func(p string) bool { return have[p] }, l}, l.addressesOf(pages), moved}
+}
+
+func (s *Site) byAddress(key string) []string { return s.addrs[key] }
+func (s *Site) redirects() *Redirects         { return s.moved }
+
+// Resolve is ResolveLink with the wiki's redirects and the pages found by their
+// address as a site generator writes it. away is the address of the application a
+// redirect gives, when there is one and no file.
+//
+// **Ensures:** it is the answer the broken_link rule uses, so a link that passes is a
+// link that opens. A link that does not pass and has one repair, which the rule names
+// (its letter case, or a "/" in front), opens what that leads to: a reader is not
+// turned away for it.
+func (s *Site) Resolve(from, target string) (file, away string) {
+	if target == "" || external(target) {
+		return "", ""
+	}
+	if written, _, _ := splitTarget(target); written == "" {
+		return "", ""
+	}
+	r := resolve(s, from, target)
+	if r.File == "" && len(r.Fixes) == 1 {
+		r = resolve(s, from, r.Fixes[0].Replace)
+	}
+	return r.File, r.Away
+}
 
 // linkedImage resolves an image that names a file; see linkedFile.
 func linkedImage(fs fileSet, from, target string) (file string, named bool) {
@@ -426,6 +485,23 @@ func (v *View) has(p string) bool {
 }
 
 func (v *View) languages() Languages { return v.snap.langs }
+
+func (v *View) redirects() *Redirects { return v.snap.moved }
+
+func (v *View) byAddress(key string) []string {
+	var out []string
+	for _, p := range v.snap.byAddress(key) {
+		if v.has(p) {
+			out = append(out, p)
+		}
+	}
+	for o, pp := range v.overlay {
+		if pp != nil && !slices.Contains(out, o) && v.languages().pageKey(o) == key {
+			out = append(out, o)
+		}
+	}
+	return out
+}
 
 func (v *View) byName(name string) []string {
 	seen := map[string]bool{}

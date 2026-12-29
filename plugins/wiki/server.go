@@ -19,6 +19,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
+	"example.com/omni-plugin-wiki/internal/images"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
@@ -69,6 +70,8 @@ type server struct {
 
 	// uploads seals who may save which upload (image_upload.go).
 	uploads uploadSeal
+	// fetcher gets the pictures of other sites (image_import.go).
+	fetcher images.Fetcher
 
 	// pdfs stores drawn PDFs in a group's file storage.
 	pdfs pdfStore
@@ -138,6 +141,7 @@ type server struct {
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
 	guides map[string]guideFile // of the same listing as pages, by path
+	moved  *validate.Redirects  // of the same listing, nil without any
 	hashes map[string]string    // slug → sha256 of about and Body
 	// loaded reports whether any reload has ever succeeded. Until it is
 	// true, tree and page report the waiting error instead of an empty
@@ -207,6 +211,10 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 		return "", nil, false, err
 	}
 
+	moved := loadRedirects(ctx, s.src, others)
+	s.mu.Lock()
+	s.moved = moved
+	s.mu.Unlock()
 	s.swap(newPages, loadGuides(ctx, s.src, others, guides))
 	if !first {
 		paths = changedPaths(prev, newPages)
@@ -341,6 +349,7 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 		IncludeHidden bool   `json:"include_hidden"`
 		Lang          string `json:"lang"`
 		Files         bool   `json:"files"`
+		Data          bool   `json:"data"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -363,7 +372,14 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return json.Marshal(s.menu(pages, guides, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""}))
+	out := s.menu(pages, guides, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""})
+	if req.Data {
+		var err error
+		if out.Data, err = s.dataPaths(ctx, draft); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(out)
 }
 
 // treeResponse is wiki.tree's answer. Root is the root folder page, beside the
@@ -376,6 +392,8 @@ type treeResponse struct {
 	Root      *wikitree.PageNode   `json:"root,omitempty"`
 	Lang      string               `json:"lang,omitempty"`
 	Languages []wikiLanguage       `json:"languages,omitempty"`
+	// Data are the paths of the wiki's data files, when they were asked for.
+	Data []string `json:"data,omitempty"`
 }
 
 // pageResponse is wiki.page's answer. Body is the page without front matter;
@@ -415,8 +433,9 @@ func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
 // so a page that exists only in the draft is found. With version it serves
 // that exact blob instead (the base of a three-way merge); path or slug then
 // only label the answer. With link it is the page that link leads to, as written
-// in the page at from, by the rule the link check uses (validate.ResolveLink);
-// path in the answer says which page that is.
+// in the page at from, by the rule the link check uses (validate.Site);
+// path in the answer says which page that is, or the answer is only { moved }, the
+// application's address that a redirect leads to. path may name a data file (dataPage).
 func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug    string `json:"slug"`
@@ -434,11 +453,17 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		if strings.TrimSpace(req.Slug+req.Path+req.Version) != "" {
 			return nil, errors.New("wiki: a link names the page by itself: send no slug, path or version with it")
 		}
-		file, err := s.linkedPage(ctx, draft, req.From, req.Link)
+		file, away, err := s.linkedPage(ctx, draft, req.From, req.Link)
 		if err != nil {
 			return nil, err
 		}
+		if away != "" {
+			return json.Marshal(map[string]string{"moved": away})
+		}
 		req.Path = file
+	}
+	if file := strings.TrimSpace(req.Path); isDataFile(file) {
+		return s.dataPage(ctx, draft, file, strings.TrimSpace(req.Version))
 	}
 	named := strings.TrimSpace(req.Slug) != "" || strings.TrimSpace(req.Path) != ""
 	var path string
@@ -511,46 +536,52 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 // linkedPage is the page a link written in the page at from leads to, in the
 // published pages or a draft.
 //
+// The wiki's redirects count, and an address as a site generator writes it
+// (validate.Site). away is the address of the application a redirect gives instead.
+//
 // **On a link that leads to no page:** NOT_FOUND.
-func (s *server) linkedPage(ctx context.Context, draft, from, link string) (string, error) {
+func (s *server) linkedPage(ctx context.Context, draft, from, link string) (file, away string, err error) {
 	from = strings.TrimSpace(from)
 	if from != "" {
 		if err := checkRelPath(from); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	var has func(string) bool
+	if isDataLink(link) {
+		file, err := s.linkedData(ctx, draft, from, link)
+		return file, "", err
+	}
+	var pages []string
+	var moved *validate.Redirects
 	if draft == "" {
 		if !s.isLoaded() {
-			return "", s.waitingErr()
+			return "", "", s.waitingErr()
 		}
 		s.mu.RLock()
-		pages := s.pages
-		s.mu.RUnlock()
-		has = func(p string) bool {
-			slug, ok := strings.CutSuffix(p, ".md")
-			return ok && pages[slug] != nil
+		moved = s.moved
+		for _, p := range s.pages {
+			pages = append(pages, p.Path)
 		}
+		s.mu.RUnlock()
 	} else {
 		store, err := s.draftSource(draft)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		files, err := store.List(ctx)
+		files, others, err := listAll(ctx, store)
 		if err != nil {
-			return "", fmt.Errorf("wiki: list draft %s: %w", draft, err)
+			return "", "", fmt.Errorf("wiki: list draft %s: %w", draft, err)
 		}
-		paths := make(map[string]bool, len(files))
 		for _, f := range files {
-			paths[f.Path] = true
+			pages = append(pages, f.Path)
 		}
-		has = func(p string) bool { return paths[p] }
+		moved = loadRedirects(ctx, store, others)
 	}
-	file, _ := validate.ResolveLink(languagesOf(s.scope), has, from, strings.TrimSpace(link))
-	if file == "" {
-		return "", pageNotFound("wiki: no page at %s", link)
+	file, away = validate.NewSite(languagesOf(s.scope), pages, moved).Resolve(from, strings.TrimSpace(link))
+	if file == "" && away == "" {
+		return "", "", pageNotFound("wiki: no page at %s", link)
 	}
-	return file, nil
+	return file, away, nil
 }
 
 func (s *server) refresh(_ context.Context, _ []byte) ([]byte, error) {
@@ -674,6 +705,19 @@ func commentAuthor(ctx context.Context) string {
 // default, a draft worktree otherwise (where the page may exist only in the
 // draft).
 func (s *server) historySource(ctx context.Context, path, draft string) (backend.Store, error) {
+	if isDataFile(path) {
+		snap, err := s.filesAt(ctx, draft)
+		if err != nil {
+			return nil, err
+		}
+		if snap.Files()[path] == "" {
+			return nil, pageNotFound("wiki: file not found: %s", path)
+		}
+		if draft == "" {
+			return s.src, nil
+		}
+		return s.draftSource(draft)
+	}
 	slug := strings.TrimSuffix(path, ".md")
 	if draft == "" {
 		s.mu.RLock()

@@ -219,22 +219,24 @@ func Merge(trees ...[]*PageNode) []*PageNode {
 }
 
 // sortNodes sorts in place: weighted entries first (ascending weight > 0),
-// then unweighted (weight <= 0) alphabetically by title.
+// then unweighted (weight <= 0). Equals go by title, in either case alike, and then
+// by slug: the pages come from a map, and without a last word their order would
+// change from one build to the next.
 func sortNodes(nodes []*PageNode) {
 	sort.SliceStable(nodes, func(i, j int) bool {
 		a, b := nodes[i], nodes[j]
 		aw := a.Weight > 0
 		bw := b.Weight > 0
-		switch {
-		case aw && bw:
-			return a.Weight < b.Weight
-		case aw:
-			return true
-		case bw:
-			return false
-		default:
-			return a.Title < b.Title
+		if aw != bw {
+			return aw
 		}
+		if aw && a.Weight != b.Weight {
+			return a.Weight < b.Weight
+		}
+		if at, bt := strings.ToLower(a.Title), strings.ToLower(b.Title); at != bt {
+			return at < bt
+		}
+		return a.Slug < b.Slug
 	})
 }
 

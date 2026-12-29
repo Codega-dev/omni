@@ -63,6 +63,7 @@ invoke wiki.signatures.history
 invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.views.describe
+invoke wiki.data.read
 invoke wiki.image.read
 invoke wiki.find_pages
 invoke wiki.get_page
@@ -134,9 +135,11 @@ invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.signatures.request
 invoke wiki.signatures.unrequest
+invoke wiki.data.read
 invoke wiki.image.read
 invoke wiki.image.upload
 invoke wiki.image.save
+invoke wiki.image.import
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
@@ -214,6 +217,7 @@ invoke wiki.review.read
 invoke wiki.signatures.state
 invoke wiki.signatures.history
 invoke wiki.views.describe
+invoke wiki.data.read
 invoke wiki.image.read
 invoke wiki.find_pages
 invoke wiki.get_page
@@ -282,9 +286,11 @@ invoke wiki.signatures.state
 invoke wiki.signatures.history
 invoke wiki.signatures.request
 invoke wiki.signatures.unrequest
+invoke wiki.data.read
 invoke wiki.image.read
 invoke wiki.image.upload
 invoke wiki.image.save
+invoke wiki.image.import
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search

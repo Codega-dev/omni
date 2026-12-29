@@ -627,7 +627,7 @@ func (s *server) planSaveReviews(ctx context.Context, job saveJob, files map[str
 	for _, f := range job.files {
 		_, had := files[f.path]
 		created := files != nil && !had && canReview(f.path)
-		if f.review == nil && f.movedFrom == "" {
+		if f.review == nil && (f.movedFrom == "" || isDataFile(f.path)) { // a data file has none to bring
 			if created {
 				made = append(made, f.path)
 			}

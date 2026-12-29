@@ -2,7 +2,6 @@ package validate
 
 import (
 	"fmt"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -95,6 +94,9 @@ func (v *View) check(from string, pg *Parsed, lk Link) (Finding, bool) {
 	}
 
 	res := resolve(v, from, lk.Target)
+	if res.Away != "" {
+		return Finding{}, false
+	}
 	if res.File == "" {
 		base.Code = CodeBrokenLink
 		base.Message = fmt.Sprintf("This links to %s, which doesn't exist.", written)
@@ -122,7 +124,7 @@ func hasHeading(ids map[string]string, anchor string) bool {
 	if _, ok := ids[anchor]; ok {
 		return true
 	}
-	if d, err := url.PathUnescape(anchor); err == nil {
+	if d := decode(anchor); d != anchor {
 		_, ok := ids[d]
 		return ok
 	}

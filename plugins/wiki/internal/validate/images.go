@@ -2,7 +2,6 @@ package validate
 
 import (
 	"fmt"
-	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -56,10 +55,7 @@ func resolveImage(fs fileSet, from, target string, wantFixes bool) imageResoluti
 	if written == "" {
 		return imageResolution{}
 	}
-	decoded := written
-	if d, err := url.PathUnescape(written); err == nil {
-		decoded = d
-	}
+	decoded := decode(written)
 	res := imageResolution{Named: true}
 	p, ok := join(from, decoded)
 	if !ok {
@@ -152,6 +148,8 @@ func (h pathSet) has(p string) bool           { return h(p) }
 func (h pathSet) foldMatches(string) []string { return nil }
 func (h pathSet) byName(string) []string      { return nil }
 func (h pathSet) languages() Languages        { return Languages{} }
+func (h pathSet) byAddress(string) []string   { return nil }
+func (h pathSet) redirects() *Redirects       { return nil }
 
 // indexComponent is the index of sub in s where it starts a path component, or
 // -1: "dm-images/x" does not hold "images/".

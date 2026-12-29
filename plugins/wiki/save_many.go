@@ -125,6 +125,9 @@ type saveOutcome struct {
 // refused. Errors already present never block. Touching a page's `signed:` key
 // is a new error on it (checkSigned).
 //
+// A path may also be a data file's (isDataFile), sent as source: it is saved as it is,
+// and a .json file that is not JSON is an error like a page's (checkData).
+//
 // review is the page's comments and suggestions, under the rules of
 // wiki.review.write and checked with everything else before anything is
 // written; moved_from is the page this one was until now, one of deletes, whose
@@ -198,8 +201,11 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 			}
 		}
 		if strings.TrimSpace(f.MovedFrom) != "" {
-			if save.movedFrom, err = resolvePagePath("", f.MovedFrom); err != nil {
+			if save.movedFrom, err = resolveSavePath("", f.MovedFrom); err != nil {
 				return nil, fmt.Errorf("wiki: save_many: file %d: moved_from: %w", i, err)
+			}
+			if isDataFile(p) != isDataFile(save.movedFrom) {
+				return nil, fmt.Errorf("wiki: save_many: file %d: moved_from: a page cannot become a data file, nor a data file a page", i)
 			}
 		}
 		job.files = append(job.files, save)
@@ -372,6 +378,9 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 		if err := s.checkSigned(ctx, &check, snap, current); err != nil {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
 		}
+		if err := s.checkData(ctx, &check, snap, snap, nil, overlay, nil); err != nil {
+			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
+		}
 		if refused(check, job.keepErrors) {
 			return saveOutcome{
 				Status: statusInvalid, Draft: job.draft, Head: snap.Head,
@@ -450,6 +459,9 @@ func refused(check validate.Result, keepErrors bool) bool {
 // f.base is "" (a create), and otherwise the file as it is now (the draft's
 // when draft is set, else the default branch).
 func (s *server) fileContent(ctx context.Context, draft string, f fileSave) ([]byte, error) {
+	if isDataFile(f.path) {
+		return s.dataContent(ctx, draft, f)
+	}
 	label := strings.TrimSuffix(f.path, ".md")
 	if f.body != nil && f.source != nil {
 		return nil, fmt.Errorf("wiki: save %s: send body or source, not both", label)
@@ -570,13 +582,13 @@ func resolvePagePath(slug, p string) (string, error) {
 	return p, nil
 }
 
-// resolveSavePath is resolvePagePath for a write or a delete, which a guide file takes
+// resolveSavePath is resolveFilePath for a write or a delete, which a guide file takes
 // too.
 func resolveSavePath(slug, p string) (string, error) {
 	if p := strings.TrimSpace(p); isGuide(p) {
 		return p, checkRelPath(p)
 	}
-	return resolvePagePath(slug, p)
+	return resolveFilePath(slug, p)
 }
 
 // checkRelPath refuses a path that could leave the repo or touch git's own

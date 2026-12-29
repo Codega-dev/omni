@@ -23,7 +23,7 @@
 //	wiki.translate      { draft?, pages? | folder? | changed?, languages?, only? } -> a job (editors); it saves to the draft as it goes
 //	wiki.translate.status { job? | draft? }           -> { jobs: [job] } (editors)
 //	wiki.translate.cancel { job }                     -> the job (editors)
-//	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
+//	wiki.page           { slug | path | link, from?, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden } | { moved }
 //	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
 //	wiki.reindex        {}                            -> { ok: true, pages } (publishers): every published page to the search index again
@@ -39,9 +39,13 @@
 //	                                                  (link, image and front-matter findings)
 //	wiki.inbound        { draft?, paths: [path] }  -> { links: [{from, to, target, occurrence, line, text}] }
 //	wiki.problems       { draft?, severity? }      -> { head, files: [{path, findings}], counts }: the whole wiki's (editors)
+//	wiki.data.read      { path | link, from?, draft? } -> { path, name, file_id, url, expires_at } | { path, missing: true }
+//	                                                  (a data file: .json .yaml .yml .csv .txt; wiki.page, wiki.save_many
+//	                                                  and wiki.history take its path too, and wiki.tree lists them with data: true)
 //	wiki.image.read     { slug, ref, draft? }          -> { path, file_id, url, expires_at } | { path, missing: true }
 //	wiki.image.upload   { name, type, size }           -> { upload, url, method, headers: [{name, value}], expires_at } (editors)
 //	wiki.image.save     { slug, ref, upload | file_id, draft? } -> { draft, path, ref, written }
+//	wiki.image.import   { slug, ref, url, draft? }     -> as wiki.image.save; fetches the picture at url, ref has no extension
 //	wiki.pdf            { group_id?, path | folder | guide, draft?, exclude?, lang?, archived? }
 //	                                                     -> { file_id, url, expires_at, name, pages, bytes, partial, left_out }
 //	                                                     url reads it for 5 minutes, with no grant on Files; the PDF is in the .wiki-pdf
@@ -440,9 +444,11 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.validate", s.validate},
 		{"wiki.inbound", s.inbound},
 		{"wiki.problems", s.problems},
+		{"wiki.data.read", s.dataRead},
 		{"wiki.image.read", s.imageRead},
 		{"wiki.image.upload", s.imageUpload},
 		{"wiki.image.save", s.imageSave},
+		{"wiki.image.import", s.imageImport},
 		{"wiki.pdf", s.pdf},
 		{"wiki.pdf.outline", s.pdfOutline},
 		{"wiki.guides", s.guideList},

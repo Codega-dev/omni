@@ -24,8 +24,8 @@ plugin for storage, with the server authenticating the hop.
 
 ## Handlers
 
-- `wiki.tree { draft?, include_hidden?, lang?, files? }` — `{ nodes, root?, lang?,
-  languages? }`, the sidebar node list and the root folder page; in a wiki with
+- `wiki.tree { draft?, include_hidden?, lang?, files?, data? }` — `{ nodes, root?, lang?,
+  languages?, data? }`, the sidebar node list and the root folder page; in a wiki with
   languages it is [one language's](#languages). A page
   whose front matter says `hidden: true` (or `bookHidden: true`) is left out,
   and a hidden folder page leaves out its folder; the pages stay readable
@@ -47,7 +47,9 @@ plugin for storage, with the server authenticating the hop.
   in `shadowed_page` (it stays readable through `wiki.page`). `root` is the same
   shape for the root folder page, with no children. It is beside `nodes`, never
   one of them, and is absent when there is no such page or when it is hidden
-  outside the editor view; a hidden root page hides nothing else.
+  outside the editor view; a hidden root page hides nothing else. With `data: true`
+  the answer's `data` are the paths of the [data files](#data-files), sorted, whatever
+  the language and the menu; it is absent when there are none.
 - `wiki.meta_schema {}` — the front-matter keys the wiki acts on, as
   `{ fields, groups_in_use }`. `fields` is glimmer's `MetaSchema` JSON (`key`,
   `aliases`, `label`, `help`, `context_help`, `placeholder`, `type`, `required`,
@@ -62,7 +64,8 @@ plugin for storage, with the server authenticating the hop.
   untouched. `groups_in_use` lists the groups for which at least one page of
   the default branch uses one of the group's keys or aliases, spelled exactly;
   the answer does not vary by draft.
-- `wiki.page { slug | path | link, from?, draft?, version? }` — `title`, `path`, and three
+- `wiki.page { slug | path | link, from?, draft?, version? }` — (`path` may be a
+  [data file's](#data-files)) `title`, `path`, and three
   views of the file: `body` (the page without front matter), `source` (the
   whole file exactly as stored: BOM, front matter, line endings) and
   `front_matter` (the raw block, `---` delimiters included, or `""`). It also
@@ -76,7 +79,9 @@ plugin for storage, with the server authenticating the hop.
   is the page that link leads to when it is written in the page `from` (a path;
   empty for the root), by the rule `broken_link` checks, so a client can open a
   link its own lookup does not find: another language's page, or one whose file
-  name ends in its language. The answer's `path` says which page that is. A page that
+  name ends in its language. The answer's `path` says which page that is; for an
+  address that a [redirect](#redirects) leads out of these pages the whole answer is
+  `{ moved: "#/…" }`, the application's address to go to. A page that
   does not exist is refused with code `NOT_FOUND` (see
   [Missing pages](#missing-pages)).
 - `wiki.save_many { draft?, draft_name?, message, expect_head?, files, deletes? }`
@@ -104,7 +109,8 @@ plugin for storage, with the server authenticating the hop.
   `moved_from`, the page this one was until now, which must be among `deletes`
   and whose review comes along. `saved` then has `reviews: { <path>: { version,
   review, people? } }`, or `review_error` when the pages are saved and their reviews are
-  not (see [Reviews in a save](#reviews-in-a-save)).
+  not (see [Reviews in a save](#reviews-in-a-save)). `path` may be a
+  [data file's](#data-files), sent as `source`.
 - `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
   — the single-file form, answering `{ draft, version, commit }`. Send exactly
   one of `body` or `source`; both or neither is an error.
@@ -143,8 +149,8 @@ plugin for storage, with the server authenticating the hop.
   order, table cells in row order; zero is omitted), plus `code`, `line`,
   `column` and `new`. A page's findings list its front matter first, then its
   links and images in document order. Rules:
-  - `broken_link` (error: the target names no page or file; relative,
-    root-relative, slug, `_index`/`index` folder and percent-encoded forms
+  - `broken_link` (error: the target names no page or file, and no
+    [redirect](#redirects) leads to one; relative, root-relative, slug, `_index`/`index` folder and percent-encoded forms
     resolve, and in a wiki with languages the rules of
     [Languages](#languages); external schemes and code are skipped), `broken_anchor` (error: no
     heading of the target page has that anchor, by glimmer's package `anchors`, which
@@ -507,6 +513,12 @@ plugin for storage, with the server authenticating the hop.
   else the first page's reason.
 - `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
   page, already? }`: the caller takes back their own signature.
+- `wiki.data.read { path | link, from?, draft? }` — `{ path, name, file_id, url,
+  expires_at }` or `{ path, missing: true }`: a short link to a [data file](#data-files),
+  from the default branch or the draft named by `draft`, for a reader who follows a link
+  to it. `link` and `from` are resolved as `wiki.page` resolves them. A GET of `url`, with
+  no credential, answers the bytes until `expires_at`. Any other kind of file is refused.
+  Requires the git backend. Every wiki role may call it.
 - `wiki.image.read { slug, ref, draft? }` — `{ path, file_id, url, expires_at }` or
   `{ path, missing: true }`: a short link to a page image, from the default branch
   or the draft named by `draft`. A GET of `url`, with no credential, answers the
@@ -551,10 +563,47 @@ plugin for storage, with the server authenticating the hop.
   answer's `draft` is the worktree the image landed in, forked off the
   default branch when the request had none; the page save rides it. Images
   are not pages, so nothing reloads. Requires the git backend.
+- `wiki.image.import { slug, ref, url, draft? }` — editors: `wiki.image.save` for a
+  picture of another site, which a page pasted from elsewhere brings along and which
+  a browser may not read. The server gets `url` as anybody would see it, with no
+  cookies, and commits it like an upload of the caller's. `ref` has no extension,
+  since the picture's type is told by its content. The server connects to public
+  addresses only: each connection, also after a redirect, is checked by the numeric
+  address it goes to. What it cannot reach within 15 seconds, what asks for a sign-in
+  and what is no PNG, JPEG, GIF, WebP or BMP up to 25 MiB is `NOT_ALLOWED` with the
+  reason, and nothing is made. For the operator: these requests leave from the host
+  the plugin runs on, at an editor's wish, and use no proxy. There is no setting; a
+  host that must not make them is kept from it by its firewall, and only this
+  handler then fails.
 - `wiki.refresh {}` — rebuild from the backend now.
 - `wiki.reindex {}` → `{ ok, pages }` — send every published page to the search index again, and
   take out what it holds of pages that are gone. For an index that is not what it should be: a
   reload sends only what changed since the plugin started. Publishers.
+
+## Data files
+
+A `.json`, `.yaml`, `.yml`, `.csv` or `.txt` file beside the pages is a data file: a
+table of values, a sample configuration. Pages link to it as to a page, and the link
+check covers it.
+
+- `wiki.tree { data: true }` lists them, `wiki.page { path }` answers one (`source` and
+  `body` are both the whole file, `front_matter` is `""` and `title` is the file's name),
+  `wiki.history { path }` its log and `wiki.data.read` a link to download it.
+- `wiki.save_many` writes, deletes and moves them in the same commit as pages, with the
+  same `base_version`, draft and event. Send `source`, which may be empty and is written
+  as it is: `body`, `remove_front_matter` and `review` are errors, and so is a
+  `moved_from` between a page and a data file. `wiki.save` is for pages only.
+- They have no front matter: a YAML file that starts with `---` is read and written whole.
+- A `.json` file that is not JSON is an error with the code `invalid_json` on that file,
+  at its `line` and `column`. As with a page's errors, a save or publish that causes it
+  is refused, and one that finds it there is not. An empty file is no error.
+- The file's name decides, in any case. A path with a file or folder whose name starts
+  with a dot, or in `static`, `pdf` or `_drafts` at the root, is refused and not listed:
+  those are the repository's. A file over 1 MiB is not saved or opened as text, and one
+  that is not UTF-8 is not opened; both can be downloaded.
+
+The roles are those of pages: who may read pages reads and downloads data files, and who
+may save pages saves them.
 
 ## Images without a grant on Files
 
@@ -607,6 +656,33 @@ caller outside the group), and `wiki.save` / `wiki.save_many` for a `body` or
 `source` with no `base_version` on a page that does not exist. The messages still
 read `wiki: page not found…`. A draft read that fails for another reason (an
 unknown draft, a git failure) has no `NOT_FOUND` code.
+
+## Redirects
+
+A link and an address find a page by its file's path. When none has it, two more things
+are tried, by the link check, `wiki.page {link}` and so by every client:
+
+- **The wiki's redirects**, a file `_redirects` in the content folder, in the form that
+  Netlify, Cloudflare Pages and GitLab Pages read (`internal/validate/redirects.go`):
+
+  ```
+  /old/setup     /guides/setup.md
+  /staff/*       /people/:splat
+  /runbook/*     #/runbooks/:splat
+  ```
+
+  Both sides are percent-encoded addresses from the wiki's root. A `*` ends an address and
+  stands for its rest, `:splat`. A target that starts with `#/` is an address of the
+  application, such as a page of [another repository](#several-repositories). It is what
+  keeps the links of others alive when a page moves, and those of the site a wiki
+  replaces. It is a file of the repository, so it changes with the pages, in a draft too.
+- **The address a site generator gives the page**: lower case, with hyphens for spaces and
+  without the characters Hugo drops, so `/guides/first-steps/` is `guides/First Steps.md`.
+  Two pages with one such address are not chosen between.
+
+A page that exists goes before a redirect, and a redirect never leads to another. The
+check still reports a link that is wrong in letter case alone, or lacks the `/` before a
+path from the root, with the right form to put there; whoever follows it gets the page.
 
 ## The change event
 
@@ -710,7 +786,8 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
 | `wiki.save_page` | `commit`, `drafts`, `versions` |
 | `wiki.apply_addition`, `wiki.apply_additions` | `commit`, `drafts`, `draft_files` |
-| `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
+| `wiki.data.read` | `blobs`; a `link` also `versions` |
+| `wiki.image.read`, `wiki.image.upload`, `wiki.image.save`, `wiki.image.import` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
@@ -1629,7 +1706,10 @@ path, with a `deletion-v1:` fingerprint.
   signatures still count.
 
 The table is readable and writable by the plugin and by `system_admin`, whose
-changes through the API are in the [audit trail](../../audit-trail.md). Until an operator
+changes through the API are in the [audit trail](../../audit-trail.md). That is how
+signatures from an earlier system are brought: rows with that system's own times
+(`created_at` can be given), its name as `auth_method`, and a `fingerprint` with a prefix
+of its own, which matches no text here, so they are a record and never count for a draft. Until an operator
 applies the fragment, `wiki.signatures.state` answers `available: false` with what
 each page needs, and signing, withdrawing and asking are refused with the reason.
 

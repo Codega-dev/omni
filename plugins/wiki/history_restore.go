@@ -40,7 +40,7 @@ func (s *server) historyRestore(ctx context.Context, body []byte) ([]byte, error
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	file, err := resolvePagePath(req.Slug, req.Path)
+	file, err := resolveFilePath(req.Slug, req.Path)
 	if err != nil {
 		return nil, err
 	}

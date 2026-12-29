@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark/util"
 )
 
 // schemeRE matches a URL scheme such as https:, mailto: or icon:.
@@ -31,6 +33,17 @@ func splitTarget(t string) (pathPart, anchor string, hasAnchor bool) {
 	return
 }
 
+// decode reads a link's address as a reader's browser gets it: without the
+// backslashes markdown needs before some characters, as in "scan-\(all\)", and
+// with the percent codes resolved.
+func decode(written string) string {
+	plain := string(util.UnescapePunctuations([]byte(written)))
+	if d, err := url.PathUnescape(plain); err == nil {
+		return d
+	}
+	return plain
+}
+
 // fileSet is what link resolution needs to know about a tree.
 type fileSet interface {
 	has(p string) bool
@@ -41,12 +54,19 @@ type fileSet interface {
 	byName(name string) []string
 	// languages is how the wiki keeps its languages.
 	languages() Languages
+	// byAddress lists the existing pages with this addressKey.
+	byAddress(key string) []string
+	// redirects are the wiki's own, nil for none.
+	redirects() *Redirects
 }
 
 // resolution is where a link target leads.
 type resolution struct {
 	// File is the path of the file the target names ("" when none).
 	File string
+	// Away is the address of the application ("#/...") that a redirect gives for the
+	// target, when File is "".
+	Away string
 	// Fixes are unambiguous replacements for the whole target when File is "".
 	Fixes []Fix
 }
@@ -90,19 +110,18 @@ func candidates(p string) []string {
 // Languages.files.
 //
 // **Requires:** target has a non-empty path part and is not external.
-// **Ensures:** an exact match wins; otherwise File is "" and Fixes lists the
-// unambiguous repairs: a unique case-only correction, or a leading "/" on a
-// multi-segment relative path that only resolves from the root.
+// **Ensures:** an exact match wins, then the wiki's redirects (RedirectsFile).
+// Otherwise Fixes lists the unambiguous repairs: a unique case-only correction, or a
+// leading "/" on a multi-segment relative path that only resolves from the root.
+// Without one, File is the only page whose address is the same as a site generator
+// writes it (addressKey), so "/first-steps/" finds "First Steps.md".
 func resolve(fs fileSet, from, target string) resolution {
 	written, anchor, hasAnchor := splitTarget(target)
 	suffix := ""
 	if hasAnchor {
 		suffix = "#" + anchor
 	}
-	decoded := written
-	if d, err := url.PathUnescape(written); err == nil {
-		decoded = d
-	}
+	decoded := decode(written)
 	p, ok := join(from, decoded)
 	if !ok {
 		return resolution{}
@@ -122,6 +141,25 @@ func resolve(fs fileSet, from, target string) resolution {
 	if file := find(places); file != "" {
 		return resolution{File: file}
 	}
+	for _, at := range places {
+		to := fs.redirects().to(at)
+		if strings.HasPrefix(to, "#/") {
+			return resolution{Away: to}
+		}
+		if to == "" {
+			continue
+		}
+		dest, _, _ := splitTarget(to)
+		if dp, ok := join("", unescaped(dest)); ok {
+			dests := lang.places(from, dp, true)
+			if file := find(dests); file != "" {
+				return resolution{File: file}
+			}
+			if file := byAddress(fs, dests); file != "" {
+				return resolution{File: file}
+			}
+		}
+	}
 	var res resolution
 	// A relative path of several segments that resolves from the root only.
 	if !strings.HasPrefix(written, "/") && strings.Contains(strings.Trim(written, "/"), "/") {
@@ -140,7 +178,24 @@ func resolve(fs fileSet, from, target string) resolution {
 			}
 		}
 	}
+	if len(res.Fixes) == 0 {
+		res.File = byAddress(fs, places)
+	}
 	return res
+}
+
+// byAddress is the page with the address of one of places, the first of them that has
+// any, "" when that one has several.
+func byAddress(fs fileSet, places []string) string {
+	for _, at := range places {
+		if found := fs.byAddress(addressKey(at)); len(found) > 0 {
+			if len(found) == 1 {
+				return found[0]
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // caseFixIn returns written with its segments' case corrected, when exactly

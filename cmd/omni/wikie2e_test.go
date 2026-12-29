@@ -751,9 +751,23 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.signatures.unrequest": {"draft": draft},
 		"wiki.image.upload":         {"name": "x.png", "type": "image/png", "size": 9},
 		"wiki.image.save":           {"draft": draft, "slug": "guides/watch", "ref": "images/x.png", "file_id": w.rita.id},
+		"wiki.image.import":         {"draft": draft, "slug": "guides/watch", "ref": "images/x", "url": "https://example.com/x.png"},
 	}
-	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",
-		"wiki.guide", "wiki.guides", "wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.repos", "wiki.review.comment", "wiki.review.read", "wiki.search",
+	// The rest of an editor's: the refusal comes before the request is read.
+	for _, h := range []string{
+		"wiki.apply_addition", "wiki.apply_additions", "wiki.assist.cancel", "wiki.assist.edit",
+		"wiki.assist.info", "wiki.assist.outline", "wiki.assist.questions", "wiki.assist.save",
+		"wiki.assist.status", "wiki.assist.targets", "wiki.assist.transcribe", "wiki.assist.upload",
+		"wiki.assist.video", "wiki.assist.write", "wiki.autolink", "wiki.check_coverage",
+		"wiki.draft.publish_check", "wiki.draft.revert", "wiki.draft.schedule", "wiki.draft.sync",
+		"wiki.draft.unschedule", "wiki.extract_additions", "wiki.improve", "wiki.logs.read", "wiki.plan_addition",
+		"wiki.reindex", "wiki.save_page", "wiki.translate.cancel", "wiki.translate.status", "wiki.translate",
+		"wiki.translation.confirm", "wiki.translation.guidance", "wiki.translations",
+	} {
+		reader[h] = obj{"draft": draft, "path": path}
+	}
+	may := []string{"wiki.access", "wiki.data.read", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_draft", "wiki.get_history", "wiki.get_page", "wiki.grep",
+		"wiki.guide", "wiki.guides", "wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.list_drafts", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.repos", "wiki.review.comment", "wiki.review.read", "wiki.search",
 		"wiki.search.answer", "wiki.search.feedback", "wiki.search.options", "wiki.search.query",
 		"wiki.sign", "wiki.sign.withdraw", "wiki.signatures.history", "wiki.signatures.state", "wiki.tree", "wiki.validate", "wiki.views.describe"}
 	for _, h := range w.plugin(w.op, "wiki").Handlers {

@@ -116,6 +116,9 @@ func (s *server) checkTrees(ctx context.Context, t draftTrees, overlay map[strin
 	if err := s.checkSigned(ctx, &res, t.tree, overlay); err != nil {
 		return draftCheck{}, err
 	}
+	if err := s.checkData(ctx, &res, t.trunk, t.tree, changed, overlay, removed); err != nil {
+		return draftCheck{}, err
+	}
 	return draftCheck{head: t.changes.Head, trunk: t.changes.Trunk, result: res, legacy: legacy, trees: t}, nil
 }
 

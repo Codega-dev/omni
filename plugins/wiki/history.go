@@ -50,7 +50,7 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	if strings.TrimSpace(req.Slug) == "" && strings.TrimSpace(req.Path) == "" {
 		return nil, fmt.Errorf("wiki: slug is required")
 	}
-	file, err := resolvePagePath(req.Slug, req.Path)
+	file, err := resolveFilePath(req.Slug, req.Path)
 	if err != nil {
 		return nil, err
 	}
