@@ -33,6 +33,9 @@ const (
 	CodeUnprintableCharacter = "unprintable_character"
 	// CodeConflictMarkers is a merge left unfinished in the text (error).
 	CodeConflictMarkers = "conflict_markers"
+	// CodeTranslationDiffers is a translation with other blocks, items, columns,
+	// links or images than the default language's page (warning).
+	CodeTranslationDiffers = "translation_differs"
 )
 
 // Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys),

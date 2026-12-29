@@ -62,7 +62,7 @@ type Listing struct {
 
 // Capabilities declares everything: the git plugin serves it all.
 func (g *GitContentSource) Capabilities() []Capability {
-	return []Capability{CapReader, CapVersions, CapCommit, CapDrafts, CapPublish, CapDraftFiles, CapBlobs}
+	return []Capability{CapReader, CapVersions, CapCommit, CapDrafts, CapPublish, CapDraftFiles, CapBlobs, CapTimes}
 }
 
 var _ interface {
@@ -73,6 +73,7 @@ var _ interface {
 	Publisher
 	DraftFiles
 	Blobs
+	Times
 } = (*GitContentSource)(nil)
 
 // List enumerates all .md files with one git.ls call. Each Version is the
@@ -559,6 +560,7 @@ type logEntry struct {
 	Date    string `json:"date"`
 	Message string `json:"message"`
 	Author  string `json:"author"`
+	Version string `json:"version"`
 }
 
 func (g *GitContentSource) log(ctx context.Context, worktree, path string, limit int) ([]logEntry, error) {

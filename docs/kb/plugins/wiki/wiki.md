@@ -11,11 +11,13 @@ on backend change events (and on `wiki.refresh`), re-downloading only the files
 that actually changed. A draft's pages (`wiki.tree` and `wiki.draft.pages` with a
 draft) are its own listing with the text of every file that is the same as a
 published one taken from memory, so they cost one listing and a read per page
-that differs, at most eight at a time. The plugin owns three tables, `WikiSignatures` for
+that differs, at most eight at a time. The plugin owns four tables, `WikiSignatures` for
 [electronic signatures](#electronic-signatures), `WikiSchedules` for
-[publishing at a set time](#publishing-at-a-set-time) and `WikiSearchFeedback` for
-[what a search lacks](#search-for-a-screen); until an operator applies them,
-those three are unavailable and everything else works. This
+[publishing at a set time](#publishing-at-a-set-time), `WikiSearchFeedback` for
+[what a search lacks](#search-for-a-screen) and `WikiTranslations` for
+[translations](#translations); until an operator applies them, the first three are
+unavailable, what a translation was made from is forgotten with a restart, and
+everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin
 owns presentation (tree derivation, page serving) and reaches another
 plugin for storage, with the server authenticating the hop.
@@ -147,6 +149,11 @@ plugin for storage, with the server authenticating the hop.
     [Languages](#languages); external schemes and code are skipped), `broken_anchor` (error: no
     heading of the target page has that anchor, by glimmer's package `anchors`, which
     the editor, the PDF and search use too) and `empty_link` (warning).
+  - `translation_differs` (warning, anchor kind `file`): a page in another
+    language that is not built as the default language's is: other blocks, or
+    other items, columns, links or images in one. One finding, at the first
+    place. It tells who corrects a translation by hand that something was left
+    out; [wiki.translations](#translations) says which are out of date.
   - `broken_image` (error, anchor kind `image`): an image address that names no
     file of the draft or trunk. It is a file path: relative to the page's own
     folder (a folder page's too), or from the root when it starts with `/`;
@@ -379,6 +386,20 @@ plugin for storage, with the server authenticating the hop.
   default language's page did, by their commits' times; it costs one `git.log` per
   version of a file, and is absent when the history cannot be read. Both are empty for a
   page that belongs to no one language. See [Languages](#languages).
+- `wiki.translations { draft?, changed? }` (editors) — `{ draft, languages: [{ code,
+  name, folder, guidance, has_guidance, pages, missing, stale, failed }], pages: [{ path,
+  translations: { code: { path, state, error? } } }], extra: [{ code, path }], model }`:
+  how the wiki's translations stand, or a draft's. See [Translations](#translations).
+- `wiki.translation.confirm { draft?, paths }` (editors) — `{ confirmed }`: the caller
+  has read these translations and found that they say what their pages say.
+- `wiki.translation.guidance { lang, draft? }` (editors) — `{ draft, path, created }`:
+  add a form for a language's guidance to a draft.
+- `wiki.translate { draft?, pages? | folder? | changed?, languages?, only? }` (editors) —
+  a job: `{ id, draft, by, state, total, done, now, saved, unchanged, failed, review,
+  stopped, message }`. See [Translating](#translating).
+- `wiki.translate.status { job? | draft? }` (editors) — `{ jobs: [job] }`, oldest first;
+  a job is kept for an hour after its end.
+- `wiki.translate.cancel { job }` (editors) — the job.
 - `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
   — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
   page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no
@@ -797,6 +818,85 @@ language and the rest of this section does not apply.
 
 `validate.Languages` is the rule; `broken_link`, `wiki.page {link}` and
 `wiki.get_page` all use it.
+
+## Translations
+
+In a wiki with [languages](#languages) every page of the default language has, in every
+other language, a translation that is one of:
+
+| State | |
+|---|---|
+| `current` | it says what the page says |
+| `stale` | the page has changed since |
+| `missing` | there is none; `path` is where it would go |
+| `failed` | the last try to translate it failed, for the reason in `error`; forgotten an hour later or with a restart |
+
+What a translation was made from is remembered in the table `WikiTranslations`: a
+translation in one version says the same as a page in one version, because the model made
+it from that version, found that the change of the page does not touch it, or because
+somebody said so (`wiki.translation.confirm`). A translation nothing is known about, such
+as one written by hand or before there was a table, goes by the times of the commits: it
+is stale when the page's last one is newer. That is one `git.times` per draft and commit.
+
+`changed: true` lists only what a draft makes stale, for a client to offer before it
+publishes. It holds no publish up. `extra` are pages in another language that translate
+no page of the default language.
+
+### Translating
+
+`wiki.translate` starts a job and answers at once; `wiki.translate.status` tells how it
+goes. Each translation is saved to the draft as soon as it is done, as an edit of the
+person who started the job, with the same checks as any save. Without a draft they go to
+that person's draft "Translations". Publishing is what it always is.
+
+- **What is translated**: `pages` (a page into all languages, a translation again into its
+  own), a `folder` of the default language, what a draft `changed`, or every page;
+  `languages` narrows it, and so does `only`: `missing`, or `stale` for those and the
+  ones that are out of date. Only markdown pages in the default language's folder are.
+- **The model** is asked through the chat plugin
+  (`chat.openai.completions`, model `default`), as the person who started the job. So the
+  operator's choice of a model holds here too, what it costs counts against that person's
+  [quota](../../quotas-and-rate-limits.md), and they need the role `chat_user` beside
+  `wiki_editor`; `model` in `wiki.translations` says whether the caller can. A sign-in
+  lasts about an hour: a job that is longer stops there and says so, and starting it again goes on with the rest.
+- **An update** sends only the parts of a page that changed, with what stands around them.
+  The rest of the translation stays word for word, what people have improved included. That
+  takes the version the translation was made from; where it is not known, the page as it
+  was when the translation was last saved stands for it. When the two do not correspond
+  the whole page is translated again.
+- **The checks**: a translation whose headings, lists, tables, code, links or images are
+  not the page's is sent back to the model once with what was wrong, and is a failure if
+  it still is not right. Nothing broken is saved.
+- **What a person should look at**, such as a paragraph left in the source language or a
+  term the guidance wants otherwise, is a comment on the translation in the draft's
+  [review](#comments-and-suggested-edits), beginning with "Translation check:", and in the
+  job's `review`. Translating the page again replaces those nobody has answered.
+- **Images** that a page has in its own language's folder are copied beside the
+  translation when it has none there.
+- **At once** a server has 8 pages at the model, and one job per draft; the next one waits.
+- **Cancelling** stops the questions that are out and saves nothing more. What was saved
+  stays in the draft.
+- **A restart** ends the jobs that run, for they run with a person's sign-in. What they
+  saved stays, and the same request again goes on with what is left.
+
+### Guidance for the translator
+
+`glossary_<code>.md` in a language's folder (`de/glossary_de.md`) tells the model how to
+translate into it, in prose, and is no page to translate itself.
+`wiki.translation.guidance` makes one to fill in. The checks read some of it too:
+
+- under a heading with "preferred terms", a table of term, translation and notes: where
+  the page has the term, the translation must have its translation;
+- under a heading with "never use", a table of form, replacement and notes: a form with a
+  replacement is replaced, one without is reported; between slashes it is a regular
+  expression;
+- `register: formal` or `register: informal`, alone on a line, or a sentence that asks for
+  the formal one;
+- `italics: keep`: words in italics are names and stay as they are;
+- `Do not translate product names: Tideline, Quay`.
+
+A new language is one more folder in `WIKI_LANGUAGE_FOLDERS`, which the operator sets;
+the guidance can be its first file.
 
 ## Guide files
 
@@ -1484,17 +1584,19 @@ version being upgraded from:
 | `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments`, `wiki.review.read`, `wiki.draft.publish` |
 | `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
 | `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details`, `wiki.draft.rename` |
+| `git.times` | nothing; a translation nothing is remembered of is then never called stale |
 | `read users` | `wiki.sign` (the signer's name and address come from their account), saving a suggestion made by someone else, and [the names](#the-names-of-people) in answers |
 | `read files`, `write files`, `read folders`, `write folders` | the images of pages and `wiki.pdf` |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
 | `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
-The fragment with `WikiSignatures` and `WikiSchedules` is approved separately (`POST /schema/apply`, see
+The fragment with `WikiSignatures`, `WikiSchedules`, `WikiSearchFeedback` and `WikiTranslations` is approved separately (`POST /schema/apply`, see
 [Plugin-owned schema](../../plugin-schema.md)), which also grants the plugin its own
 tables and channel. Until then the plugin reports `needs-schema`. A deployment that
 applied an earlier fragment applies this one again for
 [`wiki.changed`](#the-change-event), and re-enables the module per group for the
-roles' subscription. The signature and review handlers reach
+roles' subscription, and for [`WikiTranslations`](#translations), without which the
+plugin forgets with every restart what its translations were made from. The signature and review handlers reach
 a group's readers and editors when the module is next enabled for it.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by

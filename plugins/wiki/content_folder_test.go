@@ -211,6 +211,13 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.search.query", editor, map[string]any{"mode": "title", "query": "ferry", "exclude": []string{"guides/tides.md"}}, []string{`"path":"guides/ferry.md"`}, ""},
 		{"wiki.search.answer", editor, map[string]any{"question": "When is high water?"}, nil, "WIKI_SEARCH_REPO_ID"},
 		{"wiki.search.feedback", editor, map[string]any{"query": "tides", "comment": "Nothing."}, nil, ""},
+		// These need a second language: TestContentFolder_Translations.
+		{"wiki.translations", editor, nil, nil, "one language"},
+		{"wiki.translate", editor, nil, nil, "cannot translate"},
+		{"wiki.translate.status", editor, nil, []string{`"jobs":[]`}, ""},
+		{"wiki.translate.cancel", editor, map[string]any{"job": "x"}, nil, "no such translation"},
+		{"wiki.translation.confirm", editor, map[string]any{"paths": []string{"guides/tides.md"}}, nil, "one language"},
+		{"wiki.translation.guidance", editor, map[string]any{"lang": "de"}, nil, "one language"},
 	}
 
 	handlers := map[string]plugin.HandleFunc{"wiki.find_pages": s.findPagesTool, "wiki.get_page": s.getPageTool, "wiki.search": s.searchTool}

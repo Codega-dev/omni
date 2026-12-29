@@ -5,10 +5,11 @@
 //
 // Pages are kept in memory: fully built on startup, then reloaded incrementally
 // on backend change events (and on wiki.refresh), re-downloading only the files
-// that actually changed. The plugin owns three tables (wiki.dsl): WikiSignatures,
-// which it only ever adds rows to, WikiSchedules, the drafts to publish at a set
-// time, and WikiSearchFeedback. Until an operator applies them signing, scheduling
-// and feedback are unavailable and everything else works.
+// that actually changed. The plugin owns four tables (wiki.dsl): WikiSignatures and
+// WikiTranslations, which it only ever adds rows to, WikiSchedules, the drafts to publish
+// at a set time, and WikiSearchFeedback. Until an operator applies them signing, scheduling
+// and feedback are unavailable, what translations were made from is forgotten with a
+// restart, and everything else works.
 //
 // Handlers:
 //
@@ -16,6 +17,12 @@
 //	                                                  hidden pages are left out unless include_hidden or draft; lang picks a language,
 //	                                                  the default without it; files: the folders as they are, every language
 //	wiki.languages      { slug | path, draft? }       -> { path, lang, languages: [{code, path, older?}] }: the languages a page is in
+//	wiki.translations   { draft?, changed? }          -> { draft, languages, pages: [{path, translations: {code: {path, state, error?}}}], extra, model } (editors)
+//	wiki.translation.confirm  { draft?, paths }       -> { confirmed } (editors): these translations say what their pages say
+//	wiki.translation.guidance { lang, draft? }        -> { draft, path, created } (editors): a form for a language's guidance
+//	wiki.translate      { draft?, pages? | folder? | changed?, languages?, only? } -> a job (editors); it saves to the draft as it goes
+//	wiki.translate.status { job? | draft? }           -> { jobs: [job] } (editors)
+//	wiki.translate.cancel { job }                     -> the job (editors)
 //	wiki.page           { slug | path, draft?, version? } -> { title, body, path, source, front_matter, version, head, owner, doc_version, hidden }
 //	wiki.meta_schema    {}                            -> { fields: [MetaField], groups_in_use: [group] }
 //	wiki.refresh        {}                            -> { ok: true }
@@ -163,6 +170,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni/plugin"
+	"example.com/omni/plugin/ask"
 )
 
 //go:embed wiki.dsl
@@ -357,6 +365,11 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 		srv.signs.scope = cfg.SignScope
 		srv.signs.repo = signRepo(cfg)
 		srv.schedules = gqlSchedules{client: p.Client, repo: cfg.Name}
+		model, err := ask.New(p.Client)
+		if err != nil {
+			log.Fatalf("wiki plugin: %v", err)
+		}
+		srv.translations.model, srv.translations.store = model, gqlTranslations{client: p.Client}
 	}
 
 	log.Printf("wiki plugin: loading pages ...")
@@ -385,6 +398,12 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.tree", s.tree},
 		{"wiki.page", s.page},
 		{"wiki.languages", s.languages},
+		{"wiki.translations", s.translationsHandler},
+		{"wiki.translation.confirm", s.translationConfirm},
+		{"wiki.translation.guidance", s.guidanceStart},
+		{"wiki.translate", s.translateHandler},
+		{"wiki.translate.status", s.translateStatus},
+		{"wiki.translate.cancel", s.translateCancel},
 		{"wiki.refresh", s.refresh},
 		{"wiki.meta_schema", s.metaSchema},
 		{"wiki.save", s.save},

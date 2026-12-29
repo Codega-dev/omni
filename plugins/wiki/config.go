@@ -336,8 +336,8 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_GROUP_ID":     cfg.GroupID,
 		"WIKI_GIT_REPO":     cfg.GitRepo,
 		"WIKI_REPOSITORIES": cfg.RepositoriesList,
-		"WIKI_NOTIFY":           map[bool]string{true: "on", false: "off"}[cfg.Notify],
-		"WIKI_MAIL_NAME":        cfg.MailName,
-		"WIKI_APP_URL":          cfg.AppURL,
+		"WIKI_NOTIFY":       map[bool]string{true: "on", false: "off"}[cfg.Notify],
+		"WIKI_MAIL_NAME":    cfg.MailName,
+		"WIKI_APP_URL":      cfg.AppURL,
 	}
 }

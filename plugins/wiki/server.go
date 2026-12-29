@@ -87,6 +87,9 @@ type server struct {
 	// notices mails about drafts (notify.go).
 	notices notices
 
+	// translations is what translating needs and remembers (translations.go).
+	translations translating
+
 	// val answers wiki.validate and wiki.inbound and validates every save and
 	// publish; it indexes links per tree commit. Nil on a store without
 	// drafts, which cannot save.

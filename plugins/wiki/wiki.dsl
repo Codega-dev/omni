@@ -53,6 +53,23 @@ table WikiSearchFeedback {
   @timestamps
 }
 
+# Which version of a page a translation was made from, or found to say the same as.
+# The plugin only ever inserts. Without the table everything about translations still
+# works, and how old one is goes by the times of its and the page's commits.
+table WikiTranslations {
+  id             uuid  pk  default(gen_random_uuid())
+  repo           text  default('') filter "The repository's configured name; empty when the plugin has none"
+  path           text  filter             "The translation, relative to the wiki's root"
+  version        text  filter             "The version of the translation (its git blob id)"
+  source_path    text                     "The page it translates"
+  source_version text                     "The version of that page it says the same as"
+  how            enum(translated, confirmed) "Whether a model translated it, or somebody looked at both and found them alike"
+  user_id        uuid  ?                  "users.id of the person who asked for the one or did the other"
+
+  @unique(repo, path, version, source_version)
+  @timestamps
+}
+
 # Fired when what the wiki answers has changed: the published pages, or a
 # draft's pages or details. The payload is {draft, head?, paths?} and never any
 # page's text. Every wiki role is granted its subscription (roles.txt).

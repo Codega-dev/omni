@@ -27,9 +27,9 @@ type noticeServer struct {
 	people fakePeople
 	// may lists the handlers each user may invoke; a disabled account is in
 	// neither people's query answer nor may.
-	may      map[string][]string
+	may map[string][]string
 	// group is the one the people of may hold their roles in, "" for everywhere.
-	group string
+	group    string
 	disabled map[string]bool
 	// old answers as a server without canPerform's user argument does.
 	old bool

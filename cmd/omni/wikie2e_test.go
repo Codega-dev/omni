@@ -244,7 +244,8 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "restart", w.testRestart)
 	o.run(t, "signing", w.testSigning)
 	o.run(t, "search", w.testSearch)
-	o.run(t, "languages and guides", w.testLanguages) // the last: the wiki is another one after it
+	o.run(t, "languages and guides", w.testLanguages) // the wiki is another one after it
+	o.run(t, "translating", w.testTranslating)        // the last: it has a chat plugin after it
 }
 
 func (w *world) testAccess(t *testing.T) {

@@ -19,7 +19,9 @@ import (
 //     leads to, with a fix when one heading is the obvious meant one;
 //   - unprintable_character (warning): a character of the page's text no
 //     bundled font can draw, which prints as an empty box.
-//   - conflict_markers (error): the lines git leaves where it could not merge.
+//   - conflict_markers (error): the lines git leaves where it could not merge;
+//   - translation_differs (warning): a translation built otherwise than the
+//     default language's page (translationFinding).
 //
 // External targets and links inside code are not checked. A character inside
 // code is not checked either.
@@ -48,6 +50,9 @@ func (v *View) Findings(p string) []Finding {
 	body = append(body, v.imageFindings(p, pg)...)
 	body = append(body, printableFindings(pg)...)
 	body = append(body, conflictFindings(pg)...)
+	if f, ok := v.translationFinding(p, pg); ok {
+		body = append(body, f)
+	}
 	sort.SliceStable(body, func(i, j int) bool {
 		if body[i].Line != body[j].Line {
 			return body[i].Line < body[j].Line

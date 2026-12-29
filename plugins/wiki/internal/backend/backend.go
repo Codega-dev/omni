@@ -47,6 +47,7 @@ const (
 	CapPublish    Capability = "publish"     // Publisher
 	CapDraftFiles Capability = "draft_files" // DraftFiles
 	CapBlobs      Capability = "blobs"       // Blobs
+	CapTimes      Capability = "times"       // Times
 )
 
 // Store is a file store the wiki reads pages from, plus the list of what else
@@ -103,6 +104,17 @@ type Versions interface {
 	// Changed is when the file at path last changed in worktree: the time of its
 	// latest commit, zero for a file no commit has.
 	Changed(ctx context.Context, worktree, path string) (time.Time, error)
+}
+
+// Times knows of all files at once what Versions.Changed knows of one.
+type Times interface {
+	// ChangedAll is when each file of worktree last changed, by path. Files deleted
+	// since may be in it.
+	ChangedAll(ctx context.Context, worktree string) (map[string]time.Time, error)
+
+	// VersionAt is the version the file at path had at a time: the one its newest
+	// commit up to then left, "" where there is none.
+	VersionAt(ctx context.Context, worktree, path string, at time.Time) (string, error)
 }
 
 // Committer writes to a store.

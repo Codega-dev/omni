@@ -715,6 +715,8 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 	}
 	// What a reader says about a search, in a table of its own (search_feedback.go).
 	const searchFeedback = "`mutation($input: WikiSearchFeedbackCreateInput!) { createWikiSearchFeedback(input: $input) { id } }`"
+	// What the wiki remembers of its translations is a table of its own (WikiTranslations).
+	const translationInsert = "`mutation($input: WikiTranslationsCreateInput!) { createWikiTranslations(input: $input) { id } }`"
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
 	mutations := 0
@@ -743,6 +745,9 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 						return true
 					}
 					if path == "search_feedback.go" && lit.Value == searchFeedback {
+						return true
+					}
+					if path == "translation_store.go" && lit.Value == translationInsert {
 						return true
 					}
 					mutations++

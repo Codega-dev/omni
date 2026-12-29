@@ -21,6 +21,7 @@ invoke handler:git.drafts.meta.read
 invoke handler:git.drafts.meta.write
 invoke handler:git.worktrees.delete
 invoke handler:git.log
+invoke handler:git.times
 invoke handler:search.repo.register
 invoke handler:search.index
 invoke handler:search.delete

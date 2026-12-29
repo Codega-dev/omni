@@ -24,6 +24,9 @@
 # A role counts for the repositories of the group it is held in and of the groups
 # under it (WIKI_REPOSITORIES); wiki.repos lists those a person may read.
 #
+# Translating is an editor's (wiki.translate and the handlers beside it). The model is
+# asked as the person, so they also need chat_user of the chat plugin.
+#
 # No role has a grant on files, by design: wiki.image.read answers a short link
 # and wiki.image.upload takes one image for wiki.image.save.
 #
@@ -79,6 +82,12 @@ invoke wiki.access
 invoke wiki.repos
 invoke wiki.page
 invoke wiki.languages
+invoke wiki.translations
+invoke wiki.translation.confirm
+invoke wiki.translation.guidance
+invoke wiki.translate
+invoke wiki.translate.status
+invoke wiki.translate.cancel
 invoke wiki.pdf
 invoke wiki.pdf.outline
 invoke wiki.meta_schema
