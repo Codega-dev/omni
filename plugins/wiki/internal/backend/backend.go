@@ -94,8 +94,10 @@ type Versions interface {
 	// client gets the base of a three-way merge.
 	ReadVersion(ctx context.Context, version string) ([]byte, error)
 
-	// History returns a path's commits with per-commit diffs, newest
-	// first. worktree scopes the read to a draft; limit caps the entries.
+	// History returns the versions a path has had, newest first, with their
+	// diffs: a published draft is one, however many saves it had. worktree scopes
+	// the read to a draft; limit caps the entries, at most 100, and when the last
+	// one has a Before there are older ones.
 	History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error)
 
 	// Changed is when the file at path last changed in worktree: the time of its
@@ -167,13 +169,20 @@ type Blobs interface {
 	Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error)
 }
 
-// HistoryEntry is one commit with its diff.
+// HistoryEntry is one version of a file with its diff.
 type HistoryEntry struct {
-	Sha     string
-	Date    string
-	Message string
-	Author  string // the author's name as the commit has it
-	Diff    string
+	Sha     string `json:"sha"`
+	Date    string `json:"date"`
+	Message string `json:"message"`
+	// Author is the name of who made the commit, for a published draft who
+	// published it, and Authors are those who changed the file in it.
+	Author  string   `json:"author"`
+	Authors []string `json:"authors"`
+	// Version is the file's version (BlobVersion) from this commit on, "" when it
+	// deleted the file; Before is the one until then, "" when the file is new.
+	Version string `json:"version"`
+	Before  string `json:"before"`
+	Diff    string `json:"diff"`
 }
 
 // Commit op kinds.

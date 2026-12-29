@@ -83,7 +83,7 @@ func TestRoles_Templates(t *testing.T) {
 			t.Errorf("wiki_publisher lacks %s", h)
 		}
 	}
-	for _, h := range append(slices.Clone(publisherHandlers), "wiki.save", "wiki.save_many", "wiki.review.write", "wiki.draft.discard", "wiki.draft.assign", "wiki.draft.create") {
+	for _, h := range append(slices.Clone(publisherHandlers), "wiki.save", "wiki.save_many", "wiki.review.write", "wiki.draft.discard", "wiki.draft.assign", "wiki.draft.rename", "wiki.people", "wiki.draft.create") {
 		if roles["wiki_reader"][h] {
 			t.Errorf("wiki_reader holds %s", h)
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -25,7 +26,8 @@ import (
 // A draft's details live on the git plugin's details branch, outside the
 // draft's tree, so none of them can reach trunk on publish:
 //   - draft.json: {schema, id, creator, created, assignee, name}, written by
-//     the git plugin when the draft is made; wiki.draft.assign rewrites it;
+//     the git plugin when the draft is made; wiki.draft.assign and
+//     wiki.draft.rename rewrite it;
 //   - comments.jsonl: one {at, author, text} per line, only ever appended to
 //     (the git plugin's append is made under its lock, so two people
 //     commenting at once never lose one);
@@ -47,8 +49,9 @@ const (
 	// maxMetaAttempts bounds every read-modify-write of the details branch
 	// that is retried when a concurrent writer moves it.
 	maxMetaAttempts = 5
-	// maxAssignAttempts is a stale assignment's tries: the first and one retry.
-	maxAssignAttempts = 2
+	// maxDetailAttempts is the tries of a change to draft.json that is stale:
+	// the first and one retry.
+	maxDetailAttempts = 2
 )
 
 // draftCommentsPath is the legacy comments file inside a draft worktree. It
@@ -117,6 +120,9 @@ type draftRow struct {
 	// Review counts the comments and suggestions on the draft's pages. Nil (JSON
 	// null) when they could not be read.
 	Review *rowReview `json:"review"`
+	// Schedule is when the draft is to be published, or why it was not; absent
+	// without one.
+	Schedule *scheduleOut `json:"schedule,omitempty"`
 }
 
 // rowSigns is a draft's signatures in wiki.drafts.list.
@@ -205,6 +211,7 @@ func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 	for i := range rows {
 		rows[i].Review = s.reviewOf(ctx, listed[i])
 	}
+	s.addSchedules(ctx, rows)
 	s.nameRows(ctx, rows)
 	s.pruneChecks(live)
 	return json.Marshal(struct {
@@ -416,6 +423,11 @@ func (s *server) pruneChecks(live map[string]bool) {
 type changeOut struct {
 	Path   string `json:"path"`
 	Status string `json:"status"`
+	// Version is the file's version in the draft, "" for one it deletes.
+	// OldVersion is the one the draft started from, "" for one it adds.
+	// wiki.page reads the text of either.
+	Version    string `json:"version"`
+	OldVersion string `json:"old_version"`
 }
 
 // draftDetailsOut is wiki.draft.details' answer: the row plus what a draft's
@@ -425,16 +437,19 @@ type changeOut struct {
 // line), for views that show it in a single label.
 type draftDetailsOut struct {
 	draftRow
-	Comments     []namedComment        `json:"comments"`
-	CommentsText string                `json:"comments_text"`
-	Changes      []changeOut           `json:"changes"`
-	Diagnostics  []validate.FileResult `json:"diagnostics"`
+	Comments     []namedComment `json:"comments"`
+	CommentsText string         `json:"comments_text"`
+	Changes      []changeOut    `json:"changes"`
+	// ReviewPages are the pages with open comments or pending suggestions.
+	ReviewPages []reviewPage          `json:"review_pages"`
+	Diagnostics []validate.FileResult `json:"diagnostics"`
 }
 
 // draftDetails is wiki.draft.details.
 //
 // Request: { draft }. Answer: the draft's row (see draftsList), plus
-// comments, comments_text, changes ([{path, status}], A, M or D) and
+// comments, comments_text, changes ([{path, status, version, old_version}],
+// A, M or D), review_pages ([{path, comments_open, suggestions}]) and
 // diagnostics (the files of the scope-draft validation, as wiki.validate
 // answers them). The check is run now, never from the cache, because the
 // diagnostics are wanted; its count then warms the cache for the list.
@@ -465,13 +480,13 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 	if info == nil {
 		return nil, fmt.Errorf("wiki: unknown draft %q", draft)
 	}
-	out := draftDetailsOut{draftRow: baseRow(*info), Changes: []changeOut{}, Diagnostics: []validate.FileResult{}}
+	out := draftDetailsOut{draftRow: baseRow(*info), Changes: []changeOut{}, ReviewPages: []reviewPage{}, Diagnostics: []validate.FileResult{}}
 	if ch, err := s.changes(ctx, draft); err != nil {
 		out.Error = fmt.Sprintf("changes: %v", err)
 	} else {
 		out.Head, out.Pages = ch.Head, pagesOf(ch)
 		for _, f := range visibleChanges(ch) {
-			out.Changes = append(out.Changes, changeOut{Path: f.Path, Status: f.Status})
+			out.Changes = append(out.Changes, changeOut{Path: f.Path, Status: f.Status, Version: f.Version, OldVersion: f.OldVersion})
 		}
 		chk, err := s.checkDraft(ctx, draft, nil, nil)
 		var c checkedDraft
@@ -490,7 +505,14 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 			}
 		}
 	}
-	out.Review = s.reviewOf(ctx, *info)
+	if out.Review = s.reviewOf(ctx, *info); out.Review != nil && info.MetaVersion != "" {
+		out.ReviewPages = s.openOn(draft)
+	}
+	if row, err := s.scheduleOf(ctx, draft); err != nil {
+		log.Print(err)
+	} else {
+		out.Schedule = s.scheduleOutOf(ctx, row, out.Head)
+	}
 	lines, err := s.readComments(ctx, draft)
 	if err != nil {
 		return nil, err
@@ -515,11 +537,15 @@ func namedComments(names map[string]string, lines []commentLine) []namedComment 
 	return out
 }
 
-// commentsText renders a thread as one line per comment.
+// mentionLink is a person mentioned in a comment, in the form omni's ticket
+// comments have it: [@Name](user:<id>).
+var mentionLink = regexp.MustCompile(`\[(@[^\]\n]*)\]\(user:[0-9A-Fa-f-]{36}\)`)
+
+// commentsText renders a thread as one line per comment, a mention as the name.
 func commentsText(cs []namedComment) string {
 	var b strings.Builder
 	for _, c := range cs {
-		fmt.Fprintf(&b, "%s (%s): %s\n", c.AuthorName, c.At, c.Text)
+		fmt.Fprintf(&b, "%s (%s): %s\n", c.AuthorName, c.At, mentionLink.ReplaceAllString(c.Text, "$1"))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -527,10 +553,7 @@ func commentsText(cs []namedComment) string {
 // draftAssign is wiki.draft.assign.
 //
 // Request: { draft, assignee } (an email, or "" to unassign). Answer: { ok:
-// true }. It is a compare-and-swap put of draft.json against the details
-// version it read, so a concurrent change to the details is never overwritten
-// blind; a stale put reads again and tries once more (maxAssignAttempts), then
-// is an error. Every other field of draft.json, known or not, is kept.
+// true }. See setDetail.
 //
 // **Requires:** draft existing; assignee without a line break, at most 254
 // bytes; the git backend.
@@ -555,35 +578,50 @@ func (s *server) draftAssign(ctx context.Context, body []byte) ([]byte, error) {
 	if _, err := s.draftFiles(); err != nil {
 		return nil, err
 	}
-	for attempt := 1; attempt <= maxAssignAttempts; attempt++ {
+	if err := s.setDetail(ctx, draft, "assignee", assignee); err != nil {
+		return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
+	}
+	return []byte(`{"ok":true}`), nil
+}
+
+// setDetail sets one field of a draft's draft.json and announces the draft. It
+// is a compare-and-swap put against the details version it read, so a
+// concurrent change to the details is never overwritten blind; a stale put
+// reads again and tries once more (maxDetailAttempts), then is an error. Every
+// other field, known or not, is kept.
+//
+// **On error:** an unknown draft, details that moved twice, or a draft.json
+// that is not JSON.
+func (s *server) setDetail(ctx context.Context, draft, field, value string) error {
+	for attempt := 1; attempt <= maxDetailAttempts; attempt++ {
 		st, err := s.readMeta(ctx, draft, draftFile)
 		if err != nil {
-			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
+			return err
 		}
 		doc := map[string]any{}
 		if raw, ok := st.Files[draftFile]; ok {
 			if err := json.Unmarshal(raw, &doc); err != nil {
-				return nil, fmt.Errorf("wiki: assign draft %s: %s is not JSON: %w", draft, draftFile, err)
+				return fmt.Errorf("%s is not JSON: %w", draftFile, err)
 			}
 		} else {
 			doc["schema"], doc["id"] = 1, draft
 		}
-		doc["assignee"] = assignee
+		doc[field] = value
 		raw, err := json.Marshal(doc)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		base := st.Version
 		res, err := s.writeMeta(ctx, draft, &base, []backend.MetaOp{{Op: backend.MetaPut, Name: draftFile, Content: raw}})
 		if err != nil {
-			return nil, fmt.Errorf("wiki: assign draft %s: %w", draft, err)
+			return err
 		}
 		if res.Status == backend.MetaWritten {
 			s.announce(draft, "", nil)
-			return []byte(`{"ok":true}`), nil
+			return nil
 		}
 	}
-	return nil, fmt.Errorf("wiki: assign draft %s: its details changed twice while assigning; try again", draft)
+	return errors.New("its details changed twice meanwhile; try again")
 }
 
 // draftCreate is wiki.draft.create.

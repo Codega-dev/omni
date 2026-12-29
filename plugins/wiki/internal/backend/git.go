@@ -578,36 +578,13 @@ func (g *GitContentSource) Changed(ctx context.Context, worktree, path string) (
 	return time.Parse(time.RFC3339, logged[0].Date)
 }
 
-// History returns path's commits with per-commit diffs via git.log and
-// git.show, newest first.
+// History implements Versions with one git.log.
 func (g *GitContentSource) History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error) {
-	if limit <= 0 || limit > 25 {
-		limit = 25
+	var out struct {
+		History []HistoryEntry `json:"history"`
 	}
-	logged, err := g.log(ctx, worktree, path, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]HistoryEntry, 0, len(logged))
-	for _, c := range logged {
-		var shown struct {
-			Diff string `json:"diff"`
-		}
-		diff := ""
-		if err := g.call(ctx, "git.show", map[string]any{
-			"worktree": worktree,
-			"sha":      c.Sha,
-			"path":     path,
-		}, &shown); err != nil {
-			// A commit whose diff fails still reports its metadata; the
-			// panel shows the message with an empty diff.
-			log.Printf("wikigit: show %s %s: %v", c.Sha, path, err)
-		} else {
-			diff = shown.Diff
-		}
-		out = append(out, HistoryEntry{Sha: c.Sha, Date: c.Date, Message: c.Message, Author: c.Author, Diff: diff})
-	}
-	return out, nil
+	err := g.call(ctx, "git.log", map[string]any{"worktree": worktree, "path": path, "limit": limit, "versions": true}, &out)
+	return out.History, err
 }
 
 // authorOf derives commit authorship from the server-vouched identity on

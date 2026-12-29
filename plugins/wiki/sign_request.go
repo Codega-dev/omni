@@ -291,6 +291,7 @@ func (s *server) emailSigners(ctx context.Context, d *draftSigns, to []string, b
 			defer func() { <-slots }()
 			out[i] = signEmail{Email: addr, Status: emailSent}
 			subject, text := signMail(d, addr, name, by)
+			text += s.notices.linkLine(d.draft)
 			err := errors.New("email is not set up")
 			if s.signs.mail != nil {
 				err = s.signs.mail.Send(ctx, addr, subject, text)

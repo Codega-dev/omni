@@ -102,6 +102,9 @@ type accounts interface {
 	// People are the accounts with these ids or these email addresses, looked up
 	// at once. One that nobody has is left out.
 	People(ctx context.Context, ids, emails []string) ([]account, error)
+	// Search is the people who can sign in and whose name or email address
+	// holds query, by name, at most limit from offset on. Any of them for "".
+	Search(ctx context.Context, query string, limit, offset int) ([]account, error)
 }
 
 // mailer sends one plain-text email to one person.
@@ -162,6 +165,8 @@ const (
 	signAccountDoc = `query($id: ID!) { usersByID(id: $id) { id email name kind } }`
 
 	signPeopleDoc = `query($ids: [UUID!]!, $emails: [String!]!) { users(filter: {_or: [{id: {_in: $ids}}, {email: {_in: $emails}}]}) { id email name } }`
+
+	signSearchDoc = `query($like: String!, $limit: Int!, $offset: Int!) { users(filter: {disabled: {_eq: false}, kind: {_eq: human}, _or: [{name: {_ilike: $like}}, {email: {_ilike: $like}}]}, orderBy: [{field: NAME, direction: ASC}, {field: EMAIL, direction: ASC}], limit: $limit, offset: $offset) { id email name } }`
 )
 
 // signPageRows is how many rows one read asks for.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"
@@ -108,7 +109,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 	s := g.s
 	pdfs := &fakePDFs{ids: map[string]string{}, data: map[string][]byte{}, stores: map[string]int{}}
 	png := png1x1(t)
-	s.pdfs = pdfs
+	s.pdfs, s.schedules, s.graph = pdfs, &fakeSchedules{}, &fakeGrants{}
 	files := &fakeFiles{metas: map[string]fileMeta{"up": {groupID: "g1", size: int64(len(png)), confirmed: true}}, data: map[string][]byte{"up": png}}
 	s.files = files
 	s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {
@@ -169,6 +170,8 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.drafts.list", editor, nil, []string{`"guides/tides.md"`}, ""},
 		{"wiki.draft.details", editor, draft(nil), []string{`"path":"guides/tides.md"`}, ""},
 		{"wiki.draft.assign", editor, draft(map[string]any{"assignee": "ana@example.com"}), nil, ""},
+		{"wiki.draft.rename", editor, draft(map[string]any{"name": "Spring tides"}), []string{`"name":"Spring tides"`}, ""},
+		{"wiki.people", editor, map[string]any{"query": "ana"}, []string{"Ana Example"}, ""},
 		{"wiki.draft.comment", editor, draft(map[string]any{"comment": "Ready"}), nil, ""},
 		{"wiki.draft.comments", editor, draft(nil), []string{"Ready"}, ""},
 		{"wiki.review.write", editor, draft(map[string]any{"path": "guides/tides.md", "review": review}), []string{"How high?"}, ""},
@@ -182,10 +185,19 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.sign.withdraw", in(ana), draft(map[string]any{"page": "guides/ferry.md"}), []string{`"page":"guides/ferry.md"`}, ""},
 		{"wiki.sign", in(ana), nil, []string{`"status":"signed"`}, ""},
 		{"wiki.sign", in(ben), nil, []string{`"status":"signed"`}, ""},
+		{"wiki.draft.publish_check", editor, draft(nil), []string{`"draft":"sop"`}, ""},
+		{"wiki.draft.sync", editor, draft(nil), nil, ""},
+		{"wiki.draft.schedule", editor, draft(map[string]any{"publish_at": time.Now().Add(time.Hour)}), []string{`"status":"scheduled"`}, ""},
+		{"wiki.draft.unschedule", editor, draft(nil), nil, ""},
 		{"wiki.draft.publish", editor, draft(map[string]any{"statuses": true}), []string{`"status":"published"`}, ""},
 		{"wiki.history", editor, map[string]any{"slug": "guides/ferry"}, []string{`diff --git a/guides/ferry.md b/guides/ferry.md`, `"name":"2025-03-04_v1.9_imported.pdf"`, `"source":"published"`, `"author":"seed"`}, ""},
+		{"wiki.history.restore", editor, map[string]any{"slug": "guides/tides", "version": base("guides/tides.md")}, []string{`"status":"saved"`, `"guides/tides.md":"`}, ""},
 		{"wiki.signatures.history", editor, map[string]any{"path": "guides/ferry.md"}, []string{anaMail}, ""},
 		{"wiki.draft.create", editor, map[string]any{"name": "spare"}, []string{`"id":"spare"`}, ""},
+		{"wiki.save_many", editor, map[string]any{"draft": "spare", "message": "Guides", "files": []any{
+			map[string]any{"path": "guides/_index.md", "source": page("All guides", ""), "base_version": base("guides/_index.md")},
+		}}, []string{`"status":"saved"`}, ""},
+		{"wiki.draft.revert", editor, map[string]any{"draft": "spare", "paths": []string{"guides/_index.md"}}, nil, ""},
 		{"wiki.signatures.unrequest", editor, map[string]any{"draft": "spare"}, nil, ""},
 		{"wiki.draft.discard", editor, map[string]any{"draft": "spare"}, nil, ""},
 		{"wiki.draft.create", editor, map[string]any{"name": "spare"}, nil, ""},

@@ -64,3 +64,24 @@ channel wiki.repo.* "Fired when a repository of a group changes; subscribers re-
 channel doc.wiki_repo.* "Co-editing session of one page of a draft in a repository of a group" {
   access scoped
 }
+
+# Drafts waiting to be published at a set time. A row is gone once the draft is
+# published, the schedule is cancelled, or the draft has changed. Only the plugin
+# writes here: whoever could, could publish in another person's name.
+table WikiSchedules {
+  id               uuid        pk  default(gen_random_uuid())
+  repo             text        default('') filter "The repository's name; empty for the first"
+  draft            text        filter           "The draft"
+  head             text                         "The draft commit that was scheduled; a draft changed since is not published"
+  publish_at       timestamptz sort             "When to publish"
+  message          text        default('')      "What the publish is to say"
+  minor_correction bool        default(false)   "Publish with the signatures the published pages have"
+  user_id          uuid                         "users.id of the person who scheduled it, who must still be allowed to publish at that time"
+  email            text        default('')      "Their address at the time"
+  state            enum(waiting, failed) default('waiting') "failed: the time came and it was not published"
+  attempts         int         default(0)       "How often publishing broke off"
+  last_error       text        default('')      "Why it was not published"
+
+  @unique(repo, draft)
+  @timestamps
+}

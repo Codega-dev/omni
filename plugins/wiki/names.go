@@ -19,6 +19,7 @@ import (
 //
 // **invariant:** a handler names only people its answer already holds, by user id
 // or email, and tells their display name and nothing else of their account.
+// wiki.people (people.go) alone does more, and no reader holds it.
 // **invariant:** names are a courtesy. A lookup that fails is logged, and the
 // answer goes out without them.
 

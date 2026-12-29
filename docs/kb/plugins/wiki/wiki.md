@@ -11,9 +11,10 @@ on backend change events (and on `wiki.refresh`), re-downloading only the files
 that actually changed. A draft's pages (`wiki.tree` and `wiki.draft.pages` with a
 draft) are its own listing with the text of every file that is the same as a
 published one taken from memory, so they cost one listing and a read per page
-that differs, at most eight at a time. The plugin owns one table, `WikiSignatures`, for
-[electronic signatures](#electronic-signatures); until an operator applies it,
-signing is unavailable and everything else works. This
+that differs, at most eight at a time. The plugin owns two tables, `WikiSignatures` for
+[electronic signatures](#electronic-signatures) and `WikiSchedules` for
+[publishing at a set time](#publishing-at-a-set-time); until an operator applies them,
+those two are unavailable and everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin
 owns presentation (tree derivation, page serving) and reaches another
 plugin for storage, with the server authenticating the hop.
@@ -170,6 +171,9 @@ plugin for storage, with the server authenticating the hop.
     or the `\`): a tag no page shows, and a paragraph that ends in a `\`. They are the
     editor's own format rules, for files that come by git; a client whose editor runs
     them leaves these out.
+  - `conflict_markers` (error, anchor kind `file`): lines git leaves where it could not
+    merge (`<<<<<<<`, `=======`, `>>>>>>>`), outside code. The anchor's `target` is the
+    whole block.
   - Front matter, when the plugin holds a schema (it does: the same fields
     `wiki.meta_schema` serves). Anchor kind `key` with the schema's defined
     key, or `file` (no key) for invalid YAML. Only defined keys are checked;
@@ -214,10 +218,28 @@ plugin for storage, with the server authenticating the hop.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.
-- `wiki.history { slug | path, draft? }` — `{ history: [{ sha, date, message, author,
-  diff }], archived }`: a page's log, newest first, in the draft when `draft` is set.
-  `author` is the name the commit has for whoever made the change (`""` from an older
-  git plugin). `archived` lists the PDFs the archive holds of the page.
+- `wiki.history { slug | path, draft?, limit? }` — `{ history: [{ sha, date, message,
+  author, authors, version, before, diff, doc_version, pdf }], more, archived }`: the
+  versions a page has had, newest first, in the draft when `draft` is set.
+  - A publish is **one** version, with the message it was published with, however many
+    saves the draft had: `author` is who published it and `authors` are those who wrote
+    it. In a draft its own saves come first, one by one. `limit` is 25 unless it is
+    sent, at most 100; `more` says that there are older ones.
+  - `version` is the file's version from then on: `wiki.page { version }` opens it and
+    `wiki.history.restore` puts it back. It is `""` where the page was deleted, as
+    `before`, the version until then, is where it was new.
+  - `doc_version` is the `version` of the front matter then, and `pdf` the name of that
+    version's PDF in the archive: the one made from that very text, else one of the same
+    `doc_version`. Both are `""` when there is none, and for a page that has neither a
+    version now nor a PDF in the archive.
+  - `archived` lists all the PDFs the archive holds of the page.
+- `wiki.history.restore { slug | path, version, draft? }` — `wiki.save_many`'s answer, or
+  `{ status: "unchanged", draft }` when the page is like that already (editors). The page
+  as it was at `version` is saved to the draft, or to a new one named after it. A page that
+  is gone comes back. Unlike a save, it goes through **with the errors that text has**, such
+  as a link to a page that has moved since: `counts` has them, and the publish gate holds
+  them. The page keeps the [`signed:` key](#the-signed-block) it has now, because nobody
+  has approved this change.
 - `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, creator_name,
   assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
@@ -244,7 +266,11 @@ plugin for storage, with the server authenticating the hop.
   in one query for all the drafts listed.
 - `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
   author, author_name, text}]`, oldest first), `comments_text` (the thread as one text
-  block with those names, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
+  block with those names, for views; a mention, `[@Name](user:<id>)` in `text` as in a
+  ticket's comments, is just the name there), `changes` (`[{path, status, version, old_version}]`, `A`, `M` or `D`, with the
+  file's version in the draft and the one the draft started from, whose texts
+  `wiki.page { path, version, draft }` answers), `review_pages` (`[{path,
+  comments_open, suggestions, unreadable?}]`, the pages `review` counts) and
   `diagnostics` (the files of the scope-`draft` check, as `wiki.validate`
   answers them). The check runs fresh, never from the cache. When the draft
   cannot be read or checked, `errors` is `null` and `error` says why.
@@ -252,6 +278,16 @@ plugin for storage, with the server authenticating the hop.
   unassigns. It rewrites `draft.json` on the details branch, checked against
   the details version it read; if the details moved meanwhile it reads again
   and tries once more, then answers an error.
+- `wiki.draft.rename { draft, name }` — `{ ok: true, name }`. Only the name people see
+  changes, in `draft.json` as with `wiki.draft.assign`: the draft's id stays, and with
+  it every link, open editor, comment, signature and request. Refused are a name
+  without a letter or digit, one longer than 100 characters or with a line break, and
+  one another draft goes by.
+- `wiki.people { query? }` — `{ people: [{ id, name, email }] }`, by name, at most 50:
+  who a draft can be assigned to or a comment can mention, whose name or address holds
+  `query`. They are the people who may read this repository's pages (`canPerform` with
+  `user`, and with the repository's group); it tells of nobody else on the server.
+  Editors hold it and readers do not.
 - `wiki.draft.create { name }` — `{ id, name }`: an empty draft, made by a
   `git.commit` with `allow_empty` carrying the caller, so they are recorded as
   its creator (and can discard it) before anything is saved.
@@ -305,6 +341,31 @@ plugin for storage, with the server authenticating the hop.
   did not land is an error. On every refusal the draft is kept and the published
   pages unchanged; the gate may have merged the published changes into the draft,
   or written `signed:` keys there.
+- `wiki.draft.publish_check { draft }` — what to know before publishing: `{ draft,
+  head, trunk, behind, new_errors, suggestions, unsigned, minor_correction,
+  comments_open, stale_translations: [{path, lang, lang_name, of}], schedule?,
+  can_schedule }`. `new_errors`, `suggestions` and `unsigned` are what
+  `wiki.draft.publish` would refuse now; `minor_correction` says whether publishing
+  with it would pass the unsigned pages. `comments_open` threads go with the draft, and
+  `stale_translations` are the pages in other languages that stay as they are although
+  the draft changes the page they translate; neither stops anything. `behind`:
+  something was published since the draft began, which publishing merges first, so it
+  may still refuse for more. Writes nothing.
+- `wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction? }` —
+  publishers only: publish the draft at a set time; see
+  [Publishing at a set time](#publishing-at-a-set-time).
+- `wiki.draft.unschedule { draft }` — editors: `{ ok: true, cancelled }`. It also clears
+  a failed schedule away.
+- `wiki.draft.sync { draft, head?, trunk?, choices? }` — editors: bring what was
+  published since into the draft, as one merge commit; see
+  [Bringing in published changes](#bringing-in-published-changes).
+- `wiki.draft.revert { draft, paths, head? }` — editors: take the draft's changes to
+  those files back, in one commit: `{ status: "reverted", draft, head, versions }`, or
+  `moved` (`head`) when `head` was sent and is not the draft's commit. A changed or
+  deleted file is again as it was published when the draft began or last took published
+  changes in, so it is none of the draft's changes any more; one the draft added is
+  gone. A page that comes back has its comments again. Not validated: an error that
+  comes back stops the publish. A path the draft does not change is an error.
 - `wiki.draft.discard { draft }` — `{ ok: true }`: discard a draft the caller
   created (the `creator` the git plugin recorded in the draft's details,
   matched to the caller's email, case-insensitively). Another person's draft,
@@ -516,7 +577,10 @@ handlers answer the new state, and not when the operation failed.
 | `wiki.save` / `wiki.save_many` saved | the draft | the files of the save |
 | `wiki.image.save` wrote an image | the draft | the image |
 | `wiki.review.comment`, `wiki.review.write` changed something | the draft | the page, and the one it was moved from |
-| `wiki.draft.create`, `wiki.draft.discard`, `wiki.draft.discard_any`, `wiki.draft.comment`, `wiki.draft.assign` | the draft | none |
+| `wiki.draft.create`, `wiki.draft.discard`, `wiki.draft.discard_any`, `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename` | the draft | none |
+| `wiki.draft.sync` merged | the draft | none |
+| `wiki.draft.schedule`, `wiki.draft.unschedule`, or a schedule that was cancelled or failed | the draft | none |
+| `wiki.draft.revert` took changes back | the draft | the files |
 | `wiki.draft.publish` landed (after the event for the published pages) | the draft, which is usually gone | none |
 | A publish committed to the draft (trunk merged in, `signed:` keys, PDFs, legacy comments moved), even if it was then refused | the draft | when known |
 
@@ -586,16 +650,19 @@ draft read (`draft` set) also needs `drafts`.
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
 | `wiki.history` | `versions` |
+| `wiki.history.restore` | `commit`, `versions`, `drafts` |
 | `wiki.validate`, `wiki.inbound`, `wiki.problems` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
 | `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
-| `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign` | `draft_files` |
+| `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename` | `draft_files` |
 | `wiki.review.read`, `wiki.review.comment`, `wiki.review.write` | `draft_files`, `drafts`; a `review_version` also `versions` |
 | `wiki.drafts.list`, `wiki.draft.details` | `drafts`, `draft_files`, `versions` |
 | `wiki.draft.publish` | `publish`, `drafts`, `draft_files`, `commit`, `versions` |
+| `wiki.draft.publish_check`, `wiki.draft.schedule`, `wiki.draft.unschedule` | as `wiki.draft.publish` |
+| `wiki.draft.sync`, `wiki.draft.revert` | `commit`, `drafts`, `draft_files`, `versions` |
 | `wiki.signatures.state`, `wiki.signatures.request`, `wiki.signatures.unrequest`, `wiki.sign`, `wiki.sign.withdraw` | `drafts`, `draft_files`, `versions` |
 | `wiki.signatures.history` | `publish` |
 | `wiki.can_publish` | nothing: it answers for the caller's grant, not the store |
@@ -966,6 +1033,92 @@ its own process until the draft is gone. A draft kept because its
 made on it meanwhile stops the publish that would delete it. A draft landed with the
 git plugin's own `git.publish` is not checked.
 
+## Publishing at a set time
+
+`wiki.draft.schedule` has the plugin publish a draft at `publish_at` (RFC 3339, from a
+minute to 90 days ahead), in place of an earlier schedule. It refuses, as data, what no
+time will mend: `invalid` and `unresolved` as `wiki.draft.publish` answers them, and
+`moved` when `head` was sent and is not the draft's commit. Signatures are looked at when
+the time comes, so people may sign until then. `scheduled` answers `schedule: {publish_at,
+by, by_name, message?, minor_correction?, state, error?}`, which `wiki.drafts.list`,
+`wiki.draft.details` and `wiki.draft.publish_check` also give for a draft that has one.
+
+- **invariant:** what is published is what was scheduled. A schedule belongs to one
+  commit of the draft; any save, image or revert after it cancels the schedule, and a
+  comment on the draft says so. The commits a publish makes itself, and a
+  [sync](#bringing-in-published-changes) that left nothing to settle, take it along.
+- **invariant:** it is published in the name of the person who scheduled it and with
+  what they may do **then**: the plugin asks the server whether they may still publish
+  ([Work done later](../../plugins.md)). Somebody who lost the role, or whose account is
+  disabled or gone, publishes nothing.
+- When the time comes it runs the same gate as `wiki.draft.publish`. A refusal ends the
+  schedule as `failed`, with the reason in `error` and in a comment on the draft. A
+  failure of the machinery (git or the network) is tried three times first.
+- The plugin looks every 30 seconds and after a restart, so a draft whose time passed
+  while it was down is published when it is back.
+
+The schedules are in the table `WikiSchedules`, one row per draft, and not in the draft's
+details in the repository: whoever can push there could then have a draft published in
+somebody else's name. Until an operator applies the fragment, `can_schedule` is false
+and scheduling is refused with the reason.
+
+## Bringing in published changes
+
+`wiki.draft.sync` merges the published pages into a draft, which publishing does by
+itself unless both changed the same text. git merges what it can. For a page it
+cannot, `plugins/wiki/internal/merge` does: the draft keeps its text, and the
+published text of each clash becomes a [suggested edit](#comments-and-suggested-edits)
+by "The published page", which people accept or decline like any other. Until then the
+draft [cannot be published](#publishing-with-suggestions), so nothing published is
+undone unseen.
+
+The answer is always data:
+
+- `synced` (`head`, `trunk`, `suggestions: [{path, count, published}]`): merged;
+  the listed pages have clashes to settle.
+- `up_to_date`: the draft has everything published.
+- `conflict` (`head`, `trunk`, `choices: [{path, kind, key?, draft, published,
+  draft_version?, published_version?}]`): what cannot be a suggestion. `kind` is
+  `setting` (a front-matter key both changed; the whole front matter without `key`),
+  `text` (a clash in a table or a code block) or `file` (one side deleted it, or it is
+  no page). Nothing was written. Send the same request again with `head`, `trunk` and
+  `choices: [{path, kind, key?, take}]`, `take` being `draft` or `published`. Choices
+  made about other commits are not used; the answer is then a new `conflict`.
+- `unresolved` (`suggestions`, `message`): clashes of an earlier sync still wait.
+  Merging again would lose what they are about.
+- `moved` (`head`): a save landed meanwhile. Nothing was written.
+
+- **invariant:** the suggestions are in the draft's details before the merge is
+  committed, so no merge exists whose clashes nobody can see.
+- A merged draft may have errors neither side had, such as a link to a page the other
+  deleted. They stop the publish, not the sync.
+- What counts as published is what the git plugin last pulled.
+
+## Mail about drafts
+
+The plugin mails people through `comms.send`, after the request it is about and never
+failing it; a mail that cannot be sent is logged and not tried again. Each person gets a
+mail of their own, with a link to the draft when `WIKI_APP_URL` is set.
+
+| Event | Who is mailed |
+|---|---|
+| `wiki.draft.assign` gives the draft to somebody who did not have it | them |
+| `wiki.draft.comment`, or a new comment thread on a page's text (`wiki.review.*`, or saved with the page); replies mail nobody | the owners of the pages the draft changes, its creator, and those mentioned |
+| `wiki.save` or `wiki.save_many` on a draft signatures were asked for | those it now waits for who were never mailed, or have signed since they were |
+| a scheduled publish happens (`publishNotice`) | the signers of the draft's pages and its creator |
+
+A recipient is always an account: a user id, or an address or a name that names one. A name
+two accounts share names neither. Mentions are those picked from a list
+(`[@Name](user:<id>)`), `@address` and `@name`, the part of an address before its `@`.
+Assignment and comment mail goes only to people who may invoke `wiki.save`, publish mail to
+those who may invoke `wiki.page` (`canPerform` with `user`), so no text a user writes can
+send mail outside the wiki's people. The caller is not mailed about their own act.
+
+`WIKI_NOTIFY = on` sends all of the above; it is off by default. Asking for signatures
+mails either way.
+`WIKI_MAIL_NAME` is what the mail calls the wiki, its title when empty. In a repository of
+a group only people whose role reaches that group are mailed, and links lead into it.
+
 ## Electronic signatures
 
 A page whose front matter names signers (`signatures:`, alias `approvers:`) has to
@@ -1241,14 +1394,17 @@ syncs the group's roles to the current file (memberships are never touched).
   may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
   text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that
   name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
-- `wiki_editor` saves drafts, uploads images, creates and assigns drafts, suggests edits and settles
-  suggestions (`wiki.review.write`), asks for signatures
+- `wiki_editor` saves drafts, restores earlier versions into them, uploads images, creates and assigns drafts, suggests edits and settles
+  suggestions (`wiki.review.write`), brings published changes into a draft
+  (`wiki.draft.sync`), takes changes back (`wiki.draft.revert`), asks what stands in
+  the way of a publish (`wiki.draft.publish_check`), cancels a scheduled one
+  (`wiki.draft.unschedule`), asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
-- `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
+- `wiki_publisher` (`invoke wiki.*`) also publishes, now or at a set time, discards anyone's draft
   and answers `wiki.can_publish`. The plugin's configuration is not part of `wiki.*`: it
   is that of every repository ([Plugins](../../plugins.md)).
 
-**Day one, every editor also publishes.** `wiki_editor` carries the three
+**Day one, every editor also publishes.** `wiki_editor` carries the four
 publisher handlers in a block marked `editors-also-publish`, so publishing
 never stops when this version ships, before anyone holds `wiki_publisher`:
 
@@ -1277,25 +1433,27 @@ version being upgraded from:
 | `git.commit` | every save |
 | `git.publish`, `git.changes` | `wiki.draft.publish`, and `wiki.validate` with scope `draft` |
 | `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments`, `wiki.review.read`, `wiki.draft.publish` |
-| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
-| `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
+| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
+| `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details`, `wiki.draft.rename` |
 | `read users` | `wiki.sign` (the signer's name and address come from their account), saving a suggestion made by someone else, and [the names](#the-names-of-people) in answers |
 | `read files`, `write files`, `read folders`, `write folders` | the images of pages and `wiki.pdf` |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
 | `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
-The `WikiSignatures` fragment is approved separately (`POST /schema/apply`, see
+The fragment with `WikiSignatures` and `WikiSchedules` is approved separately (`POST /schema/apply`, see
 [Plugin-owned schema](../../plugin-schema.md)), which also grants the plugin its own
-table and channel. Until then the plugin reports `needs-schema`. A deployment that
+tables and channel. Until then the plugin reports `needs-schema`. A deployment that
 applied an earlier fragment applies this one again for
 [`wiki.changed`](#the-change-event), and re-enables the module per group for the
 roles' subscription. The signature and review handlers reach
 a group's readers and editors when the module is next enabled for it.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by
-`git.commit`), so that grant is gone from the manifest. Upgrade the git plugin
+`git.commit`), nor `git.show` (`git.log` answers the diffs), so those grants are gone
+from the manifest. Upgrade the git plugin
 first: `wiki.draft.create` sends `allow_empty`, which an older git plugin
-refuses.
+refuses, and `wiki.history` asks for versions, which an older one leaves out, so that
+no version of a page opens or comes back.
 
 A server whose approved manifest still lists `git.readdir` is missing all of
 them, so the whole wiki is down until the request is approved. Upgrade the git

@@ -11,10 +11,10 @@
 # and a signer need not be an editor. Readers comment on a page's text
 # (wiki.review.comment); only editors hold wiki.review.write, which changes
 # suggested edits too. Editors save drafts, assign them, ask for
-# signatures and discard their own; publishers also publish and discard
-# anyone's draft.
+# signatures, cancel a scheduled publish and discard their own; publishers also
+# publish, now or at a set time, and discard anyone's draft.
 #
-# The publisher handlers (wiki.draft.publish, wiki.draft.discard_any,
+# The publisher handlers (wiki.draft.publish, wiki.draft.schedule, wiki.draft.discard_any,
 # wiki.can_publish) are publisher-only by design. Day-one decision: every
 # editor also publishes, so publishing never stops when this ships. The
 # block marked below grants editors exactly the publisher handlers; to
@@ -92,11 +92,18 @@ invoke wiki.views.describe
 invoke wiki.refresh
 invoke wiki.save
 invoke wiki.save_many
+invoke wiki.history.restore
 invoke wiki.page_path
 invoke wiki.drafts.list
 invoke wiki.draft.details
 invoke wiki.draft.assign
+invoke wiki.draft.rename
+invoke wiki.people
 invoke wiki.draft.create
+invoke wiki.draft.sync
+invoke wiki.draft.revert
+invoke wiki.draft.publish_check
+invoke wiki.draft.unschedule
 invoke wiki.draft.discard
 invoke wiki.signatures.state
 invoke wiki.signatures.history
@@ -112,6 +119,7 @@ invoke wiki.get_page
 invoke wiki.search
 # BEGIN editors-also-publish (day-one decision; delete to narrow)
 invoke wiki.draft.publish
+invoke wiki.draft.schedule
 invoke wiki.draft.discard_any
 invoke wiki.can_publish
 # END editors-also-publish

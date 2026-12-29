@@ -709,6 +709,10 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 		"`mutation($input: RequestUploadFilesInput!, $ttl: Int) { requestUploadFiles(input: $input, expiresIn: $ttl) { id presignedURL method headers { name value } } }`": true,
 		"`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`":                                                                                                      true,
 	}
+	// The scheduled publishes are a table of their own, with rows that go.
+	schedules := map[string]bool{
+		"`" + scheduleCreateDoc + "`": true, "`" + scheduleUpdateDoc + "`": true, "`" + scheduleDeleteDoc + "`": true,
+	}
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
 	mutations := 0
@@ -731,6 +735,9 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 				}
 				if mutation.MatchString(lit.Value) {
 					if path == "files.go" && (lit.Value == stagingDelete || filesStores[lit.Value]) {
+						return true
+					}
+					if path == "schedule_store.go" && schedules[lit.Value] {
 						return true
 					}
 					mutations++

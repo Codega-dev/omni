@@ -5,9 +5,10 @@
 //
 // Pages are kept in memory: fully built on startup, then reloaded incrementally
 // on backend change events (and on wiki.refresh), re-downloading only the files
-// that actually changed. The plugin owns one table, WikiSignatures (wiki.dsl),
-// which it only ever adds rows to. Until an operator applies it signing is
-// unavailable and everything else works.
+// that actually changed. The plugin owns two tables (wiki.dsl): WikiSignatures,
+// which it only ever adds rows to, and WikiSchedules, the drafts to publish at a
+// set time. Until an operator applies them signing and scheduling are unavailable
+// and everything else works.
 //
 // Handlers:
 //
@@ -38,13 +39,15 @@
 //	                                                     url reads it for 5 minutes, with no grant on Files; the PDF is in the .wiki-pdf
 //	                                                     folder of the group, by default the caller's; exclude needs a guide with partial: true
 //	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
-//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error?}] }
+//	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, schedule?, error?}] }
 //	                                                     creator_name, assignee_name: the display name, else what creator, assignee hold;
 //	                                                     signatures: {needed, waiting, people, any_of?}; review: {comments_open, suggestions, unreadable?}; errors is the publish gate's count of new errors, cached per (head, trunk);
 //	                                                     a draft that fails to check still lists, with error; mine keeps the
 //	                                                     caller's own and assigned drafts
-//	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status}], diagnostics }
+//	wiki.draft.details  { draft }                     -> the row, plus { comments, comments_text, changes: [{path, status, version, old_version}], review_pages, diagnostics }
 //	wiki.draft.assign   { draft, assignee }           -> { ok: true }; "" unassigns; retries once if the details moved
+//	wiki.draft.rename   { draft, name }               -> { ok: true, name }; the id, and so every link to the draft, stays
+//	wiki.people         { query? }                    -> { people: [{ id, name, email }] }: who a draft can be assigned to, or a comment mention
 //	wiki.draft.create   { name }                      -> { id, name }; the caller is recorded as the draft's creator
 //	wiki.draft.publish  { draft, message?, statuses?, minor_correction? } -> { ok: true, status: "published", commit, unrecorded?, message? }
 //	                                                     (publishers only); validated and its signatures checked at the
@@ -52,6 +55,12 @@
 //	                                                     with statuses: true refusals are
 //	                                                     { status: unresolved | invalid | unsigned | moved | trunk_moved | conflict, ... },
 //	                                                     otherwise errors; the draft is kept on every refusal
+//	wiki.draft.publish_check { draft }                -> { head, trunk, behind, new_errors, suggestions, comments_open, unsigned, minor_correction, stale_translations, schedule?, can_schedule }:
+//	                                                     what a publish would refuse now, and what else to know; writes nothing
+//	wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction? } -> { status: scheduled | invalid | unresolved | moved, ... } (publishers only)
+//	wiki.draft.unschedule { draft }                   -> { ok: true, cancelled } (editors)
+//	wiki.draft.sync     { draft, head?, trunk?, choices? } -> { status: synced | up_to_date | conflict | unresolved | moved, ... } (editors)
+//	wiki.draft.revert   { draft, paths, head? }       -> { status: reverted | moved, head, versions } (editors): paths as they were published
 //	wiki.draft.discard  { draft }                     -> { ok: true }; only the draft's creator (else NOT_ALLOWED)
 //	wiki.draft.discard_any { draft }                  -> { ok: true } (publishers only): anyone's draft
 //	wiki.can_publish    {}                            -> { publisher: true } (publishers only; a refusal means "not a publisher")
@@ -76,7 +85,9 @@
 //	wiki.sign           { draft, title, pages: [{path, fingerprint}] } -> { status: signed | changed | not_required | not_requested |
 //	                                                     undetermined, head, pages }; needs a fresh sign-in; all pages or none
 //	wiki.sign.withdraw  { draft, page, reason? }      -> { status: "withdrawn" }; the caller's own signature only
-//	wiki.history        { slug | path, draft? }              -> { history: [{sha, date, message, diff}], archived: [{name, date, version, source}] }
+//	wiki.history        { slug | path, draft?, limit? }      -> { history: [{sha, date, message, author, authors, version, before, diff, doc_version, pdf}], more,
+//	                                                     archived: [{name, date, version, source}] }; each publish is one version
+//	wiki.history.restore { slug | path, version, draft? }    -> wiki.save_many's answer, or { status: "unchanged", draft } (editors)
 //	wiki.find_pages     { query, k? }                        -> text listing of matching pages (title then slug), /<slug> links
 //	wiki.get_page       { slug | path }                      -> text page: # title, Page link, body
 //	wiki.search         { query, k?, mode? }                 -> text hits over the wiki repo, run as the caller, ending with the search plugin's ## Sources
@@ -282,6 +293,12 @@ func main() {
 		}
 	}()
 
+	for _, r := range repos.list {
+		if r.srv.schedules != nil {
+			go r.srv.runSchedules(ctx)
+		}
+	}
+
 	log.Printf("wiki plugin: connecting to %s", creds.Endpoint)
 	if err := p.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("wiki plugin: %v", err)
@@ -315,6 +332,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 	srv.graph = p.Client
 	// wiki.changed tells clients to read again; see events.go.
 	srv.publish = publishFor(p, cfg)
+	srv.notices.configure(cfg)
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
 		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)), validate.WithPolicy(cfg.Content.policy()))
@@ -329,6 +347,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 		}
 		srv.signs.scope = cfg.SignScope
 		srv.signs.repo = signRepo(cfg)
+		srv.schedules = gqlSchedules{client: p.Client, repo: cfg.Name}
 	}
 
 	log.Printf("wiki plugin: loading pages ...")
@@ -349,7 +368,10 @@ type namedHandler struct {
 // handlers is every handler the plugin registers. roles.txt names them, and
 // roles_test.go checks every one is granted to a role and publisherHandlers
 // only to publishers (and, for now, editors).
-func (s *server) handlers() []namedHandler {
+func (s *server) handlers() []namedHandler { return s.withNotices(s.plainHandlers()) }
+
+// plainHandlers is every handler, without the mail that follows some.
+func (s *server) plainHandlers() []namedHandler {
 	return []namedHandler{
 		{"wiki.tree", s.tree},
 		{"wiki.page", s.page},
@@ -370,8 +392,15 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.drafts.list", s.draftsList},
 		{"wiki.draft.details", s.draftDetails},
 		{"wiki.draft.assign", s.draftAssign},
+		{"wiki.draft.rename", s.draftRename},
+		{"wiki.people", s.people},
 		{"wiki.draft.create", s.draftCreate},
 		{"wiki.draft.publish", s.draftPublish},
+		{"wiki.draft.publish_check", s.draftPublishCheck},
+		{"wiki.draft.schedule", s.draftSchedule},
+		{"wiki.draft.unschedule", s.draftUnschedule},
+		{"wiki.draft.sync", s.draftSync},
+		{"wiki.draft.revert", s.draftRevert},
 		{"wiki.draft.discard", s.draftDiscard},
 		{"wiki.draft.discard_any", s.draftDiscardAny},
 		{"wiki.can_publish", s.canPublish},
@@ -389,6 +418,7 @@ func (s *server) handlers() []namedHandler {
 		{"wiki.sign", s.signPages},
 		{"wiki.sign.withdraw", s.signWithdraw},
 		{"wiki.history", s.history},
+		{"wiki.history.restore", s.historyRestore},
 		{"wiki.views.describe", viewsDescribe},
 	}
 }

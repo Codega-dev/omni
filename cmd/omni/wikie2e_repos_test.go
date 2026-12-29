@@ -130,6 +130,21 @@ func TestWikiE2ERepos(t *testing.T) {
 				t.Errorf("the draft is among the drafts of %q: %v", repo, got)
 			}
 		}
+		// Nobody of one repository is told of the people of the other alone.
+		for p, want := range map[*person][]string{pat: {pat.email, rita.email}, yara: {boss.email, rita.email, yara.email}} {
+			repo := map[*person]string{yara: "yard"}[p]
+			var found struct{ People []struct{ Email string } }
+			p.must(t, "wiki.people", at(repo, obj{"query": "@example.test"}), &found)
+			var got []string
+			for _, f := range found.People {
+				if f.Email != o.op.email {
+					got = append(got, f.Email)
+				}
+			}
+			if slices.Sort(got); !slices.Equal(got, want) {
+				t.Errorf("%s is told of %v, want %v", p.email, got, want)
+			}
+		}
 		var out e2ePublished
 		if boss.must(t, "wiki.draft.publish", at("yard", obj{"draft": draft.ID, "statuses": true}), &out); out.Status != "published" {
 			t.Fatalf("%+v", out)

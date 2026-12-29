@@ -51,7 +51,8 @@ type server struct {
 	callerBearer func(ctx context.Context) string
 
 	// graph is omni's GraphQL API for what is asked as the caller
-	// (wiki.access). main sets p.Client. Nil makes wiki.access an error.
+	// (wiki.access), and about who scheduled a publish. main sets p.Client. Nil
+	// makes wiki.access an error.
 	graph graphClient
 
 	// gitAt opens a store bound to a draft's worktree for draft-aware reads
@@ -83,6 +84,8 @@ type server struct {
 	scope sign.Scope
 	// changed remembers when files last changed (languages.go).
 	changed changedTimes
+	// notices mails about drafts (notify.go).
+	notices notices
 
 	// val answers wiki.validate and wiki.inbound and validates every save and
 	// publish; it indexes links per tree commit. Nil on a store without
@@ -99,6 +102,9 @@ type server struct {
 
 	// signs is what the signature handlers need besides the repository.
 	signs signing
+
+	// schedules keeps the scheduled publishes; nil on a store without drafts.
+	schedules scheduleStore
 
 	// publish emits an ephemeral event (see events.go). main sets p.Publish;
 	// nil publishes nothing.
@@ -643,61 +649,6 @@ func commentAuthor(ctx context.Context) string {
 		return id.UserID
 	}
 	return "anonymous"
-}
-
-// history answers a page's commit log with per-commit diffs, newest
-// first. The page is named by slug or path. Draft scopes the read to a draft
-// worktree.
-func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
-	var req struct {
-		Slug  string `json:"slug"`
-		Path  string `json:"path"`
-		Draft string `json:"draft"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.Slug) == "" && strings.TrimSpace(req.Path) == "" {
-		return nil, fmt.Errorf("wiki: slug is required")
-	}
-	path, err := resolvePagePath(req.Slug, req.Path)
-	if err != nil {
-		return nil, err
-	}
-	draft := strings.TrimSpace(req.Draft)
-	store, err := s.historySource(ctx, path, draft)
-	if err != nil {
-		return nil, err
-	}
-	versions, err := capable[backend.Versions](store, backend.CapVersions)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := versions.History(ctx, draft, path, 25)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: history %s: %w", path, err)
-	}
-	type row struct {
-		Sha     string `json:"sha"`
-		Date    string `json:"date"`
-		Message string `json:"message"`
-		Author  string `json:"author"`
-		Diff    string `json:"diff"`
-	}
-	rows := make([]row, 0, len(entries))
-	for _, e := range entries {
-		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Author: e.Author, Diff: e.Diff})
-	}
-	snap, err := s.pdfSnapshotOf(ctx, "") // the archive is the published branch's
-	if err != nil {
-		return nil, fmt.Errorf("wiki: the page archive: %w", err)
-	}
-	return json.Marshal(struct {
-		History []row `json:"history"`
-		// Archived are the PDFs the page archive holds of the page, oldest
-		// first: what was published, and never changed since.
-		Archived []archivedPDF `json:"archived"`
-	}{rows, archivedIn(snap.versions, s.archiveFolder(path))})
 }
 
 // historySource finds the store that reads path's log: the served tree on

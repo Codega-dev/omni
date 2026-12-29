@@ -42,7 +42,17 @@ func wikiMergedSchema(t *testing.T) (core, fragment string) {
 // constants ending in Doc) and the JSON names of signRow's fields.
 func wikiSignSource(t *testing.T) (text string, docs map[string]string, rowFields []string) {
 	t.Helper()
-	path := filepath.Join(wikiPluginDir, "sign_store.go")
+	text, docs, rowFields = wikiSource(t, "sign_store.go", "signRow")
+	if len(docs) < 4 || len(rowFields) < 20 {
+		t.Fatalf("found %d documents and %d row fields in sign_store.go", len(docs), len(rowFields))
+	}
+	return text, docs, rowFields
+}
+
+// wikiSource is wikiSignSource for a file of the plugin and the row type in it.
+func wikiSource(t *testing.T, file, rowType string) (text string, docs map[string]string, rowFields []string) {
+	t.Helper()
+	path := filepath.Join(wikiPluginDir, file)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +77,7 @@ func wikiSignSource(t *testing.T) (text string, docs map[string]string, rowField
 			}
 		case *ast.TypeSpec:
 			st, ok := n.Type.(*ast.StructType)
-			if !ok || n.Name.Name != "signRow" {
+			if !ok || n.Name.Name != rowType {
 				return true
 			}
 			for _, fd := range st.Fields.List {
@@ -78,9 +88,6 @@ func wikiSignSource(t *testing.T) (text string, docs map[string]string, rowField
 		}
 		return true
 	})
-	if len(docs) < 4 || len(rowFields) < 20 {
-		t.Fatalf("found %d documents and %d row fields in %s", len(docs), len(rowFields), path)
-	}
 	return string(raw), docs, rowFields
 }
 

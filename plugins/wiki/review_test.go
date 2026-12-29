@@ -746,7 +746,8 @@ func TestDraftsList_Review(t *testing.T) {
 		t.Errorf("after a change: %+v, %d reads", r, reads())
 	}
 	var det draftDetailsOut
-	if err := call(as(cam), g.s.draftDetails, map[string]any{"draft": "d"}, &det); err != nil || det.Review == nil || *det.Review != (rowReview{CommentsOpen: 1, Suggestions: 1}) {
+	if err := call(as(cam), g.s.draftDetails, map[string]any{"draft": "d"}, &det); err != nil || det.Review == nil || *det.Review != (rowReview{CommentsOpen: 1, Suggestions: 1}) ||
+		len(det.ReviewPages) != 1 || det.ReviewPages[0].rowReview != *det.Review || det.ReviewPages[0].Path == "" {
 		t.Errorf("details: %v %+v", err, det.Review)
 	}
 	// One that cannot be read is counted as that; reading nothing is null.

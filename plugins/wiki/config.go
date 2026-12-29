@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"path"
 	"strings"
 
@@ -89,6 +90,10 @@ type Config struct {
 	// Repositories are the others, and RepositoriesList what WIKI_REPOSITORIES says.
 	Repositories     []Config
 	RepositoriesList string
+	// Notify is whether people are mailed about drafts (notify.go); MailName
+	// is what such mail calls the wiki and AppURL its web address, for links.
+	Notify           bool
+	MailName, AppURL string
 }
 
 // loadWikiConfig reads the config file and applies dev defaults. A non-empty
@@ -134,6 +139,10 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if err != nil {
 		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_CONTENT_DIR: %v", err)
 	}
+	notify, mailName, appURL, err := parseNotices(get("WIKI_NOTIFY"), get("WIKI_MAIL_NAME"), get("WIKI_APP_URL"))
+	if err != nil {
+		return Config{Endpoint: endpoint}, err.Error()
+	}
 	folders := get("WIKI_LANGUAGE_FOLDERS")
 	scope, err := parseLanguageFolders(folders, contentDir)
 	if err != nil {
@@ -169,6 +178,9 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		SignScope:       scope,
 		BrandDir:        brandDir,
 		Brand:           loadedBrand,
+		Notify:          notify,
+		MailName:        mailName,
+		AppURL:          appURL,
 	}
 	repos, reason := loadRepositories(values, cfg)
 	if reason != "" {
@@ -176,6 +188,24 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	}
 	cfg.Repositories = repos
 	return cfg, ""
+}
+
+// parseNotices reads the settings of mail about drafts: off unless WIKI_NOTIFY
+// is "on".
+//
+// **On any other value, or an address that is not an http(s) one:** an error.
+func parseNotices(notify, name, appURL string) (bool, string, string, error) {
+	switch strings.ToLower(notify) {
+	case "", "on", "off":
+	default:
+		return false, "", "", fmt.Errorf("unknown WIKI_NOTIFY %q (expected on or off)", notify)
+	}
+	if appURL != "" {
+		if u, err := url.Parse(appURL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return false, "", "", fmt.Errorf("WIKI_APP_URL: %q is not a web address", appURL)
+		}
+	}
+	return strings.EqualFold(notify, "on"), name, appURL, nil
 }
 
 // parseContentDir reads the folder of the repository that is the wiki's root.
@@ -306,5 +336,8 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_GROUP_ID":     cfg.GroupID,
 		"WIKI_GIT_REPO":     cfg.GitRepo,
 		"WIKI_REPOSITORIES": cfg.RepositoriesList,
+		"WIKI_NOTIFY":           map[bool]string{true: "on", false: "off"}[cfg.Notify],
+		"WIKI_MAIL_NAME":        cfg.MailName,
+		"WIKI_APP_URL":          cfg.AppURL,
 	}
 }

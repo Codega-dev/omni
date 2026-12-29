@@ -64,6 +64,8 @@ type saveJob struct {
 	expectHead string // existing draft only
 	files      []fileSave
 	deletes    []fileDelete
+	// withErrors saves in spite of new errors, but for a changed signed key.
+	withErrors bool
 }
 
 // staleEntry is one file whose base_version no longer matches, in the wiki's
@@ -223,7 +225,8 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 //  2. build every file's bytes and validate the change against that
 //     snapshot (scope change: the touched pages plus every page linking into
 //     a changed path, so a delete's inbound links count);
-//  3. refuse with invalid if the change causes any new error;
+//  3. refuse with invalid if the change causes any new error (withErrors
+//     lets a restore through, for the publish gate to hold);
 //  4. commit through git.commit pinned to the snapshot: expect_head for an
 //     existing draft, from for a new one. A draft that moved in between
 //     answers moved, so nothing unvalidated is written;
@@ -365,10 +368,10 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 		if err := s.checkSigned(ctx, &check, snap, current); err != nil {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
 		}
-		if check.Counts.NewErrors > 0 {
+		if refused := newErrors(check); len(refused) > 0 && (!job.withErrors || slices.ContainsFunc(refused, func(f pathFinding) bool { return f.Code == codeSignedChanged })) {
 			return saveOutcome{
 				Status: statusInvalid, Draft: job.draft, Head: snap.Head,
-				NewErrors: newErrors(check), Diagnostics: check.Files, Counts: &check.Counts,
+				NewErrors: refused, Diagnostics: check.Files, Counts: &check.Counts,
 			}, nil
 		}
 		if job.draft == "" {

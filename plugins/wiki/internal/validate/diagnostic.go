@@ -31,6 +31,8 @@ const (
 	// CodeUnprintableCharacter is a character of a page's text no bundled font
 	// can draw, which prints as an empty box (warning).
 	CodeUnprintableCharacter = "unprintable_character"
+	// CodeConflictMarkers is a merge left unfinished in the text (error).
+	CodeConflictMarkers = "conflict_markers"
 )
 
 // Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys),

@@ -30,7 +30,7 @@ import (
 
 // publisherHandlers are the handlers only a publisher should hold. roles.txt
 // grants them to wiki_publisher; roles_test.go pins that.
-var publisherHandlers = []string{"wiki.draft.publish", "wiki.draft.discard_any", "wiki.can_publish"}
+var publisherHandlers = []string{"wiki.draft.publish", "wiki.draft.schedule", "wiki.draft.discard_any", "wiki.can_publish"}
 
 const (
 	// maxPublishAttempts bounds re-validation when trunk moves between the
@@ -237,8 +237,13 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 //
 // Publishes of one draft take turns within this process.
 func (s *server) publishGate(ctx context.Context, run publishRun) (publishOutcome, error) {
+	defer s.signs.lock(run.draft, "\x00publish")()
+	return s.publishLocked(ctx, run)
+}
+
+// publishLocked is publishGate for a caller that holds the draft's turn.
+func (s *server) publishLocked(ctx context.Context, run publishRun) (publishOutcome, error) {
 	draft := run.draft
-	defer s.signs.lock(draft, "\x00publish")()
 	if out, err := s.suggestionsGate(ctx, draft); err != nil {
 		return publishOutcome{}, fmt.Errorf("wiki: publish draft %s: %w", draft, err)
 	} else if out != nil {
