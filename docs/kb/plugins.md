@@ -120,6 +120,7 @@ is the bytes the handler returned.
 | `p.Client.CallerMayInvoke(ctx, handler, groupID)` | Whether the caller holds the grant to invoke `handler` for that group |
 | `p.Dedup.Seen(ev)` | Idempotency guard — first line of every side-effecting event handler |
 | `p.Run(ctx)` | Connect everything; block until ctx is done |
+| `ask.New(p.Client)`, `ask.JSON` (`plugin/ask`) | One question to the operator's model through the chat plugin, as the caller (under `plugin.AsCaller`): their `chat_user`, their quota. Streams, so it may take longer than one call's budget; asks again when the model is busy or its JSON is none |
 
 `p.Run` blocks until the context is cancelled, running every registered subscriber
 and the reverse-RPC handler connection in their own goroutines, each reconnecting on
