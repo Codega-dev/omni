@@ -225,8 +225,16 @@ func TestEverything(t *testing.T) {
 		"a.md":     page("A", "[x]()\n"),
 		"clean.md": page("Clean", "[b](b.md)\n"),
 		"data.csv": "a,b",
+		"a.list":   "gone.md",
 	})
-	s, err := NewEngine(src).Snapshot(context.Background(), "")
+	lists := FileKind{Ext: ".list", Parse: func(src []byte) any { return string(src) }, Check: func(v *View, files map[string]any) map[string][]Finding {
+		out := map[string][]Finding{}
+		for p, target := range files {
+			out[p] = []Finding{{Code: "missing_page", Severity: SeverityWarning, Message: target.(string)}}
+		}
+		return out
+	}}
+	s, err := NewEngine(src, WithFiles(lists)).Snapshot(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,8 +248,8 @@ func TestEverything(t *testing.T) {
 			got = append(got, f.Path+":"+fd.Code)
 		}
 	}
-	eq(t, got, []string{"a.md:empty_link", "b.md:broken_link", "b.md:hidden_html"})
-	if res.Counts != (Counts{Errors: 1, Warnings: 2}) {
+	eq(t, got, []string{"a.list:missing_page", "a.md:empty_link", "b.md:broken_link", "b.md:hidden_html"})
+	if res.Counts != (Counts{Errors: 1, Warnings: 3}) {
 		t.Errorf("counts %+v", res.Counts)
 	}
 }

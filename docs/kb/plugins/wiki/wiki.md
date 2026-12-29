@@ -199,6 +199,9 @@ plugin for storage, with the server authenticating the hop.
     `_index.md` and `index.md` only. The evaluator agrees with the editor's meta
     validator on every row of `plugins/wiki/testdata/schema_cases.json`.
 
+  - `guide_…` (errors, whole file with `line`): a line of a [guide file](#editing-a-guide)
+    that means nothing or leads nowhere. Guides are among the answer's files when the
+    change holds them or gives them a new error.
   - `signed_changed` (error, anchor key `signed`, always new): an overlay page
     whose `signed:` key is not the one the page has (see
     [Electronic signatures](#the-signed-block)). It is a rule about a change, so it
@@ -325,7 +328,7 @@ plugin for storage, with the server authenticating the hop.
   already gone makes the save start over. So two people acting at once lose and
   double nothing. A draft holding only that file publishes; a draft that still
   adds any other path under `_drafts/` is refused (`NOT_ALLOWED`).
-- `wiki.draft.publish { draft, message?, statuses?, minor_correction? }` —
+- `wiki.draft.publish { draft, message?, statuses?, minor_correction?, skip_change_logs? }` —
   publishers only (see "Who can publish"). The publish gate refuses a draft with a
   [pending suggestion](#publishing-with-suggestions). It validates the draft at
   its head with scope `draft` and refuses when publishing would add any new error,
@@ -340,7 +343,8 @@ plugin for storage, with the server authenticating the hop.
   true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
   `counts`), `unsigned` (`unsigned: [{path, reason, message, missing,
   any_of?, correction?}]`; `any_of` are people of whom one still has to sign),
-  `unresolved` (`suggestions: [{path, count, unreadable?}]`, `message`), `moved` (`head`: a save landed after validation; review it and
+  `unresolved` (`suggestions: [{path, count, unreadable?}]`, `message`), `change_log`
+  (`change_logs`, `message`: see [A guide's change log](#a-guides-change-log)), `moved` (`head`: a save landed after validation; review it and
   publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
   [{path, base_version, draft_version, trunk_version}]`, each version readable
   with `wiki.page {version}`, so a client resolves the conflict in the draft
@@ -351,15 +355,16 @@ plugin for storage, with the server authenticating the hop.
   or written `signed:` keys there.
 - `wiki.draft.publish_check { draft }` — what to know before publishing: `{ draft,
   head, trunk, behind, new_errors, suggestions, unsigned, minor_correction,
-  comments_open, stale_translations: [{path, lang, lang_name, of}], schedule?,
-  can_schedule }`. `new_errors`, `suggestions` and `unsigned` are what
+  comments_open, stale_translations: [{path, lang, lang_name, of}], change_logs?,
+  schedule?, can_schedule }`. `new_errors`, `suggestions`, `unsigned` and
+  `change_logs` ([a guide's change log](#a-guides-change-log)) are what
   `wiki.draft.publish` would refuse now; `minor_correction` says whether publishing
   with it would pass the unsigned pages. `comments_open` threads go with the draft, and
   `stale_translations` are the pages in other languages that stay as they are although
   the draft changes the page they translate; neither stops anything. `behind`:
   something was published since the draft began, which publishing merges first, so it
   may still refuse for more. Writes nothing.
-- `wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction? }` —
+- `wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction?, skip_change_logs? }` —
   publishers only: publish the draft at a set time; see
   [Publishing at a set time](#publishing-at-a-set-time).
 - `wiki.draft.unschedule { draft }` — editors: `{ ok: true, cancelled }`. It also clears
@@ -409,13 +414,31 @@ plugin for storage, with the server authenticating the hop.
   their images go to (their billing group, else the first of their groups). The
   same document is drawn once. A caller in no group gets an error, for there is
   nowhere to keep it. `guide` is a page whose text is a guide, or a
-  [guide file](#guide-files), then of the language `lang`. `exclude` needs a guide with
-  `partial: true`.
+  [guide file](#guide-files), then of the language `lang`. `exclude` leaves out what
+  the outline names by `path`, and needs `partial: true` on the page, or on the own page
+  of the guide or folder. A partial document says on its cover when it was made. A page
+  that a guide names twice prints once, and the contents list every section and page.
   A published page whose text has a PDF in the archive is answered with that file,
   and `archived` names one from the page's `wiki.history`. `file_id` is for
   clients whose people have `read files`.
-- `wiki.pdf.outline { folder | guide, draft?, lang? }` — `{ title,
-  partial_allowed, entries: [{level, title, path}] }`: what would be printed.
+- `wiki.pdf.outline { path | folder | guide, draft?, lang?, exclude? }` — `{ title,
+  partial_allowed, entries: [{level, title, path}], stranded: [{path, title, text,
+  left_out, left_title}] }`: what would be printed. An entry's `path` is a page, or `#`
+  and a section's name; the own page of a section follows it as an entry. Of a page the
+  entries are its headings to the third level, by `#` and their id. `stranded` are the
+  links that `exclude` would leave without a target: they print as plain text, and a
+  client can ask first.
+- `wiki.guides { draft?, lang? }` — `{ folder, guides: [{path, title, page?, problems}] }`:
+  the [guide files](#guide-files) by title, with how many lines of each need a look: the
+  errors, and the pages that a language does not have. `folder` is where most of them
+  are, for a new one.
+- `wiki.guide { path, draft?, lang?, source? }` — `{ path, title, page, page_exists,
+  source?, version?, head?, lines: [{line, path, kind, intro?, title, file?, missing?}],
+  problems: [{line, code, message}] }`: a guide file, and what each line that names a file
+  leads to. `kind` is `page` or `guide`, `path` is as written, `file` is absent when it
+  leads nowhere, and `missing` are the languages without the page. `page` is the guide's
+  own page, or where it would be. With `source` it is that text as the guide at `path`,
+  which need not exist, and the answer has no `source`, `version` and `head`.
 - `wiki.can_publish {}` — publishers only: `{ publisher: true }`. The caller's
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard
@@ -936,10 +959,43 @@ their pages' `weight`, then title.
 - A guide's node has `guide`, its file. The nodes in it are sections (with `page` when
   they have one) and pages; none has a `folder`, and a page may be in several guides.
 - `wiki.tree { files: true }` is the folders all the same.
-- Moving or deleting a page does not change the guides that name it, and nothing checks
-  their lines yet. A guide is changed in git.
+- Moving or deleting a page does not change the guides that name it. A save or a
+  publish that leaves a line of one leading nowhere is refused, like one that leaves a
+  broken link, so the guide's text goes along in the same save.
 
 A store that lists only pages (the `server` backend) has no guide files.
+
+### Editing a guide
+
+`wiki.save_many` writes, makes and deletes a guide like a page: `path` and the whole text
+as `source`, with the same `base_version`. It may be empty. Reviews, front matter and
+`wiki.save` are for pages only. [`wiki.guide`](#handlers) reads one with what each line
+leads to, and does the same for a text that is not saved yet.
+
+The errors of a guide, each with its `line`:
+
+| Code | The line |
+| --- | --- |
+| `guide_not_found` | names a file that is in no language of the wiki (for a guide in a language folder: not in that one), or a guide that is not there |
+| `guide_not_markdown` | is neither a section, a page nor a guide, like `#Deck` without the space |
+| `guide_section_without_name` | is a `#` and nothing else |
+| `guide_orphan_section` | is a section deeper than the first level with none above it |
+| `guide_intro_without_section` | has a `$` and no section above it |
+| `guide_second_intro` | has the second `$` of its section |
+
+A page that only some languages have is no error: translations come later. `wiki.guide`
+tells which are missing.
+
+### A guide's change log
+
+The own page of a guide is the front of a printed book, and often where its readers learn
+what changed. With `WIKI_GUIDE_CHANGE_LOG = on` a draft that adds, changes or deletes a
+page of a guide is published only when it changes the guide's own page too, the one in
+the language of that page. The refusal is `change_log`, with `change_logs: [{guide,
+title, page, pages}]`; `wiki.draft.details` has the same list ahead of time. The publisher
+sends `skip_change_logs: true` to publish all the same, a `minor_correction` is not asked
+about, and a guide without a page of its own never is. The default is `off`: in many
+wikis that page is an introduction, and nothing is wrong with one that stays as it is.
 
 ## Search for a screen
 
@@ -1186,7 +1242,7 @@ git plugin's own `git.publish` is not checked.
 
 `wiki.draft.schedule` has the plugin publish a draft at `publish_at` (RFC 3339, from a
 minute to 90 days ahead), in place of an earlier schedule. It refuses, as data, what no
-time will mend: `invalid` and `unresolved` as `wiki.draft.publish` answers them, and
+time will mend: `invalid`, `unresolved` and `change_log` as `wiki.draft.publish` answers them, and
 `moved` when `head` was sent and is not the draft's commit. Signatures are looked at when
 the time comes, so people may sign until then. `scheduled` answers `schedule: {publish_at,
 by, by_name, message?, minor_correction?, state, error?}`, which `wiki.drafts.list`,

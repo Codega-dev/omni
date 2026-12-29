@@ -127,8 +127,9 @@ var wikiMetaFields = []metaField{
 }
 
 // groupsInUse lists the feature groups whose keys at least one loaded page
-// uses (the key or any alias, spelled exactly), sorted by name. A repository
-// where no page uses a group's keys does not show that group.
+// uses (the key or any alias, spelled exactly), sorted by name, and the
+// manifests group once there is a guide file. A repository where no page uses a
+// group's keys does not show that group.
 //
 // **Requires:** s.mu is not held.
 // **Ensures:** the result is never nil.
@@ -151,6 +152,9 @@ func (s *server) groupsInUse() []string {
 				used[g] = true
 			}
 		}
+	}
+	if len(s.guides) > 0 {
+		used[groupManifests] = true // before a first page can have the keys
 	}
 	s.mu.RUnlock()
 	out := []string{}

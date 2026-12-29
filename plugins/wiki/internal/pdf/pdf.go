@@ -26,7 +26,9 @@ import (
 	"github.com/ricochet2200/glimmer/themes"
 )
 
-// contentsDepth is the deepest heading level listed in the contents.
+// contentsDepth is the deepest heading level listed in the contents of a document of one
+// page. One of several lists its sections and pages, all of them, and no headings in
+// pages: a reader looks for a page, and a long list hides it.
 const contentsDepth = 2
 
 // Fact is one labelled line of the cover.
@@ -124,9 +126,9 @@ func Build(doc Document) ([]byte, error) {
 	for i, pg := range doc.Pages {
 		p := preparePage(flavor, pictures, pg, i)
 		pages[i] = p
-		for _, h := range editors.PrintOutline(p.root, p.name) {
+		for j, h := range editors.PrintOutline(p.root, p.name) {
 			links.addHeading(h.Place)
-			if h.Level <= contentsDepth {
+			if len(doc.Pages) == 1 && h.Level <= contentsDepth || len(doc.Pages) > 1 && j == 0 {
 				contents = append(contents, book.Entry{Level: h.Level, Title: h.Title, Place: h.Place})
 			}
 		}

@@ -443,6 +443,8 @@ type draftDetailsOut struct {
 	// ReviewPages are the pages with open comments or pending suggestions.
 	ReviewPages []reviewPage          `json:"review_pages"`
 	Diagnostics []validate.FileResult `json:"diagnostics"`
+	// ChangeLogs are the guides that a publish would ask about (changeLogGate).
+	ChangeLogs []owedLog `json:"change_logs,omitempty"`
 }
 
 // draftDetails is wiki.draft.details.
@@ -502,6 +504,11 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 			out.Signatures = rows[0].Signatures
 			if chk.result.Files != nil {
 				out.Diagnostics = chk.result.Files
+			}
+			if s.guideChangeLog {
+				if out.ChangeLogs, err = s.owedLogs(ctx, chk.trees); err != nil {
+					out.Error = fmt.Sprintf("change logs: %v", err)
+				}
 			}
 		}
 	}

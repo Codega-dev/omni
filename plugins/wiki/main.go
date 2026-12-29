@@ -44,8 +44,10 @@
 //	wiki.pdf            { group_id?, path | folder | guide, draft?, exclude?, lang?, archived? }
 //	                                                     -> { file_id, url, expires_at, name, pages, bytes, partial, left_out }
 //	                                                     url reads it for 5 minutes, with no grant on Files; the PDF is in the .wiki-pdf
-//	                                                     folder of the group, by default the caller's; exclude needs a guide with partial: true
-//	wiki.pdf.outline    { folder | guide, draft?, lang? } -> { title, partial_allowed, entries: [{level, title, path}] }
+//	                                                     folder of the group, by default the caller's; exclude needs partial: true on the document's page
+//	wiki.pdf.outline    { path | folder | guide, draft?, lang?, exclude? } -> { title, partial_allowed, entries: [{level, title, path}], stranded }
+//	wiki.guides         { draft?, lang? }             -> { folder, guides: [{path, title, page?, problems}] }
+//	wiki.guide          { path, draft?, lang?, source? } -> { path, title, page, page_exists, source?, version?, head?, lines, problems }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, schedule?, error?}] }
 //	                                                     creator_name, assignee_name: the display name, else what creator, assignee hold;
 //	                                                     signatures: {needed, waiting, people, any_of?}; review: {comments_open, suggestions, unreadable?}; errors is the publish gate's count of new errors, cached per (head, trunk);
@@ -60,9 +62,9 @@
 //	                                                     (publishers only); validated and its signatures checked at the
 //	                                                     draft's head against trunk, then git.publish pinned to both;
 //	                                                     with statuses: true refusals are
-//	                                                     { status: unresolved | invalid | unsigned | moved | trunk_moved | conflict, ... },
+//	                                                     { status: unresolved | invalid | change_log | unsigned | moved | trunk_moved | conflict, ... },
 //	                                                     otherwise errors; the draft is kept on every refusal
-//	wiki.draft.publish_check { draft }                -> { head, trunk, behind, new_errors, suggestions, comments_open, unsigned, minor_correction, stale_translations, schedule?, can_schedule }:
+//	wiki.draft.publish_check { draft }                -> { head, trunk, behind, new_errors, suggestions, comments_open, unsigned, minor_correction, stale_translations, change_logs?, schedule?, can_schedule }:
 //	                                                     what a publish would refuse now, and what else to know; writes nothing
 //	wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction? } -> { status: scheduled | invalid | unresolved | moved, ... } (publishers only)
 //	wiki.draft.unschedule { draft }                   -> { ok: true, cancelled } (editors)
@@ -339,7 +341,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 		sc.of(cfg)
 	}
 
-	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope, repo: cfg.Name, group: cfg.GroupID}
+	srv := &server{src: src, searchClient: sc, files: pluginFileStore{p: p}, pdfs: pluginFileStore{p: p}, drawPDF: pdf.Render, brand: cfg.Brand, scope: cfg.SignScope, repo: cfg.Name, group: cfg.GroupID, guideChangeLog: cfg.GuideChangeLog}
 	// wiki.search runs as the caller: hand-built search requests carry the
 	// token Bearer chooses for their context, the caller's delegated token
 	// under plugin.AsCaller.
@@ -352,7 +354,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 	srv.notices.configure(cfg)
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
-		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)), validate.WithPolicy(cfg.Content.policy()))
+		srv.val = validate.NewEngine(gitValidateSource{at: at}, validate.WithSchema(validateSchema()), validate.WithLanguages(languagesOf(cfg.SignScope)), validate.WithPolicy(cfg.Content.policy()), validate.WithFiles(guideKind))
 		mail, err := newCommsMailer(p.Client)
 		if err != nil {
 			log.Fatalf("wiki plugin: %v", err)
@@ -417,6 +419,8 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.image.save", s.imageSave},
 		{"wiki.pdf", s.pdf},
 		{"wiki.pdf.outline", s.pdfOutline},
+		{"wiki.guides", s.guideList},
+		{"wiki.guide", s.guide},
 		{"wiki.drafts.list", s.draftsList},
 		{"wiki.draft.details", s.draftDetails},
 		{"wiki.draft.assign", s.draftAssign},

@@ -1,6 +1,9 @@
 package validate
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Validate answers the findings of the pages a change touches, marking the
 // errors the change causes.
@@ -11,7 +14,9 @@ import "sort"
 //   - every page of after with a link into a seed, as resolved in before or
 //     in after (so a deleted page's inbound links, which are broken only in
 //     after, are included, and so is a page whose link a new file now
-//     satisfies).
+//     satisfies);
+//   - every file of a FileKind that the change gives a new error, and those
+//     among the seeds.
 //
 // A finding is New when its (path, code, key, target) occurs more often in
 // after than in before: the highest occurrences are the new ones. Warnings are
@@ -32,6 +37,17 @@ func Validate(before, after *View, seeds []string) Result {
 					paths[r.From] = true
 				}
 			}
+		}
+	}
+	for p := range after.otherFindings() {
+		fs := after.Findings(p)
+		if markNew(p, fs, before.Findings(p)); slices.ContainsFunc(fs, func(f Finding) bool { return f.New }) {
+			paths[p] = true
+		}
+	}
+	for _, p := range seeds {
+		if _, ok := kindOf(after.snap.kinds, p); ok && after.has(p) {
+			paths[p] = true
 		}
 	}
 	sorted := make([]string, 0, len(paths))

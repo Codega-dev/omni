@@ -108,13 +108,14 @@ func (s *server) addSchedules(ctx context.Context, rows []draftRow) {
 // draftSchedule is wiki.draft.schedule: a publisher has a draft published at a
 // set time, in place of an earlier schedule.
 //
-// Request: { draft, publish_at, head?, message?, minor_correction? }. publish_at
+// Request: { draft, publish_at, head?, message?, minor_correction?, skip_change_logs? }. publish_at
 // is RFC 3339, from a minute to 90 days ahead. head is the commit the caller
 // looked at.
 //
 // Answers, always as data: {status: "scheduled", draft, head, schedule},
 // {status: "invalid", new_errors, diagnostics, counts}, {status: "unresolved",
-// suggestions, message} (as wiki.draft.publish answers them), or {status:
+// suggestions, message}, {status: "change_log", change_logs, message} (as
+// wiki.draft.publish answers them), or {status:
 // "moved", head}. Signatures are looked at when the time comes: people may sign
 // until then.
 //
@@ -127,6 +128,7 @@ func (s *server) draftSchedule(ctx context.Context, body []byte) ([]byte, error)
 		Head            string    `json:"head"`
 		Message         string    `json:"message"`
 		MinorCorrection bool      `json:"minor_correction"`
+		SkipChangeLogs  bool      `json:"skip_change_logs"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, fmt.Errorf("wiki: schedule: %w", err)
@@ -177,9 +179,14 @@ func (s *server) draftSchedule(ctx context.Context, body []byte) ([]byte, error)
 			NewErrors: newErrors(chk.result), Diagnostics: chk.result.Files, Counts: &chk.result.Counts,
 		})
 	}
+	if out, err := s.changeLogGate(ctx, publishRun{draft: draft, minor: req.MinorCorrection, skipLogs: req.SkipChangeLogs}, chk); err != nil {
+		return fail(err)
+	} else if out != nil {
+		return json.Marshal(out)
+	}
 	row := scheduleRow{
 		Draft: draft, Head: chk.head, PublishAt: req.PublishAt.UTC(), Message: strings.TrimSpace(req.Message),
-		MinorCorrection: req.MinorCorrection, UserID: id.UserID, Email: id.Email, State: scheduleWaiting,
+		MinorCorrection: req.MinorCorrection, SkipChangeLogs: req.SkipChangeLogs, UserID: id.UserID, Email: id.Email, State: scheduleWaiting,
 	}
 	was, err := s.schedules.Of(ctx, draft)
 	if err != nil {
@@ -333,7 +340,7 @@ func (s *server) publishScheduled(ctx context.Context, row scheduleRow) error {
 	asThem := plugin.WithIdentity(plugin.AsSelf(ctx), plugin.Identity{UserID: row.UserID, Email: row.Email, Kind: "human"})
 	// Gathered first: a published draft is gone.
 	published := s.publishNotice(asThem, row.Draft)
-	out, err := s.publishLocked(asThem, publishRun{draft: row.Draft, message: row.Message, minor: row.MinorCorrection, head: row.Head})
+	out, err := s.publishLocked(asThem, publishRun{draft: row.Draft, message: row.Message, minor: row.MinorCorrection, skipLogs: row.SkipChangeLogs, head: row.Head})
 	// The gate may have committed to the draft, and moved the row along.
 	if now, rerr := s.schedules.Of(ctx, row.Draft); rerr == nil && now != nil {
 		row = *now
@@ -370,6 +377,8 @@ func scheduleRefusal(out publishOutcome) string {
 		return "Signatures are missing: " + describeUnsigned(out.Unsigned)
 	case statusUnresolved:
 		return "Suggested edits wait to be accepted or declined: " + out.Message
+	case statusChangeLog:
+		return out.Message
 	case statusConflict:
 		var paths []string
 		for _, f := range out.Files {

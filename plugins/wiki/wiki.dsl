@@ -109,6 +109,7 @@ table WikiSchedules {
   publish_at       timestamptz sort             "When to publish"
   message          text        default('')      "What the publish is to say"
   minor_correction bool        default(false)   "Publish with the signatures the published pages have"
+  skip_change_logs bool        default(false)   "Publish though a guide's own page says nothing of the change"
   user_id          uuid                         "users.id of the person who scheduled it, who must still be allowed to publish at that time"
   email            text        default('')      "Their address at the time"
   state            enum(waiting, failed) default('waiting') "failed: the time came and it was not published"

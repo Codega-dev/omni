@@ -1,6 +1,9 @@
 package validate
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
 // everything is a snapshot's answer to Everything, worked out once.
 type everything struct {
@@ -10,14 +13,21 @@ type everything struct {
 
 // Everything answers every finding of the tree, whoever caused it.
 //
-// **Ensures:** Files has the pages with findings only, sorted by path. Nothing is
+// **Ensures:** Files has the pages and other checked files with findings only, sorted by path. Nothing is
 // New: there is no change to blame. The cost is one run of the rules per snapshot,
 // which every later call shares, so the result must not be changed.
 func (s *Snapshot) Everything() Result {
 	s.all.once.Do(func() {
 		v := NewView(s, nil, nil)
 		res := Result{Files: []FileResult{}}
-		for _, p := range v.Pages() {
+		paths := v.Pages()
+		for p := range v.otherFindings() { // files that are no pages, such as guides
+			if v.page(p) == nil {
+				paths = append(paths, p)
+			}
+		}
+		slices.Sort(paths)
+		for _, p := range paths {
 			fs := v.Findings(p)
 			if len(fs) == 0 {
 				continue

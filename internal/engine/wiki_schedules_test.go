@@ -42,7 +42,7 @@ func TestWikiScheduleDocuments(t *testing.T) {
 	}
 
 	row := map[string]any{
-		"repo": "", "draft": "sop", "head": "c1", "publishAt": "2027-01-04T09:00:00Z", "message": "", "minorCorrection": false,
+		"repo": "", "draft": "sop", "head": "c1", "publishAt": "2027-01-04T09:00:00Z", "message": "", "minorCorrection": false, "skipChangeLogs": false,
 		"userId": "7b7f0a39-64f4-4a0b-8f0b-0d7a3f7f0003", "email": "ana@example.com", "state": "waiting", "attempts": 0, "lastError": "",
 	}
 	wikiDo(t, sch, docs["scheduleCreateDoc"], map[string]any{"input": row})

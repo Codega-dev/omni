@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,8 @@ const (
 	statusUnsigned = "unsigned"
 	// statusUnresolved: a page has suggestions nobody has accepted or declined.
 	statusUnresolved = "unresolved"
+	// statusChangeLog: a page of a guide changes, and the guide's own page does not.
+	statusChangeLog = "change_log"
 )
 
 // draftCheck is a scope-draft validation pinned to the commits it read.
@@ -141,6 +144,8 @@ type publishOutcome struct {
 	Unsigned []unsignedPage `json:"unsigned,omitempty"`
 	// Suggestions are the pages that stop the publish with pending suggestions.
 	Suggestions []pendingPage `json:"suggestions,omitempty"`
+	// ChangeLogs are the guides whose own page should say what changed.
+	ChangeLogs []owedLog `json:"change_logs,omitempty"`
 	// Unrecorded, on a landed publish, means its signatures could not be
 	// recorded as published. The draft is kept until publishing it again has
 	// done so. Message says this, and anything else left undone.
@@ -151,7 +156,7 @@ type publishOutcome struct {
 // draftPublish is wiki.draft.publish, the publish gate (publisher only, by
 // its invoke grant).
 //
-// Request: { draft, message?, statuses?, minor_correction? }. The gate
+// Request: { draft, message?, statuses?, minor_correction?, skip_change_logs? }. The gate
 // validates the draft at its head against trunk (checkDraft) and refuses when
 // publishing would add any new error. It then requires every signature the
 // draft's changes need (signaturesGate), a page that loses its signers or is
@@ -170,6 +175,8 @@ type publishOutcome struct {
 // {status: "invalid", new_errors, diagnostics, counts}, {status: "unsigned",
 // unsigned: [{path, reason, message, missing, any_of?, correction?}]}, {status: "moved",
 // head} (a save landed after validation; review it and publish again),
+// {status: "change_log", change_logs: [{guide, title, page, pages}], message} (see
+// changeLogGate; skip_change_logs publishes all the same),
 // {status: "unresolved", suggestions: [{path, count, unreadable?}], message},
 // {status: "trunk_moved", trunk}, or {status: "conflict", trunk, files: [{path,
 // base_version, draft_version, trunk_version}]}. Without it (clients that
@@ -202,6 +209,7 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 		Message         string `json:"message"`
 		Statuses        bool   `json:"statuses"`
 		MinorCorrection bool   `json:"minor_correction"`
+		SkipChangeLogs  bool   `json:"skip_change_logs"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -216,7 +224,7 @@ func (s *server) draftPublish(ctx context.Context, body []byte) ([]byte, error) 
 	if err := s.needDrafts(); err != nil {
 		return nil, err
 	}
-	run := publishRun{draft: draft, message: strings.TrimSpace(req.Message), minor: req.MinorCorrection}
+	run := publishRun{draft: draft, message: strings.TrimSpace(req.Message), minor: req.MinorCorrection, skipLogs: req.SkipChangeLogs}
 	out, err := s.publishGate(ctx, run)
 	if err != nil {
 		return nil, err
@@ -302,6 +310,9 @@ func (s *server) publishLocked(ctx context.Context, run publishRun) (publishOutc
 				Status: statusInvalid, Draft: draft, Head: chk.head, Trunk: chk.trunk,
 				NewErrors: newErrors(chk.result), Diagnostics: chk.result.Files, Counts: &chk.result.Counts,
 			}, nil
+		}
+		if out, err := s.changeLogGate(ctx, run, chk); out != nil || err != nil {
+			return *cmp.Or(out, &publishOutcome{}), err
 		}
 		out, again, rows, err := s.signaturesGate(ctx, &run, chk.trees)
 		if err != nil {
@@ -419,6 +430,8 @@ func publishRefusal(out publishOutcome) error {
 		}
 		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s; fix them in the draft and publish again",
 			out.Draft, describeNewErrors(out.NewErrors))
+	case statusChangeLog:
+		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s", out.Draft, out.Message)
 	case statusUnsigned:
 		return plugin.Refusef(plugin.CodeNotAllowed, "wiki: publish %s refused: %s", out.Draft, describeUnsigned(out.Unsigned))
 	case statusUnresolved:

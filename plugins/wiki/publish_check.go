@@ -26,7 +26,9 @@ type publishCheck struct {
 	Unsigned        []unsignedPage     `json:"unsigned"`
 	MinorCorrection minorOut           `json:"minor_correction"`
 	Translations    []staleTranslation `json:"stale_translations"`
-	Schedule        *scheduleOut       `json:"schedule,omitempty"`
+	// ChangeLogs are the guides a publish asks about (changeLogGate).
+	ChangeLogs []owedLog    `json:"change_logs,omitempty"`
+	Schedule   *scheduleOut `json:"schedule,omitempty"`
 	// CanSchedule: this server can publish at a set time.
 	CanSchedule bool `json:"can_schedule"`
 }
@@ -42,8 +44,8 @@ type staleTranslation struct {
 // draftPublishCheck is wiki.draft.publish_check: what a person should know before
 // publishing a draft, in one answer and without changing anything.
 //
-// Request: { draft }. Answer: publishCheck. new_errors, suggestions and unsigned
-// are what wiki.draft.publish would refuse now. It may refuse for more once it
+// Request: { draft }. Answer: publishCheck. new_errors, suggestions, unsigned
+// and change_logs are what wiki.draft.publish would refuse now. It may refuse for more once it
 // has merged what was published since: this looks at the draft as it is.
 // stale_translations stop nothing: the pages in other languages of a page in the
 // default language that the draft changes, when it does not change them too.
@@ -93,6 +95,11 @@ func (s *server) draftPublishCheck(ctx context.Context, body []byte) ([]byte, er
 		pages = append(pages, signPageOut{MinorCorrection: &minorOut{Possible: c.Allowed()}})
 	}
 	out.MinorCorrection = d.minorCorrection(pages)
+	if s.guideChangeLog {
+		if out.ChangeLogs, err = s.owedLogs(ctx, chk.trees); err != nil {
+			return nil, err
+		}
+	}
 	if s.schedules != nil {
 		row, err := s.schedules.Of(ctx, draft)
 		switch {

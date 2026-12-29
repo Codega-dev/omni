@@ -126,8 +126,8 @@ func TestBuildDocument(t *testing.T) {
 	if !slices.Equal(got.marks, wantMarks) {
 		t.Errorf("bookmarks = %q, want %q", got.marks, wantMarks)
 	}
-	// Contents list levels 1 and 2: a listed heading prints twice.
-	for heading, times := range map[string]int{"Ramp checks": 2, "Night sailings": 1, "Winter times": 1} {
+	// The contents list the pages, not the headings in them: a listed one prints twice.
+	for heading, times := range map[string]int{"Ramp checks": 1, "Timetable": 2, "Night sailings": 1, "Winter times": 1} {
 		if n := strings.Count(got.text, heading); n != times {
 			t.Errorf("%q printed %d times, want %d", heading, n, times)
 		}
@@ -191,7 +191,7 @@ func TestBuildLanguages(t *testing.T) {
 	for _, lang := range []string{"en", "de", "fr", "es", "it", "pt"} {
 		w := reflect.ValueOf(wordsFor(lang))
 		callouts := reflect.ValueOf(wordsFor(lang).Callouts)
-		for _, v := range []reflect.Value{w, callouts} {
+		for _, v := range []reflect.Value{w, callouts, reflect.ValueOf(CoverWordsFor(lang))} {
 			for i := range v.NumField() {
 				if v.Field(i).IsZero() {
 					t.Errorf("%s has no %s", lang, v.Type().Field(i).Name)

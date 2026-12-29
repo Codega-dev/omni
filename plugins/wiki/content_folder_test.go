@@ -154,6 +154,8 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.pdf", editor, map[string]any{"path": "guides/ferry.md", "group_id": "g1", "archived": "2025-03-04_v1.9_imported.pdf"}, []string{`"name":"2025-03-04_v1.9_imported.pdf"`}, ""},
 		{"wiki.pdf.outline", editor, map[string]any{"guide": "guides/book.md"}, []string{`"path":"home.md"`, `"path":"#On the water"`, `"path":"guides/ferry.md"`}, ""},
 		{"wiki.pdf.outline", editor, map[string]any{"folder": "guides"}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.guides", editor, nil, []string{`"guides":[]`}, ""},
+		{"wiki.guide", editor, map[string]any{"path": "guides/port.manifest", "source": "guides/tides.md\n"}, []string{`"page":"guides/port.md"`, `"title":"Tides"`, `"file":"guides/tides.md"`}, ""},
 		{"wiki.can_publish", editor, nil, nil, ""},
 		{"wiki.access", editor, nil, nil, "a caller token"},
 		{"wiki.views.describe", editor, nil, nil, ""},

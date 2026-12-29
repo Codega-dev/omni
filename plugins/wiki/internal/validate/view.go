@@ -63,6 +63,9 @@ type Snapshot struct {
 	langs  Languages
 	base   map[string][]string // lowercased base name -> non-page paths
 
+	kinds  []FileKind
+	others map[string]other // files of kinds, by path
+
 	files   map[string]string // path -> blob id
 	fold    map[string][]string
 	parsed  map[string]*Parsed // page path -> parse
@@ -90,9 +93,11 @@ type Engine struct {
 	policy Policy
 	schema *Schema
 	langs  Languages
+	kinds  []FileKind
 
 	mu     sync.Mutex
 	parsed map[string]*Parsed
+	read   map[string]other // files of kinds, by blob id
 	snaps  map[snapKey]*Snapshot
 	order  []snapKey
 }
@@ -120,7 +125,7 @@ func WithLanguages(l Languages) Option {
 
 // NewEngine returns an engine reading trees from src.
 func NewEngine(src Source, opts ...Option) *Engine {
-	e := &Engine{src: src, parsed: map[string]*Parsed{}, snaps: map[snapKey]*Snapshot{}}
+	e := &Engine{src: src, parsed: map[string]*Parsed{}, read: map[string]other{}, snaps: map[snapKey]*Snapshot{}}
 	for _, o := range opts {
 		o(e)
 	}
@@ -233,6 +238,7 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		policy:  e.policy,
 		schema:  e.schema,
 		langs:   e.langs,
+		kinds:   e.kinds,
 		base:    map[string][]string{},
 	}
 	for _, f := range l.Files {
@@ -246,6 +252,9 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 	}
 	for _, f := range l.Files {
 		if !strings.HasSuffix(f.Path, ".md") {
+			if err := e.readOther(ctx, s, f); err != nil {
+				return nil, fmt.Errorf("validate: read %s: %w", f.Path, err)
+			}
 			continue
 		}
 		p, err := e.parsedFor(ctx, f.Version)
@@ -340,6 +349,10 @@ type View struct {
 	snap    *Snapshot
 	overlay map[string]*Parsed
 	removed map[string]bool
+	others  map[string]other // the overlay's files of kinds
+
+	checked sync.Once
+	checks  map[string][]Finding // of the files of kinds
 
 	once  sync.Once
 	extra map[string][]Ref // links that resolve in this view but not in the snapshot's index
@@ -347,19 +360,29 @@ type View struct {
 
 // NewView lays overlay (path to source) and removed over a snapshot.
 func NewView(s *Snapshot, overlay map[string]string, removed []string) *View {
-	v := &View{snap: s, overlay: map[string]*Parsed{}, removed: map[string]bool{}}
+	v := &View{snap: s, overlay: map[string]*Parsed{}, removed: map[string]bool{}, others: map[string]other{}}
+	v.lay(overlay, removed)
+	return v
+}
+
+// lay puts overlay and removed on top of the view.
+func (v *View) lay(overlay map[string]string, removed []string) {
 	for _, r := range removed {
+		delete(v.overlay, r)
+		delete(v.others, r)
 		v.removed[r] = true
 	}
 	for p, src := range overlay {
 		delete(v.removed, p)
 		if strings.HasSuffix(p, ".md") {
 			v.overlay[p] = Parse([]byte(src))
-		} else {
-			v.overlay[p] = nil
+			continue
+		}
+		v.overlay[p] = nil
+		if k, ok := kindOf(v.snap.kinds, p); ok {
+			v.others[p] = k.read([]byte(src))
 		}
 	}
-	return v
 }
 
 // DraftView is what publishing a draft would produce when git merges it
@@ -377,26 +400,18 @@ func NewView(s *Snapshot, overlay map[string]string, removed []string) *View {
 // sides changed is taken from the draft; git merges such a file three ways
 // (or reports a conflict), so lines trunk added to it are not checked here.
 func DraftView(trunk, draft *Snapshot, changed []string, overlay map[string]string, removed []string) *View {
-	v := &View{snap: trunk, overlay: map[string]*Parsed{}, removed: map[string]bool{}}
+	v := &View{snap: trunk, overlay: map[string]*Parsed{}, removed: map[string]bool{}, others: map[string]other{}}
 	for _, p := range changed {
 		if _, ok := draft.files[p]; ok {
 			v.overlay[p] = draft.parsed[p] // nil for a file that is not a page
+			if o, ok := draft.others[p]; ok {
+				v.others[p] = o
+			}
 		} else {
 			v.removed[p] = true
 		}
 	}
-	for _, r := range removed {
-		delete(v.overlay, r)
-		v.removed[r] = true
-	}
-	for p, src := range overlay {
-		delete(v.removed, p)
-		if strings.HasSuffix(p, ".md") {
-			v.overlay[p] = Parse([]byte(src))
-		} else {
-			v.overlay[p] = nil
-		}
-	}
+	v.lay(overlay, removed)
 	return v
 }
 

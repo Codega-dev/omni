@@ -170,6 +170,12 @@ func TestPDFGuideFile(t *testing.T) {
 			t.Errorf("printed\n%s\nnot\n%s", got, want)
 		}
 	}
+	// A section's page that has only a title still names the section, in its language.
+	r.main.files["content/de/deck/board-de.md"] = fakeFile{content: page("An Bord", "")}
+	r.print(t, "crew", map[string]any{"guide": "content/books/crew.manifest", "lang": "de"})
+	if got, want := printed(r.drawn[2]), "Crew book: #An Bord ##Gezeiten #Fire ##Die Pumpe"; got != want {
+		t.Errorf("printed\n%s\nnot\n%s", got, want)
+	}
 	if r.drawn[1].Language != "de" {
 		t.Errorf("the German guide is in %q", r.drawn[1].Language)
 	}

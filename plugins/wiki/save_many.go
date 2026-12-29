@@ -112,7 +112,8 @@ type saveOutcome struct {
 //
 // base_version is the `version` wiki.page answered ("" = the page must not
 // exist, so a create). Without it the file is not checked, and a page that
-// does not exist is refused. A page can be in a draft only: with draft set
+// does not exist is refused. A path that ends in .manifest is a guide file, sent
+// whole as source; it may be empty, and has no review. A page can be in a draft only: with draft set
 // every file is read from, and committed to, that draft. With no draft the
 // commit starts a new one, named after draft_name or the message.
 //
@@ -179,7 +180,7 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		if p := strings.TrimSpace(f.Path); isArchived(p) {
 			return nil, errArchiveSave(p)
 		}
-		p, err := resolvePagePath(f.Slug, f.Path)
+		p, err := resolveSavePath(f.Slug, f.Path)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: file %d: %w", i, err)
 		}
@@ -204,7 +205,7 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		if p := strings.TrimSpace(d.Path); isArchived(p) {
 			return nil, errArchiveSave(p)
 		}
-		p, err := resolvePagePath(d.Slug, d.Path)
+		p, err := resolveSavePath(d.Slug, d.Path)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: delete %d: %w", i, err)
 		}
@@ -449,6 +450,9 @@ func (s *server) fileContent(ctx context.Context, draft string, f fileSave) ([]b
 	if f.body != nil {
 		written = f.body
 	}
+	if isGuide(f.path) {
+		return s.guideContent(ctx, draft, f)
+	}
 	// The check covers the body itself, not the re-attached file, so a body
 	// save cannot blank a page just because its front matter is non-empty.
 	if strings.TrimSpace(*written) == "" {
@@ -553,6 +557,15 @@ func resolvePagePath(slug, p string) (string, error) {
 		return "", err
 	}
 	return p, nil
+}
+
+// resolveSavePath is resolvePagePath for a write or a delete, which a guide file takes
+// too.
+func resolveSavePath(slug, p string) (string, error) {
+	if p := strings.TrimSpace(p); isGuide(p) {
+		return p, checkRelPath(p)
+	}
+	return resolvePagePath(slug, p)
 }
 
 // checkRelPath refuses a path that could leave the repo or touch git's own

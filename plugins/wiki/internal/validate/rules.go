@@ -3,6 +3,7 @@ package validate
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -10,8 +11,8 @@ import (
 // Findings runs the rules over page p of the view: front matter, links,
 // images and the text the page prints.
 //
-// **Ensures:** one finding per problem link, in document order; none for a
-// path that is not a page of the view. Rules:
+// **Ensures:** one finding per problem link, in document order; for a file that is
+// not a page, what its FileKind finds. Rules:
 //   - empty_link (warning): a link with no destination;
 //   - broken_link (error): a link to a file the tree does not hold, with a
 //     fix when one repair is unambiguous;
@@ -34,7 +35,7 @@ import (
 func (v *View) Findings(p string) []Finding {
 	pg := v.page(p)
 	if pg == nil {
-		return nil
+		return slices.Clone(v.otherFindings()[p])
 	}
 	var out []Finding
 	if sc := v.snap.schema; sc != nil {

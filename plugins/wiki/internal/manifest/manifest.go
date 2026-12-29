@@ -56,7 +56,7 @@ const Ext = ".manifest"
 //     whose items Inline puts here;
 //   - empty, or a comment that starts with "//".
 //
-// Problems are reported as section_without_name (the section is left out),
+// Problems, by their Kind: section_without_name (the section is left out),
 // orphan_section (a section deeper than level 1 with none above it, which is then one of
 // the first level), intro_without_section (a '$' line with no section above it) and
 // second_intro.
@@ -78,14 +78,14 @@ func Parse(src []byte) (Manifest, []Problem) {
 		}
 		if n, name, ok := sectionLine(line); ok {
 			if unnamed = name == ""; unnamed {
-				problem(lineNo, "section_without_name", "section has no name")
+				problem(lineNo, "section_without_name", "This section has no name.")
 				continue
 			}
 			for len(marks) > 0 && marks[len(marks)-1] >= n {
 				marks, sections = marks[:len(marks)-1], sections[:len(sections)-1]
 			}
 			if n > 1 && len(marks) == 0 {
-				problem(lineNo, "orphan_section", "section has no section above it")
+				problem(lineNo, "orphan_section", "There is no section above this one that it could be in. Use one #.")
 			}
 			marks, sections = append(marks, n), append(sections, len(m.items))
 			m.items = append(m.items, item{kind: kindSection, line: lineNo, level: len(marks), text: name})
@@ -93,12 +93,12 @@ func Parse(src []byte) (Manifest, []Problem) {
 		}
 		if page, ok := strings.CutPrefix(line, "$"); ok {
 			if len(sections) == 0 || unnamed {
-				problem(lineNo, "intro_without_section", "intro page has no section above it")
+				problem(lineNo, "intro_without_section", "A line with $ is the own page of a section, and there is no section above it.")
 				continue
 			}
 			section := &m.items[sections[len(sections)-1]]
 			if section.hasIntro {
-				problem(lineNo, "second_intro", "section has an intro page already")
+				problem(lineNo, "second_intro", "The section “"+section.text+"” has a page of its own already. Only its first line with $ counts.")
 				continue
 			}
 			section.intro, section.introLine, section.hasIntro = strings.TrimSpace(page), lineNo, true

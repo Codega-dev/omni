@@ -72,9 +72,9 @@ func TestPDFGuide_Languages(t *testing.T) {
 	})
 	s.scope = sign.Scope{DefaultLanguage: "en", Languages: []string{"en", "de"}}
 	for _, c := range []struct{ guide, lang, want string }{
-		{"en/book.md", "", "Tides Ferry"},
-		{"guides/book.md", "", "Tides Ferry"},
-		{"guides/book.md", "de", "Gezeiten Faehre"},
+		{"en/book.md", "", "Intro Tides Ferry"},
+		{"guides/book.md", "", "Intro Tides Ferry"},
+		{"guides/book.md", "de", "Vorwort Gezeiten Faehre"},
 	} {
 		var out struct {
 			Entries []pdfOutlineEntry `json:"entries"`

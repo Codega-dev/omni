@@ -45,6 +45,8 @@ invoke wiki.page
 invoke wiki.languages
 invoke wiki.pdf
 invoke wiki.pdf.outline
+invoke wiki.guides
+invoke wiki.guide
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
@@ -90,6 +92,8 @@ invoke wiki.translate.status
 invoke wiki.translate.cancel
 invoke wiki.pdf
 invoke wiki.pdf.outline
+invoke wiki.guides
+invoke wiki.guide
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound

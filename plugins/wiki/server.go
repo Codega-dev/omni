@@ -80,6 +80,9 @@ type server struct {
 	// brand is the configured brand for printed documents.
 	brand brand.Brand
 
+	// guideChangeLog has a publish ask for guides' change logs (changeLogGate).
+	guideChangeLog bool
+
 	// scope describes the repository's language folders.
 	scope sign.Scope
 	// changed remembers when files last changed (languages.go).

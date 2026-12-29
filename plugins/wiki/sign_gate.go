@@ -173,6 +173,7 @@ func (t draftTrees) needsTrunk(d *draftSigns) bool {
 type publishRun struct {
 	draft, message string
 	minor          bool
+	skipLogs       bool // of guides: changeLogGate
 	// head is the last commit this run made, or the one it was asked to publish;
 	// "" before either. The next pass must find the draft at it, or someone else
 	// saved in between.

@@ -75,6 +75,8 @@ type Config struct {
 	// covers every page.
 	LanguageFolders string
 	SignScope       sign.Scope
+	// GuideChangeLog is WIKI_GUIDE_CHANGE_LOG: see changeLogGate.
+	GuideChangeLog bool
 	// BrandDir is WIKI_BRAND_DIR as written: the folder holding brand.json and
 	// its pictures, or empty for no brand.
 	BrandDir string
@@ -148,6 +150,14 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if err != nil {
 		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_LANGUAGE_FOLDERS: %v", err)
 	}
+	changeLog := false
+	switch v := strings.ToLower(get("WIKI_GUIDE_CHANGE_LOG")); v {
+	case "on", "true":
+		changeLog = true
+	case "", "off", "false":
+	default:
+		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_GUIDE_CHANGE_LOG: %q is not on or off", v)
+	}
 	brandDir := get("WIKI_BRAND_DIR")
 	var loadedBrand brand.Brand
 	if brandDir != "" {
@@ -176,6 +186,7 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 		ContentDir:      contentDir,
 		LanguageFolders: folders,
 		SignScope:       scope,
+		GuideChangeLog:  changeLog,
 		BrandDir:        brandDir,
 		Brand:           loadedBrand,
 		Notify:          notify,
@@ -329,6 +340,7 @@ func declareValues(cfg Config) map[string]any {
 
 		"WIKI_CONTENT_DIR":      cfg.ContentDir,
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
+		"WIKI_GUIDE_CHANGE_LOG": map[bool]string{true: "on", false: "off"}[cfg.GuideChangeLog],
 		"WIKI_BRAND_DIR":        cfg.BrandDir,
 
 		"WIKI_TITLE":        cfg.Title,

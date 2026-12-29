@@ -129,6 +129,13 @@ func blankFrontMatter(src []byte) []byte {
 // is one that finds its heading.
 func headingIDs(doc ast.Node, src []byte) map[string]string {
 	ids := map[string]string{}
+	eachHeading(doc, src, func(_ *ast.Heading, id, text string) { ids[id] = text })
+	return ids
+}
+
+// eachHeading calls f with every heading that has an anchor, in document order, and
+// with its visible text.
+func eachHeading(doc ast.Node, src []byte, f func(h *ast.Heading, id, text string)) {
 	var names anchors.Namer
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		h, ok := n.(*ast.Heading)
@@ -137,11 +144,10 @@ func headingIDs(doc ast.Node, src []byte) map[string]string {
 		}
 		text := plainText(h, src)
 		if id := names.Name(text); id != "" {
-			ids[id] = text
+			f(h, id, text)
 		}
 		return ast.WalkSkipChildren, nil
 	})
-	return ids
 }
 
 // plainText is the visible text under n, without markup: escapes and character

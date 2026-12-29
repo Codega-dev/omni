@@ -25,6 +25,7 @@ type scheduleRow struct {
 	PublishAt       time.Time     `json:"publishAt"`
 	Message         string        `json:"message"`
 	MinorCorrection bool          `json:"minorCorrection"`
+	SkipChangeLogs  bool          `json:"skipChangeLogs"`
 	UserID          string        `json:"userId"`
 	Email           string        `json:"email"`
 	State           scheduleState `json:"state"`
@@ -60,9 +61,9 @@ var errSchedulesUnavailable = errors.New("wiki: a publish cannot be scheduled: a
 // The GraphQL documents, whole constants like those of sign_store.go
 // (TestWikiScheduleDocuments checks them).
 const (
-	schedulesDoc = `query($repo: String!, $limit: Int!, $offset: Int!) { wikiSchedules(filter: {repo: {_eq: $repo}}, orderBy: [{field: PUBLISH_AT, direction: ASC}, {field: ID, direction: ASC}], limit: $limit, offset: $offset) { id repo draft head publishAt message minorCorrection userId email state attempts lastError } }`
+	schedulesDoc = `query($repo: String!, $limit: Int!, $offset: Int!) { wikiSchedules(filter: {repo: {_eq: $repo}}, orderBy: [{field: PUBLISH_AT, direction: ASC}, {field: ID, direction: ASC}], limit: $limit, offset: $offset) { id repo draft head publishAt message minorCorrection skipChangeLogs userId email state attempts lastError } }`
 
-	scheduleOfDoc = `query($repo: String!, $draft: String!) { wikiSchedules(filter: {repo: {_eq: $repo}, draft: {_eq: $draft}}, limit: 1) { id repo draft head publishAt message minorCorrection userId email state attempts lastError } }`
+	scheduleOfDoc = `query($repo: String!, $draft: String!) { wikiSchedules(filter: {repo: {_eq: $repo}, draft: {_eq: $draft}}, limit: 1) { id repo draft head publishAt message minorCorrection skipChangeLogs userId email state attempts lastError } }`
 
 	scheduleCreateDoc = `mutation($input: WikiSchedulesCreateInput!) { createWikiSchedules(input: $input) { id } }`
 
