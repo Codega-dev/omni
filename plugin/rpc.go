@@ -164,6 +164,10 @@ type HandlerConn struct {
 	mu       sync.Mutex
 	handlers map[string]HandleFunc
 
+	// registered is true once the server has answered this session's registration.
+	// Only Run's goroutine touches it.
+	registered bool
+
 	// attachMu guards the last acked attachment, so the transition
 	// log fires once per change, not once per reconnect.
 	attachMu sync.Mutex
@@ -315,13 +319,20 @@ var errReattach = errors.New("plugin: server requested reattach")
 // (ErrReplaced / ErrRegistrationRejected / ErrShutdown). Each iteration
 // opens a fresh WS, pushes register_handlers, and pumps inbound
 // rpc.request frames; ordinary drops reconnect with exponential
-// backoff, while a reattach re-dials immediately with the backoff
-// reset. A dark (attached:false) ack never ends Run — the plugin stays
+// backoff, which starts from the bottom again after a session whose
+// registration the server answered, while a reattach re-dials
+// immediately. A dark (attached:false) ack never ends Run — the plugin stays
 // up idle until the operator attaches it.
 func (h *HandlerConn) Run(ctx context.Context) error {
 	backoff := reconnectMin
 	for ctx.Err() == nil {
+		h.registered = false
 		err := h.runOnce(ctx)
+		if h.registered {
+			// The waits are for a server that does not come up. This one was up, so
+			// its drop is a first one, however many there were before.
+			backoff = reconnectMin
+		}
 		if errors.Is(err, ErrReplaced) || errors.Is(err, ErrRegistrationRejected) || errors.Is(err, ErrShutdown) {
 			return err
 		}
@@ -448,6 +459,7 @@ func (h *HandlerConn) pump(ctx context.Context, ws *wsConn) error {
 		}
 		switch msg.Type {
 		case "registered":
+			h.registered = true
 			// Server acknowledged registration. A dark ack
 			// (attached:false) is idle, not terminal: stay up and
 			// wait for the operator, logging the transition once.

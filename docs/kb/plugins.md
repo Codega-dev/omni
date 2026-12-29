@@ -121,7 +121,8 @@ is the bytes the handler returned.
 
 `p.Run` blocks until the context is cancelled, running every registered subscriber
 and the reverse-RPC handler connection in their own goroutines, each reconnecting on
-drop with exponential backoff (**1s → 30s** cap). It returns early only on a
+drop with exponential backoff (**1s → 30s** cap, from 1s again after a connection that
+held). It returns early only on a
 programmer error (an empty handler name, a nil handler, a missing field) — transient
 network failures never bubble out, they stay inside the reconnect loop.
 

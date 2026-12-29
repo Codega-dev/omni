@@ -24,6 +24,11 @@ const subscriptionID = "1"
 var (
 	reconnectMin = 1 * time.Second
 	reconnectMax = 30 * time.Second
+
+	// subscriptionSettled is how long a subscription must have held for its drop to
+	// count as a first one, with the backoff at the bottom again. The server does not
+	// answer a subscribe; it refuses one at once.
+	subscriptionSettled = 5 * time.Second
 )
 
 // Event is the event envelope handlers receive. It aliases the engine's
@@ -129,7 +134,9 @@ func (s *Subscriber) Run(ctx context.Context, handler EventHandler) error {
 	for ctx.Err() == nil {
 		resync := attempt > 0
 		attempt++
+		var since time.Time
 		subscribed := func() {
+			since = time.Now()
 			if resync && s.OnReconnect != nil {
 				s.OnReconnect(ctx)
 			}
@@ -138,6 +145,9 @@ func (s *Subscriber) Run(ctx context.Context, handler EventHandler) error {
 			// A dropped/failed subscription must not be silent — otherwise a
 			// misconfigured event stream looks identical to "no events yet".
 			log.Printf("plugin: subscription %q dropped, re-dialing: %v", s.Field, err)
+		}
+		if !since.IsZero() && time.Since(since) >= subscriptionSettled {
+			backoff = reconnectMin
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
