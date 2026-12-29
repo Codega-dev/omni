@@ -776,16 +776,12 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 		return openAIError(502, err.Error(), "server_error", "upstream_error"), nil
 	}
 	tools := parseConvTools(fields["tools"])
-	tier := ""
-	if routed.strong {
-		tier = tierStrong
-	}
-	seat := turnSeat{model: upstreamModel, seat: routed.seat, tier: tier}
+	seat := turnSeat{model: upstreamModel, seat: routed.seat}
 	requestID := s.turnRequestID(ctx, userID, "", tools, seat)
 	replyTurnID, err := s.tickets.InsertTurn(ctx, NewTurn{
 		CommentID: replyID, TicketID: ticketID, GroupID: ticket.GroupID,
 		Turn: nextTurn, Role: "assistant", Status: "streaming",
-		Model: upstreamModel, Tier: tier, RequestID: requestID,
+		Model: upstreamModel, Tier: "", RequestID: requestID,
 	})
 	if err != nil {
 		return openAIError(502, err.Error(), "server_error", "upstream_error"), nil

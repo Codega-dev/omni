@@ -265,42 +265,28 @@ func strongConfig() Config {
 	return cfg
 }
 
-func TestModels_ReportsTiers(t *testing.T) {
-	decode := func(t *testing.T, srv *server) (map[string]json.RawMessage, []string) {
-		t.Helper()
-		raw, err := srv.models(context.Background(), nil)
-		if err != nil {
-			t.Fatalf("models: %v", err)
-		}
-		var out map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &out); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		var tiers []string
-		if err := json.Unmarshal(out["tiers"], &tiers); err != nil {
-			t.Fatalf("tiers: %v", err)
-		}
-		return out, tiers
+func TestModels_NoTiers(t *testing.T) {
+	srv := newTestServer(newFakeStore(), &fakeProvider{}, strongConfig())
+	srv.strong = &fakeProvider{}
+	raw, err := srv.models(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("models: %v", err)
 	}
-
-	t.Run("configured", func(t *testing.T) {
-		srv := newTestServer(newFakeStore(), &fakeProvider{}, strongConfig())
-		srv.strong = &fakeProvider{}
-		_, tiers := decode(t, srv)
-		if len(tiers) != 1 || tiers[0] != "strong" {
-			t.Errorf("tiers = %v, want [strong]", tiers)
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if _, ok := out["tiers"]; ok {
+		t.Errorf("reply has tiers key: %s", raw)
+	}
+	if _, ok := out["vision_tiers"]; ok {
+		t.Errorf("reply has vision_tiers key: %s", raw)
+	}
+	for _, key := range []string{"default", "models", "vision", "voice", "voice_message"} {
+		if _, ok := out[key]; !ok {
+			t.Errorf("reply missing %s: %s", key, raw)
 		}
-	})
-	t.Run("not configured", func(t *testing.T) {
-		srv := newTestServer(newFakeStore(), &fakeProvider{}, testConfig())
-		out, tiers := decode(t, srv)
-		if string(out["tiers"]) != "[]" {
-			t.Errorf("tiers = %s, want []", out["tiers"])
-		}
-		if len(tiers) != 0 {
-			t.Errorf("tiers = %v", tiers)
-		}
-	})
+	}
 }
 
 func TestModelsListsVision(t *testing.T) {
@@ -317,8 +303,8 @@ func TestModelsListsVision(t *testing.T) {
 		if string(out["vision"]) != "[]" {
 			t.Errorf("vision = %s, want []", out["vision"])
 		}
-		if string(out["vision_tiers"]) != "[]" {
-			t.Errorf("vision_tiers = %s, want []", out["vision_tiers"])
+		if _, ok := out["vision_tiers"]; ok {
+			t.Errorf("reply has vision_tiers key: %s", raw)
 		}
 	})
 	t.Run("configured", func(t *testing.T) {
@@ -331,17 +317,13 @@ func TestModelsListsVision(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out struct {
-			Vision      []string `json:"vision"`
-			VisionTiers []string `json:"vision_tiers"`
+			Vision []string `json:"vision"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			t.Fatal(err)
 		}
 		if len(out.Vision) != 1 || out.Vision[0] != "strong-model" {
 			t.Errorf("vision = %v, want [strong-model]", out.Vision)
-		}
-		if len(out.VisionTiers) != 1 || out.VisionTiers[0] != "strong" {
-			t.Errorf("vision_tiers = %v, want [strong]", out.VisionTiers)
 		}
 	})
 }

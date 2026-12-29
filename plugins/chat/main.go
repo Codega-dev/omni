@@ -9,7 +9,7 @@
 //
 // Handlers:
 //
-//	chat.models      {}                                              -> { default, models: [{id, label}], tiers, vision, vision_tiers, voice, voice_message }
+//	chat.models      {}                                              -> { default, models: [{id, label}], vision, voice, voice_message }
 //	chat.conversation.create { title?, model?, group_id? }           -> { ticket_id }
 //
 // ////	chat.conversations.import { group_id? }                          -> { copied, skipped, failed: [{session_id, messages, copied}] }
@@ -33,12 +33,11 @@
 // never a configuration fault. chat.models reports voice and
 // voice_message on every reply.
 //
-// Two seats serve turns. The default seat takes every completion that
-// names no tier: ordinary chat, a small fast model (a local
-// OpenAI-compatible model server works). The optional strong seat takes
-// tier "strong" and its own model. A deployment that leaves
-// CHAT_STRONG_ENDPOINT and CHAT_STRONG_MODEL empty has no strong tier;
-// chat.models then reports tiers: [] (otherwise ["strong"]).
+// Two model servers serve turns. The default server takes ordinary
+// chat, a small fast model (a local OpenAI-compatible model server
+// works). The optional second server serves its own models. A
+// deployment that leaves CHAT_STRONG_ENDPOINT and CHAT_STRONG_MODEL
+// empty has only the default server.
 //
 // Cached tokens: the provider reads usage.prompt_tokens_details.cached_tokens
 // into ChatMessages.cached_input_tokens, the part of input_tokens served

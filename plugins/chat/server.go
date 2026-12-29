@@ -79,62 +79,12 @@ const turnRequestCacheCap = 1024
 
 // ---- seats -----------------------------------------------------------------
 
-// tierStrong names the strong seat on the wire.
-const tierStrong = "strong"
-
-// knownTiers lists every tier other than the default, in the order
-// chat.models reports them.
-var knownTiers = []string{tierStrong}
-
 // turnSeat is a resolved seat: the provider a turn runs on, the model it
-// asks for, the seat whose prices the turn is charged at, and the tier
-// that names it ("" for the default seat).
+// asks for, and the seat whose prices the turn is charged at.
 type turnSeat struct {
 	provider provider.Provider
 	model    string
 	seat     Seat
-	tier     string
-}
-
-// resolveSeat decides which seat serves a turn asking for tier and model.
-// Tier "" is the default seat: model, when given, must be the default
-// model or one listed in CHAT_MODELS. Tier "strong" is the strong seat
-// with its own model; a model sent with it is refused. A tier that is
-// unknown or not configured is not reported.
-func (s *server) resolveSeat(tier, model string) (turnSeat, bool) {
-	tier = strings.TrimSpace(tier)
-	model = strings.TrimSpace(model)
-	switch tier {
-	case "":
-		if model == "" {
-			model = s.cfg.Default.Model
-		}
-		if !s.offersModel(model) {
-			return turnSeat{}, false
-		}
-		return turnSeat{provider: s.provider, model: model, seat: s.cfg.Default}, true
-	case tierStrong:
-		if s.strong == nil || !s.cfg.StrongConfigured() || model != "" {
-			return turnSeat{}, false
-		}
-		return turnSeat{provider: s.strong, model: s.cfg.Strong.Model, seat: s.cfg.Strong, tier: tierStrong}, true
-	default:
-		return turnSeat{}, false
-	}
-}
-
-// offersModel reports whether model is the default seat's model or one
-// listed in CHAT_MODELS.
-func (s *server) offersModel(model string) bool {
-	if model == s.cfg.Default.Model {
-		return true
-	}
-	for _, m := range offeredModels(s.cfg) {
-		if m.ID == model {
-			return true
-		}
-	}
-	return false
 }
 
 // ---- chat.models -----------------------------------------------------------
@@ -171,32 +121,17 @@ func offeredModels(cfg Config) []modelEntry {
 	return out
 }
 
-// models answers chat.models: the default model, the offered list, and
-// every tier a client may ask whether a seat is configured for. tiers is
-// always an array, [] when the deployment has none.
+// models answers chat.models: the default model, the offered list,
+// vision, voice and voice_message.
 func (s *server) models(_ context.Context, _ []byte) ([]byte, error) {
-	tiers := []string{}
-	for _, tier := range knownTiers {
-		if _, ok := s.resolveSeat(tier, ""); ok {
-			tiers = append(tiers, tier)
-		}
-	}
 	vision := s.cfg.VisionModels
 	if vision == nil {
 		vision = []string{}
 	}
-	visionTiers := []string{}
-	for _, tier := range tiers {
-		if seat, ok := s.resolveSeat(tier, ""); ok && s.cfg.TakesImages(seat.model) {
-			visionTiers = append(visionTiers, tier)
-		}
-	}
 	return json.Marshal(map[string]any{
 		"default":       s.cfg.Default.Model,
 		"models":        offeredModels(s.cfg),
-		"tiers":         tiers,
 		"vision":        vision,
-		"vision_tiers":  visionTiers,
 		"voice":         s.voiceLoaded(),
 		"voice_message": s.voiceMessage(),
 	})
