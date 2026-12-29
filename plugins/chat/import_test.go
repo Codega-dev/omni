@@ -164,6 +164,71 @@ func (f *fakeImports) TicketCopiedTurns(ctx context.Context, ticketID string) (c
 	return copied, hasLive, nil
 }
 
+func (f *fakeImports) ImportStates(ctx context.Context, sessionIDs []string) (map[string]ImportState, error) {
+	f.rec("ImportStates", ctx, strings.Join(sessionIDs, ","))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	states := make(map[string]ImportState, len(sessionIDs))
+	for _, sid := range sessionIDs {
+		st := ImportState{Messages: len(f.messages[sid])}
+		for _, m := range f.messages[sid] {
+			for _, a := range m.Attachments {
+				st.Files = append(st.Files, a.FileID)
+			}
+		}
+		if ref, ok := f.ticketsBySource[sid]; ok {
+			st.TicketID = ref.ID
+			for _, tr := range f.turns {
+				if tr.TicketID == ref.ID && strings.TrimSpace(tr.SourceCreatedAt) != "" {
+					st.Copied++
+				}
+			}
+			for _, a := range f.atts {
+				if a.TicketID == ref.ID {
+					st.TicketFiles = append(st.TicketFiles, a.FileID)
+				}
+			}
+		}
+		states[sid] = st
+	}
+	return states, nil
+}
+
+// TestImportSettledSessionsCostOneLook: once every session is copied,
+// a later import learns that from ImportStates alone and reads no
+// session's messages, ticket, turn rows or thread again. A client runs
+// the import each time it lists the person's chats, so this is the
+// cost of opening the chat list.
+func TestImportSettledSessionsCostOneLook(t *testing.T) {
+	fi := newFakeImports(t)
+	for i := 1; i <= 3; i++ {
+		sid := fmt.Sprintf("s-%d", i)
+		fi.seedSession(ImportSession{ID: sid, UserID: "u-1", Title: "old chat", CreatedAt: "2024-01-01T00:00:00Z"},
+			ImportMessage{ID: sid + "-m1", SessionID: sid, Seq: 1, Role: "user", Status: "done", Content: "hello", CreatedAt: "2024-01-01T00:00:00Z",
+				Attachments: []Attachment{{FileID: sid + "-f", Name: "a.png", MIME: "image/png"}}},
+			ImportMessage{ID: sid + "-m2", SessionID: sid, Seq: 2, Role: "assistant", Status: "done", Content: "hi", CreatedAt: "2024-01-01T00:00:01Z"},
+		)
+	}
+	srv, _ := newImportServer(t, fi)
+	if reply := runImport(t, srv); reply.Copied != 3 || reply.Skipped != 0 || len(reply.Failed) != 0 {
+		t.Fatalf("first reply = %+v, want 3 copied", reply)
+	}
+
+	before := len(fi.callLog())
+	if reply := runImport(t, srv); reply.Copied != 0 || reply.Skipped != 3 || len(reply.Failed) != 0 {
+		t.Fatalf("second reply = %+v, want 3 skipped", reply)
+	}
+	second := fi.callLog()[before:]
+	if n := countCalls(second, "ImportStates"); n != 1 {
+		t.Errorf("ImportStates calls = %d, want 1", n)
+	}
+	for _, method := range []string{"ListImportMessages", "TicketBySourceSession", "TicketCopiedTurns", "ListThread", "InsertTicketAttachment"} {
+		if n := countCalls(second, method); n != 0 {
+			t.Errorf("%s calls in the second run = %d, want 0", method, n)
+		}
+	}
+}
+
 func (f *fakeImports) ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error) {
 	f.rec("ListImportMessages", ctx, sessionID)
 	f.mu.Lock()

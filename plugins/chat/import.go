@@ -118,6 +118,43 @@ type ImportTurn struct {
 	SourceCreatedAt   string
 }
 
+// ImportState is one old session and its ticket as the copy's first
+// look reads them, for many sessions in one pass: the session's message
+// count and its messages' attachment files, and the ticket's copied
+// turn rows and attachment files.
+//
+// **invariant:** TicketID is set only when exactly one Conversations
+// ticket names the session; with none, or more than one, it is "" and
+// the session is never settled.
+type ImportState struct {
+	Messages    int      // the session's ChatMessages rows
+	Files       []string // file ids of those messages' attachments
+	TicketID    string   // the one ticket naming the session, or ""
+	Copied      int      // the ticket's copied turn rows
+	TicketFiles []string // file ids of the ticket's attachments
+}
+
+// settled reports whether an earlier run finished the session: its
+// ticket holds as many copied turn rows as the session has messages,
+// and every attachment file of those messages. A settled session needs
+// no further read or write; anything else goes through importSession,
+// which decides from the rows themselves.
+func (st ImportState) settled() bool {
+	if st.TicketID == "" || st.Copied != st.Messages {
+		return false
+	}
+	have := make(map[string]bool, len(st.TicketFiles))
+	for _, f := range st.TicketFiles {
+		have[f] = true
+	}
+	for _, f := range st.Files {
+		if !have[f] {
+			return false
+		}
+	}
+	return true
+}
+
 // importStore is what the import and the pending report add to the
 // ticket path's persistence: the old transcript tables' reads and the
 // ticket-side writes the copy makes beyond TicketStore's methods. Every
@@ -140,6 +177,11 @@ type importStore interface {
 	// whether the ticket holds any turn row that is not a copied one,
 	// a live row a continued chat on the ticket wrote.
 	TicketCopiedTurns(ctx context.Context, ticketID string) (copied int, hasLive bool, err error)
+	// ImportStates returns, for every given session at once, what the
+	// copy needs to tell a finished session from one with work left.
+	// Its cost is a fixed number of reads however many sessions are
+	// asked about. A session no row mentions has the zero state.
+	ImportStates(ctx context.Context, sessionIDs []string) (map[string]ImportState, error)
 	// ListImportMessages returns the session's ChatMessages rows in
 	// seq order, with every fact the turn row copies.
 	ListImportMessages(ctx context.Context, sessionID string) ([]ImportMessage, error)
@@ -181,7 +223,9 @@ type importReply struct {
 // the assistant and system comments and every turn row run under the
 // plugin's own key. A session whose ticket already holds as many copied
 // turn rows as the session has messages is skipped; a session an
-// earlier run left part-way is resumed. Two imports for one person run
+// earlier run left part-way is resumed. The sessions an earlier run
+// finished are found in one pass over all of them (ImportStates) and
+// cost nothing more. Two imports for one person run
 // one after the other inside the plugin process: the copy decides per
 // session from the ticket it reads, and two runs at once would both
 // find the session not copied yet and write it twice. The reply counts
@@ -216,7 +260,25 @@ func (s *server) conversationsImport(ctx context.Context, body []byte) ([]byte, 
 		return nil, err
 	}
 	reply := importReply{Failed: []importFailure{}}
+	// One look at every session first: a client calls this each time it
+	// lists the person's chats, and after the first run every session
+	// is settled. Reading each session's rows again to learn that took
+	// six reads a session, and the listing timed out.
+	var states map[string]ImportState
+	if len(sessions) > 0 {
+		ids := make([]string, len(sessions))
+		for i, sess := range sessions {
+			ids[i] = sess.ID
+		}
+		if states, err = s.imports.ImportStates(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
 	for _, sess := range sessions {
+		if states[sess.ID].settled() {
+			reply.Skipped++
+			continue
+		}
 		msgs, err := s.imports.ListImportMessages(ctx, sess.ID)
 		if err != nil {
 			return nil, err

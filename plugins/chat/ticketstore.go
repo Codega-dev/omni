@@ -893,6 +893,108 @@ func (s *graphQLTicketStore) TicketBySourceSession(ctx context.Context, sessionI
 	return &ImportTicketRef{ID: out.Tickets[0].ID, GroupID: out.Tickets[0].GroupID}, nil
 }
 
+// ImportStates reads the sessions' messages, their tickets, and the
+// tickets' turn rows and attachments: four reads for any number of
+// sessions, two when no ticket names any of them.
+func (s *graphQLTicketStore) ImportStates(ctx context.Context, sessionIDs []string) (map[string]ImportState, error) {
+	states := make(map[string]ImportState, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return states, nil
+	}
+	var msgs struct {
+		Rows []struct {
+			SessionID   string          `json:"sessionId"`
+			Attachments json.RawMessage `json:"attachments"`
+		} `json:"chatMessages"`
+	}
+	if err := s.mutate(ctx,
+		`query($ids: [UUID!]!) { chatMessages(filter: {sessionId: {_in: $ids}}) { sessionId attachments } }`,
+		map[string]any{"ids": sessionIDs}, &msgs); err != nil {
+		return nil, fmt.Errorf("chat: import states: messages: %w", err)
+	}
+	for _, row := range msgs.Rows {
+		st := states[row.SessionID]
+		st.Messages++
+		for _, a := range decodeAttachments(row.Attachments) {
+			st.Files = append(st.Files, a.FileID)
+		}
+		states[row.SessionID] = st
+	}
+
+	var tickets struct {
+		Rows []struct {
+			ID              string `json:"id"`
+			SourceSessionID string `json:"sourceSessionId"`
+		} `json:"conversations"`
+	}
+	if err := s.mutate(ctx,
+		`query($ids: [UUID!]!) { conversations(filter: {sourceSessionId: {_in: $ids}}) { id sourceSessionId } }`,
+		map[string]any{"ids": sessionIDs}, &tickets); err != nil {
+		return nil, fmt.Errorf("chat: import states: tickets: %w", err)
+	}
+	// A session two tickets name is left without a ticket id: it is
+	// never settled, and the copy reads its rows the long way.
+	named := map[string]int{}
+	for _, row := range tickets.Rows {
+		named[row.SourceSessionID]++
+	}
+	sessionByTicket := map[string]string{}
+	var ticketIDs []string
+	for _, row := range tickets.Rows {
+		if named[row.SourceSessionID] != 1 {
+			continue
+		}
+		st := states[row.SourceSessionID]
+		st.TicketID = row.ID
+		states[row.SourceSessionID] = st
+		sessionByTicket[row.ID] = row.SourceSessionID
+		ticketIDs = append(ticketIDs, row.ID)
+	}
+	if len(ticketIDs) == 0 {
+		return states, nil
+	}
+
+	var turns struct {
+		Rows []struct {
+			TicketID        string `json:"ticketId"`
+			SourceCreatedAt string `json:"sourceCreatedAt"`
+		} `json:"ticketCommentTurns"`
+	}
+	if err := s.mutate(ctx,
+		`query($ids: [UUID!]!) { ticketCommentTurns(filter: {ticketId: {_in: $ids}}) { ticketId sourceCreatedAt } }`,
+		map[string]any{"ids": ticketIDs}, &turns); err != nil {
+		return nil, fmt.Errorf("chat: import states: turns: %w", err)
+	}
+	for _, row := range turns.Rows {
+		if strings.TrimSpace(row.SourceCreatedAt) == "" {
+			continue
+		}
+		sid := sessionByTicket[row.TicketID]
+		st := states[sid]
+		st.Copied++
+		states[sid] = st
+	}
+
+	var atts struct {
+		Rows []struct {
+			TicketID string `json:"ticketId"`
+			FileID   string `json:"fileId"`
+		} `json:"ticketAttachments"`
+	}
+	if err := s.mutate(ctx,
+		`query($ids: [UUID!]!) { ticketAttachments(filter: {ticketId: {_in: $ids}}) { ticketId fileId } }`,
+		map[string]any{"ids": ticketIDs}, &atts); err != nil {
+		return nil, fmt.Errorf("chat: import states: attachments: %w", err)
+	}
+	for _, row := range atts.Rows {
+		sid := sessionByTicket[row.TicketID]
+		st := states[sid]
+		st.TicketFiles = append(st.TicketFiles, row.FileID)
+		states[sid] = st
+	}
+	return states, nil
+}
+
 func (s *graphQLTicketStore) TicketCopiedTurns(ctx context.Context, ticketID string) (copied int, hasLive bool, err error) {
 	var out struct {
 		Turns []struct {
