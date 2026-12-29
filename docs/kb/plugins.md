@@ -537,6 +537,11 @@ nil filter subscribes to everything on that field. The subscriber reconnects
 automatically on drop with the same 1s→30s backoff; the handler never sees the
 reconnect.
 
+An event is delivered once, to who is listening. `p.OnReconnect(fn)` runs after every
+re-subscribe, to catch up on what was missed; `p.OnSubscribe(fn)` runs after the first
+one too, for a plugin that keeps a copy of what its events tell of and read it before it
+listened.
+
 A plugin can also **emit** ephemeral events with `p.Publish(ctx, type, payload)` — a
 signal with no table and no row, delivered to subscribers of
 `events(types: [...])`. It is the symmetric inverse of `OnEvent`: relay a signal

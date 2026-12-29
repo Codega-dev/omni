@@ -86,6 +86,11 @@ type Subscriber struct {
 	// since your bookmark and handle it as if it had arrived. Set it
 	// through Plugin.OnReconnect to cover every subscription at once.
 	OnReconnect func(ctx context.Context)
+
+	// OnSubscribe, when set, fires as OnReconnect does and also after the first
+	// subscribe. It is for a plugin that keeps a copy of what the events tell of: an
+	// event from between its first read and the first subscribe is lost too.
+	OnSubscribe func(ctx context.Context)
 }
 
 // NewSubscriber builds a Subscriber tied to the same endpoint and
@@ -139,6 +144,9 @@ func (s *Subscriber) Run(ctx context.Context, handler EventHandler) error {
 			since = time.Now()
 			if resync && s.OnReconnect != nil {
 				s.OnReconnect(ctx)
+			}
+			if s.OnSubscribe != nil {
+				s.OnSubscribe(ctx)
 			}
 		}
 		if err := s.runOnce(ctx, handler, subscribed); err != nil && ctx.Err() == nil {

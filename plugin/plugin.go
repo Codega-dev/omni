@@ -201,6 +201,8 @@ type Plugin struct {
 	config       *configStore
 	// onReconnect is the catch-up hook set by OnReconnect.
 	onReconnect func(ctx context.Context, field string)
+	// onSubscribe is the hook set by OnSubscribe.
+	onSubscribe func(ctx context.Context, field string)
 }
 
 // OnReconnect registers fn to run after any subscription re-subscribes
@@ -211,6 +213,17 @@ type Plugin struct {
 func (p *Plugin) OnReconnect(fn func(ctx context.Context, field string)) {
 	p.mu.Lock()
 	p.onReconnect = fn
+	p.mu.Unlock()
+}
+
+// OnSubscribe registers fn to run after every subscribe of any subscription, the
+// first included, on the subscription's goroutine: until fn returns no event is
+// handled. A plugin that keeps a copy of what its events tell of reads it again here,
+// for an event from between its first read and the first subscribe is lost as one from
+// a cut connection is. Set it before Run.
+func (p *Plugin) OnSubscribe(fn func(ctx context.Context, field string)) {
+	p.mu.Lock()
+	p.onSubscribe = fn
 	p.mu.Unlock()
 }
 
@@ -329,12 +342,16 @@ func (p *Plugin) Run(ctx context.Context) error {
 		errCh <- err
 	}
 	p.mu.Lock()
-	onReconnect := p.onReconnect
+	onReconnect, onSubscribe := p.onReconnect, p.onSubscribe
 	p.mu.Unlock()
 	for _, rh := range handlers {
 		if rh.subscriber.OnReconnect == nil && onReconnect != nil {
 			field := rh.subscriber.Field
 			rh.subscriber.OnReconnect = func(ctx context.Context) { onReconnect(ctx, field) }
+		}
+		if rh.subscriber.OnSubscribe == nil && onSubscribe != nil {
+			field := rh.subscriber.Field
+			rh.subscriber.OnSubscribe = func(ctx context.Context) { onSubscribe(ctx, field) }
 		}
 		wg.Add(1)
 		go func(rh registeredHandler) {

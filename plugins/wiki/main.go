@@ -307,6 +307,18 @@ func main() {
 		})
 	}
 
+	// An event is told once, to who listens. What was published between the load above
+	// and the first subscription, or while omni was away, is read when a subscription
+	// stands. The one hook runs on the one subscription's goroutine.
+	stopCatchUp := func() {}
+	p.OnSubscribe(func(ctx context.Context, _ string) {
+		stopCatchUp()
+		ctx, stopCatchUp = context.WithCancel(ctx)
+		for _, r := range repos.list {
+			go r.srv.catchUp(ctx)
+		}
+	})
+
 	// The backend may not be registered yet at startup (start order) or
 	// may be down: retry the initial load in the background with a capped
 	// backoff until the first success, then stop. Event-driven reloads

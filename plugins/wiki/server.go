@@ -340,6 +340,26 @@ func (s *server) retryInitialLoad(ctx context.Context) {
 	}
 }
 
+// catchUp reads the pages again, and goes on trying until that worked once: after a
+// restart of omni this plugin may be back before the one that has the files.
+func (s *server) catchUp(ctx context.Context) {
+	lastLogged := ""
+	for delay := initialRetryBase; ctx.Err() == nil; delay = min(2*delay, initialRetryMax) {
+		err := s.reload()
+		if err == nil {
+			return
+		}
+		if msg := err.Error(); msg != lastLogged {
+			log.Printf("wiki plugin: read what was published meanwhile: %v — retrying", err)
+			lastLogged = msg
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+	}
+}
+
 // --- handlers ----------------------------------------------------------------
 
 // tree is wiki.tree: the menu of the published pages or of a draft (menu).

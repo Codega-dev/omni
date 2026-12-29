@@ -167,3 +167,24 @@ func TestStartup_WaitsThenLoads(t *testing.T) {
 		t.Fatalf("List calls grew from %d to %d after load: retry loop is still polling", calls, got)
 	}
 }
+
+// TestCatchUp_ReadsWhatNoEventTold: a page published while the plugin was not listening
+// is served once a subscription stands, though the files are not to be had at first.
+func TestCatchUp_ReadsWhatNoEventTold(t *testing.T) {
+	oldBase, oldMax := initialRetryBase, initialRetryMax
+	initialRetryBase, initialRetryMax = 5*time.Millisecond, 20*time.Millisecond
+	defer func() { initialRetryBase, initialRetryMax = oldBase, oldMax }()
+
+	src := &flakySource{inner: newFakeSource(map[string]string{"a.md": "1"})}
+	s := &server{src: src}
+	if err := s.reload(); err != nil {
+		t.Fatal(err)
+	}
+	src.inner, src.failsLeft = newFakeSource(map[string]string{"a.md": "1", "b.md": "2"}), 2
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.catchUp(ctx)
+	if len(s.pages) != 2 {
+		t.Errorf("%d pages", len(s.pages))
+	}
+}
