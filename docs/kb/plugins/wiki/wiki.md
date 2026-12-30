@@ -1693,7 +1693,7 @@ is for work, and the file is what is kept.
 |---|---|
 | Questions in a list | 1000 |
 | Text in a list | 4 MB |
-| A file that is loaded | 2 MB |
+| A file that is loaded | 5 MB |
 | Questions of one list that are with the model at a time | 6 |
 | How long a question waits for its turn | 55 minutes; then its row says so |
 | Lists for a repository | 200; one that was not used for an hour makes room, else the next person is refused for now |

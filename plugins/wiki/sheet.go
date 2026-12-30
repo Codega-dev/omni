@@ -45,10 +45,12 @@ import (
 const (
 	sheetAtOnce = 6
 	// sheetMost is how many rows a list has at most, sheetBytes how much text is in them,
-	// and sheetFileMost how large the file they come from is.
+	// and sheetFileMost how large the file they come from is: more than the text, since the
+	// file of a list names the cited sources twice and has their addresses. In base64 it has
+	// to go into one request to a plugin, which is 8 MB.
 	sheetMost     = 1000
 	sheetBytes    = 4 << 20
-	sheetFileMost = 2 << 20
+	sheetFileMost = 5 << 20
 	// sheetsMost is how many lists there are at most. One that nobody used for sheetIdle
 	// makes room for another.
 	sheetsMost = 200

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"example.com/omni-plugin-wiki/internal/sheet"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
@@ -350,7 +351,7 @@ func TestSheet_WhoMay(t *testing.T) {
 	r.refused("load", `{"file":{"name":"x.xlsx","data":"UEsDBAA="}}`, "x.xlsx could not be read: it is not text in UTF-8")
 	r.refused("load", `{"file":{"name":"x.csv","data":""}}`, "There are no questions in x.csv")
 	r.refused("load", `{"file":{"name":"x.csv","data":"`+base64.StdEncoding.EncodeToString([]byte(strings.Repeat("When?\n", sheetMost+1)))+`"}}`, "at most 1000 questions")
-	r.refused("load", `{"file":{"name":"x.csv","data":"`+strings.Repeat("A", 3<<20)+`"}}`, "larger than 2 MB")
+	r.refused("load", `{"file":{"name":"x.csv","data":"`+strings.Repeat("A", 7<<20)+`"}}`, "larger than 5 MB")
 }
 
 // A long list is shown in parts, and the last says that nothing follows, so that a question
@@ -459,6 +460,28 @@ func TestSheet_HowMuch(t *testing.T) {
 	r.do("remove", `{"all":true}`)
 	r.load("Original Input,Output\n" + strings.Repeat("When?,Now.\n", sheetMost))
 	r.refused("add", `{}`, "at most 1000 questions")
+}
+
+// A long list that was saved can be loaded again, and nothing of it is asked again.
+func TestSheet_FullAndBack(t *testing.T) {
+	r := openSheets(t)
+	rows := make([]sheet.Row, sheetMost)
+	for i := range rows {
+		rows[i] = sheet.Row{Question: strings.Repeat("When is it hot? ", 10), Answer: strings.Repeat("In summer. ", 90), Asked: &sheet.Asked{Style: strings.Repeat("In rhyme. ", 40)}}
+		for n := range 6 {
+			rows[i].Sources = append(rows[i].Sources, sheet.Source{Title: fmt.Sprint("The page of the oven, part ", n), Path: fmt.Sprintf("kitchen/tools/the-page-of-the-oven-%d.md", n), Cited: n < 2})
+		}
+	}
+	r.load(string(sheet.Write(rows, func(s sheet.Source) string { return "https://wiki.example/#/" + s.Path })))
+	saved := r.do("file", `{}`)["text"].(string)
+	if len(saved) < 2<<20 {
+		t.Errorf("a long list has only %d bytes", len(saved))
+	}
+	r.do("remove", `{"all":true}`)
+	r.load(saved)
+	if again := r.do("file", `{}`)["text"]; again != saved || len(r.asked) != 0 {
+		t.Errorf("read back it differs, or was asked: %d", len(r.asked))
+	}
 }
 
 func TestSheets_Room(t *testing.T) {
