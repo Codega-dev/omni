@@ -197,6 +197,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // plugin.Window.Time, on a host without zones
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"

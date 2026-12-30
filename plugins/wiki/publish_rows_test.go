@@ -78,7 +78,7 @@ func TestPublishRows(t *testing.T) {
 			says: "|It was to be published at 2026-12-20 09:00, and was not: it changed.|| Publish",
 		},
 	} {
-		c.choose.Zone = 60
+		c.choose.Zone = "Europe/Paris"
 		got := publishRows(c.check, !c.not, c.behind, strings.ToUpper, c.choose, publishNow)
 		says := strings.Join([]string{got.Stop, got.Warn, got.Info, " " + got.OK}, "|")
 		if !got.Ready {
@@ -89,8 +89,13 @@ func TestPublishRows(t *testing.T) {
 		}
 	}
 	// It is past midnight there, so tomorrow is a day later.
-	if got := publishRows(publishCheck{}, true, behindCount{}, strings.ToUpper, publishChoices{Window: plugin.Window{Zone: 60}}, publishNow); got.At != "2026-12-23T09:00:00+01:00" {
+	if got := publishRows(publishCheck{}, true, behindCount{}, strings.ToUpper, publishChoices{Window: plugin.Window{Zone: "Europe/Paris"}}, publishNow); got.At != "2026-12-23T09:00:00+01:00" {
 		t.Errorf("proposes %s", got.At)
+	}
+	// The clocks go forward in the night, and it is nine by the new time.
+	before := time.Date(2026, 3, 28, 12, 0, 0, 0, time.UTC)
+	if got := publishRows(publishCheck{}, true, behindCount{}, strings.ToUpper, publishChoices{Window: plugin.Window{Zone: "Europe/Paris"}}, before); got.At != "2026-03-29T09:00:00+02:00" {
+		t.Errorf("before the clocks change it proposes %s", got.At)
 	}
 }
 

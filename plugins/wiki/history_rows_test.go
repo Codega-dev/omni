@@ -26,7 +26,7 @@ func TestPastRows(t *testing.T) {
 		{Name: "first.pdf", Date: "2026-12-18", Version: "1", Source: sourcePublished},
 		{Name: "regen.pdf", Date: "2026-12-18", Version: "0.9", Source: sourceRegen},
 	}
-	all := pastRows(pastVersions(), archived, false, "", true, plugin.Window{Zone: -240})
+	all := pastRows(pastVersions(), archived, false, "", true, plugin.Window{Zone: "America/Halifax"})
 	var got []string
 	for _, r := range all.Rows.Rows {
 		can := ""
@@ -65,6 +65,18 @@ func TestPastRows(t *testing.T) {
 	}
 	if none := pastRows(nil, nil, false, "", true, plugin.Window{}); none.Note == "" || none.Total != 0 || none.Rows.Rows == nil {
 		t.Errorf("without a version: %+v", none)
+	}
+}
+
+// One window has versions from both sides of a clock change, each with the time that the
+// person's clock had then.
+func TestPastRows_AcrossAClockChange(t *testing.T) {
+	version := func(sha, at string) historyRow {
+		return historyRow{HistoryEntry: backend.HistoryEntry{Sha: sha, Date: at, Message: "Edit", Author: "Ada", Version: sha}}
+	}
+	got := pastRows([]historyRow{version("b", "2026-03-29T08:00:00Z"), version("a", "2026-03-28T08:00:00Z")}, nil, false, "", true, plugin.Window{Zone: "Europe/Paris"}).Rows.Rows
+	if len(got) != 2 || !strings.HasPrefix(got[0].Label, "2026-03-29 10:00") || !strings.HasPrefix(got[1].Label, "2026-03-28 09:00") {
+		t.Errorf("%+v", got)
 	}
 }
 

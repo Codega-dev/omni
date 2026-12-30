@@ -70,7 +70,7 @@ func TestMapStatus_inWords(t *testing.T) {
 		"building, 40%":              {Building: true, Done: .4},
 		"another map is being built": {Busy: true},
 	} {
-		if got := st.about(plugin.Window{Zone: 60}); got != want {
+		if got := st.about(plugin.Window{Zone: "Europe/Paris"}); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
 	}

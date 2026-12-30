@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	_ "time/tzdata"
 )
 
 func TestCut(t *testing.T) {
@@ -43,14 +44,35 @@ func TestRowsOnTheWire(t *testing.T) {
 		Draft string `json:"draft"`
 		Window
 	}
-	if err := json.Unmarshal([]byte(`{"draft":"d","offset":2,"limit":3,"parent":"p","zone":-240}`), &req); err != nil || req.Window != (Window{2, 3, "p", -240}) {
+	if err := json.Unmarshal([]byte(`{"draft":"d","offset":2,"limit":3,"parent":"p","zone":"Europe/Paris"}`), &req); err != nil || req.Window != (Window{2, 3, "p", "Europe/Paris"}) {
 		t.Errorf("%+v, %v", req, err)
 	}
 }
 
 func TestWindow_Time(t *testing.T) {
-	at := time.Date(2026, 12, 20, 2, 30, 0, 0, time.UTC)
-	if got := (Window{Zone: -240}).Time(at).Format("2006-01-02 15:04"); got != "2026-12-19 22:30" {
-		t.Error(got)
+	here := time.Local
+	time.Local = time.FixedZone("the server's", 5*60*60)
+	defer func() { time.Local = here }()
+	for _, c := range []struct{ zone, at, want string }{
+		// The clocks go forward at 01:00 UTC on 29 March 2026, and back on 25 October.
+		{"Europe/Paris", "2026-03-29T00:59:00Z", "2026-03-29 01:59"},
+		{"Europe/Paris", "2026-03-29T01:00:00Z", "2026-03-29 03:00"},
+		{"Europe/Paris", "2026-10-25T00:30:00Z", "2026-10-25 02:30"},
+		{"Europe/Paris", "2026-10-25T01:30:00Z", "2026-10-25 02:30"},
+		{"America/New_York", "2026-12-20T02:30:00Z", "2026-12-19 21:30"},
+		{"Asia/Kathmandu", "2026-12-20T02:30:00Z", "2026-12-20 08:15"},
+		{"", "2026-07-01T12:00:00Z", "2026-07-01 12:00"},
+		{"UTC", "2026-07-01T12:00:00Z", "2026-07-01 12:00"},
+		{"Nowhere/At_All", "2026-07-01T12:00:00Z", "2026-07-01 12:00"},
+		{"../etc/passwd", "2026-07-01T12:00:00Z", "2026-07-01 12:00"},
+		{"Local", "2026-07-01T12:00:00Z", "2026-07-01 12:00"},
+	} {
+		at, err := time.Parse(time.RFC3339, c.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (Window{Zone: c.zone}).Time(at).Format("2006-01-02 15:04"); got != c.want {
+			t.Errorf("%s in %q: %s, want %s", c.at, c.zone, got, c.want)
+		}
 	}
 }

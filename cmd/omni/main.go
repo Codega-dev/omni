@@ -33,6 +33,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	_ "time/tzdata" // plugin.Window.Time, on a host without zones
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"

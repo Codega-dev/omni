@@ -28,7 +28,7 @@ func TestSearchReports(t *testing.T) {
 	s := &server{readFeedback: func(context.Context) ([]feedbackReport, error) { return all, err }}
 	read := func() (out listed) {
 		t.Helper()
-		raw, err := s.searchReports(context.Background(), []byte(`{"offset":0,"limit":20,"zone":120}`))
+		raw, err := s.searchReports(context.Background(), []byte(`{"offset":0,"limit":20,"zone":"Europe/Paris"}`))
 		if err != nil || json.Unmarshal(raw, &out) != nil {
 			t.Fatalf("%s, %v", raw, err)
 		}

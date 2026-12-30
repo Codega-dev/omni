@@ -155,6 +155,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // plugin.Window.Time, on a host without zones
 
 	"example.com/omni-plugin-search/internal/cache"
 	"example.com/omni-plugin-search/internal/db"

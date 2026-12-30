@@ -79,6 +79,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // plugin.Window.Time, on a host without zones
 
 	"example.com/omni-plugin-git/gitrepo"
 	"example.com/omni/plugin"

@@ -65,7 +65,7 @@ func TestStatusAndPull(t *testing.T) {
 		}
 	}) {
 		t.Helper()
-		raw, err := rs.status(humanCtx("anywhere"), []byte(`{"rows":true,"zone":60}`))
+		raw, err := rs.status(humanCtx("anywhere"), []byte(`{"rows":true,"zone":"Europe/Paris"}`))
 		if err != nil || json.Unmarshal(raw, &out) != nil || !out.Listed || len(out.Rows) != 2 {
 			t.Fatalf("rows = %s, %v", raw, err)
 		}

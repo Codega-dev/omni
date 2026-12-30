@@ -90,6 +90,11 @@ func (w *world) testWikiPages(t *testing.T) {
 		if restores != edits {
 			t.Errorf("%s is offered to restore a version: %v", p.email, restores)
 		}
+		// Kathmandu is 5 hours and 45 minutes ahead all year, so no version has one time in both.
+		here, there := rowsOf(t, p, "wiki.history", obj{"path": path, "rows": true, "zone": ""}), rowsOf(t, p, "wiki.history", obj{"path": path, "rows": true, "zone": "Asia/Kathmandu"})
+		if len(here.Rows) == 0 || len(here.Rows) != len(there.Rows) || here.Rows[0].Label == there.Rows[0].Label {
+			t.Errorf("the clock of %s: %+v and %+v", p.email, here.Rows, there.Rows)
+		}
 		if got := rowsOf(t, p, "wiki.guides", obj{"draft": draft, "rows": true}); got.May != edits {
 			t.Errorf("%s is offered to make a guide: %v", p.email, got.May)
 		}

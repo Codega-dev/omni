@@ -257,7 +257,8 @@ plugin for storage, with the server authenticating the hop.
   - `archived` lists all the PDFs the archive holds of the page.
   With `{ path, rows: true, offset?, limit?, zone? }` it answers for the plugin's own page
   instead: `{ note, rows, total }`, the versions and the PDFs from before the wiki, newest first,
-  each with what may be done with it (`can_open`, `can_save`, `can_restore`).
+  each with what may be done with it (`can_open`, `can_save`, `can_restore`). `zone` is the name of
+  the person's time zone, such as `Europe/Paris`, for the times in the rows; UTC without it.
 - `wiki.history.restore { slug | path, version, draft? }` — `wiki.save_many`'s answer, or
   `{ status: "unchanged", draft }` when the page is like that already (editors). The page
   as it was at `version` is saved to the draft, or to a new one named after it. A page that

@@ -75,7 +75,10 @@ overrides what the plugin serves.
   names, and wires take `Changed`, `Submitted` and `SelectionChanged` too.
   The handler of a list embeds `plugin.Window` in its request and
   `plugin.Rows` in its answer (`plugin/rows.go`): rows ready to show, since
-  a page has no expressions; `Window.Time` puts a time on the person's clock.
+  a page has no expressions. `Window.Time` puts a time on the clock of
+  `Window.Zone`, the name of the person's time zone (`Europe/Paris`), and on
+  UTC where there is none or it is not known. A plugin that uses it imports
+  `time/tzdata`, since its host may have no zones.
   A page may also show the row selected in a list, ask before a wire runs,
   leave a slot for a part that the application makes, make a card for
   every row, show a list bit by bit, mark parts of a text (`plugin.Marked`),

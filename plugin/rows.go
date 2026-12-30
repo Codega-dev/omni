@@ -14,12 +14,23 @@ type Window struct {
 	Limit int `json:"limit"`
 	// Parent is the key of the row whose rows below it are asked for, "" for the top.
 	Parent string `json:"parent"`
-	// Zone is how many minutes the person's clock is ahead of UTC: see Time.
-	Zone int `json:"zone"`
+	// Zone names the person's time zone as the IANA database does, such as "Europe/Paris":
+	// see Time.
+	Zone string `json:"zone"`
 }
 
-// Time is t as the person's clock has it, for a row that says when.
-func (w Window) Time(t time.Time) time.Time { return t.In(time.FixedZone("", w.Zone*60)) }
+// Time is t as the person's clock has it at that time of the year, for a row that says when.
+// It is UTC where Zone is empty or no zone that this program knows: a list is worth more than
+// its times, so it does not fail for them, and the clock of the server's host, which "Local"
+// would be, is nobody's who asks. A program that uses it imports time/tzdata, since its host
+// may have no zones.
+func (w Window) Time(t time.Time) time.Time {
+	at, err := time.LoadLocation(w.Zone)
+	if err != nil || at == time.Local {
+		at = time.UTC
+	}
+	return t.In(at)
+}
 
 // Rows is the answer for a window. A handler embeds it beside other fields, which the
 // page can show in its labels.

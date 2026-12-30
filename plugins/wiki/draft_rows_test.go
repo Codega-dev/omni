@@ -17,7 +17,7 @@ func TestDraftRow_Told(t *testing.T) {
 	d := draftRow{Creator: "ada@example.test", CreatorName: "Ada", Created: "2026-12-21T02:00:00Z", AssigneeName: "Grace", Errors: number(0),
 		Signatures: &rowSigns{Needed: true, Waiting: true, People: 1, AnyOf: 1}, Review: &rowReview{Suggestions: 2, Unreadable: 1},
 		Schedule: &scheduleOut{PublishAt: "2026-12-22T12:00:00Z"}}
-	w := plugin.Window{Zone: 60}
+	w := plugin.Window{Zone: "Europe/Paris"}
 	if got, want := d.told(w), "Made by Ada, 2026-12-21 03:00 · Assigned to Grace · No errors · 2 signatures missing · Suggestions to settle · 1 unreadable review · To be published 2026-12-22 13:00"; got != want {
 		t.Errorf("%q\nwant\n%q", got, want)
 	}
