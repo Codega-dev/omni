@@ -16,6 +16,10 @@ import (
 // answer has a few of each; a file can say anything.
 const inRow = 100
 
+// styleMost is how long a list's instructions in a file may be, in bytes. A longer one is
+// more than an answer is ever asked with, and is left out.
+const styleMost = 4 << 10
+
 // ErrNotText is a file that is no text in UTF-8, such as a workbook.
 var ErrNotText = errors.New(`it is not text in UTF-8: save it from the spreadsheet as "CSV UTF-8"`)
 
@@ -139,7 +143,8 @@ func separator(data []byte) rune {
 // headings, or the column that is headed "Question" or "Questions", or else the first one.
 //
 // **Ensures:** a cell may hold line breaks and separators when it is quoted. Rows without a
-// question are left out. What comes after most rows is not read.
+// question are left out. What comes after most rows is not read. A row has its own copy of
+// its texts, and keeps nothing else of the file.
 // **On what is no text in UTF-8:** ErrNotText.
 func Read(data []byte, most int) ([]Row, error) {
 	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
@@ -183,7 +188,9 @@ func read(data []byte, comma rune, most int) ([]Row, error) {
 			}
 			return ""
 		}
-		row := Row{Question: cell(colQuestion), Instructions: cell(colRowHow), Answer: cell(colAnswer)}
+		// A cell is a part of the text of its whole line, which lives as long as the cell.
+		own := func(col string) string { return strings.Clone(cell(col)) }
+		row := Row{Question: own(colQuestion), Instructions: own(colRowHow), Answer: own(colAnswer)}
 		if row.Question == "" {
 			continue
 		}
@@ -202,11 +209,15 @@ func read(data []byte, comma rune, most int) ([]Row, error) {
 		}
 		for _, q := range strings.SplitN(cell(colOpen), " | ", inRow+1) {
 			if q = strings.TrimSpace(q); q != "" && len(row.Parts) < inRow {
-				row.Parts, row.OnlyOpen = append(row.Parts, Part{Question: q}), true
+				row.Parts, row.OnlyOpen = append(row.Parts, Part{Question: strings.Clone(q)}), true
 			}
 		}
 		if row.Answer != "" || row.OnlyOpen {
-			a := row.Ask(cell(colStyle))
+			style := ""
+			if len(cell(colStyle)) <= styleMost {
+				style = own(colStyle)
+			}
+			a := row.Ask(style)
 			row.Asked = &a
 		}
 		rows = append(rows, row)
@@ -258,12 +269,12 @@ func readSources(cell string) []Source {
 			break
 		}
 		f := strings.SplitN(one, "||", 3)
-		s := Source{Title: strings.TrimSpace(f[0])}
+		s := Source{Title: strings.Clone(strings.TrimSpace(f[0]))}
 		if s.Title == "" {
 			continue
 		}
 		if len(f) > 1 {
-			s.Path = strings.TrimLeft(strings.TrimSpace(f[1]), "/")
+			s.Path = strings.Clone(strings.TrimLeft(strings.TrimSpace(f[1]), "/"))
 		}
 		if !slices.ContainsFunc(out, func(o Source) bool { return o.Path == s.Path && o.Title == s.Title }) {
 			out = append(out, s)

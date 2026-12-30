@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,42 @@ func TestRead_Hostile(t *testing.T) {
 	}
 	if rows, _ := Read([]byte("Original Input,Input Sources\nWhen?,Oven||//elsewhere.example/x\n"), 10); rows[0].Sources[0].Path != "elsewhere.example/x" {
 		t.Errorf("a source outside the wiki: %+v", rows[0].Sources)
+	}
+}
+
+// A row that is kept does not keep the rest of its file.
+func TestRead_KeepsOnlyTheRow(t *testing.T) {
+	var many strings.Builder
+	for i := range inRow {
+		fmt.Fprintf(&many, "%d;", i)
+	}
+	long := strings.Repeat("x", 1<<20)
+	heap := func() int {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int(m.HeapAlloc)
+	}
+	for name, file := range map[string]string{
+		"a column that is not read":  "Original Input,Output,Notes\nWhen?,Now.," + long,
+		"more sources than are kept": "Original Input,Output,Input Sources\nWhen?,Now.," + many.String() + long,
+		"more parts than are kept":   "Original Input,Output,Unanswered Questions\nWhen?,Now.," + strings.Repeat("Who? | ", inRow) + long,
+		"long instructions":          "Original Input,Output,Sheet Instructions\nWhen?,Now.," + long,
+	} {
+		var kept [][]Row
+		before := heap()
+		for range 20 {
+			rows, err := Read([]byte(file), 10)
+			if err != nil || len(rows) != 1 || rows[0].Answer != "Now." {
+				t.Fatalf("%s: %d rows, %v", name, len(rows), err)
+			}
+			kept = append(kept, rows)
+		}
+		if grown := heap() - before; grown > 4<<20 {
+			t.Errorf("%s: 20 rows keep %d KB", name, grown>>10)
+		}
+		runtime.KeepAlive(kept)
+		runtime.KeepAlive(file)
 	}
 }
 
