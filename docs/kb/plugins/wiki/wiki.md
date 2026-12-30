@@ -1983,7 +1983,9 @@ applied an earlier fragment applies this one again for
 [`wiki.changed`](#the-change-event), and re-enables the module per group for the
 roles' subscription, and for [`WikiTranslations`](#translations), without which the
 plugin forgets with every restart what its translations were made from. The signature and review handlers reach
-a group's readers and editors when the module is next enabled for it.
+a group's readers and editors when the module is next enabled for it, and `wiki.guide.create`
+its editors, drafters and publishers, though the last have it by `wiki.*`: until then they see
+"New" on [the guides page](#the-guides-page) and are refused.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by
 `git.commit`), nor `git.show` (`git.log` answers the diffs), so those grants are gone

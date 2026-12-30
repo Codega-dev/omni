@@ -849,7 +849,8 @@ the identical shape an external repo uses.
   that reasons about handlers assumes that prefix: `roles.txt`
   wildcards (`invoke git.*`) expand against announced names, and the
   `<name>.views.describe` convention finds the view handler by name.
-  Nothing in the server enforces the prefix — a misnamed handler
+  Nothing in the server enforces the prefix, except that it refuses `omni.`,
+  [its own](plugins/views.md#the-servers-own-pages) — a misnamed handler
   registers and serves fine, then silently misses its role grants —
   so `mci plugin check` verifies it instead.
 - **The server stays dumb.** A plugin owns its domain's semantics; the

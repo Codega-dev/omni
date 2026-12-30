@@ -4,9 +4,8 @@ A plugin's UI is not JSON. It is one `<kind>.glimmer.go` file per kind it
 renders, checked in beside the plugin under `cards/` (repeatable
 pure-composition units) or `pages/` (full views) — the same Build +
 Data format garnish designs, editable in the garnish designer as normal.
-Plugin shape: at most one `pages/` file (read and placed by the main
-widget), any number of `cards/`, no painted widgets — plugins compose
-catalog widgets only. This page exists because every new model gets it
+Plugin shape: any number of `pages/` (each opened by its kind) and of
+`cards/`, no painted widgets — plugins compose catalog widgets only. This page exists because every new model gets it
 wrong and reaches for JSON; read it before
 touching `plugin/views.go`, `plugins/*/views.go`, or any file under
 `plugins/*/cards/` or `plugins/*/pages/`.
@@ -86,6 +85,10 @@ overrides what the plugin serves.
   list is made anew at times), and go on after a command with others (garnish
   `docs/kb/pages/servedpage.md`). The designer draws such
   a page without its rows.
+- A client lets a page call the handlers of the plugin that served it, and
+  the commands that the client itself offers, and nothing else: a handler
+  runs with the rights of whoever clicks, so a page of one plugin must not
+  reach another's, nor the server's.
 - The receiver unwraps at serve time: `goread` roots the tree at the
   hand-written type (a stand-in the live designer resolves through the
   owning package — absent here), so `views.DocFromGoSource` wraps
