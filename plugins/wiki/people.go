@@ -36,8 +36,9 @@ type personOut struct {
 
 // people is wiki.people.
 //
-// Request: { query? }. Answer: { people: [{ id, name, email }] }, by name, at
-// most maxPeople: those with an active account who may read this repository's
+// Request: { query?, rows?, assigned? }. Answer: { people: [{ id, name, email }] },
+// by name, or with rows as the page assign_draft.glimmer.go lists them. At most
+// maxPeople: those with an active account who may read this repository's
 // pages (mayReadHandler, in its group). Of a server with very many accounts it
 // looks at the first maxPeopleAsked that match; a longer query finds the others.
 //
@@ -45,7 +46,9 @@ type personOut struct {
 // failing. Nobody is listed then.
 func (s *server) people(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Query string `json:"query"`
+		Query    string `json:"query"`
+		Rows     bool   `json:"rows"`
+		Assigned string `json:"assigned"`
 	}
 	if len(bytes.TrimSpace(body)) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -82,6 +85,9 @@ func (s *server) people(ctx context.Context, body []byte) ([]byte, error) {
 		if len(found) < peopleBatch || len(out) == maxPeople {
 			break
 		}
+	}
+	if req.Rows {
+		return json.Marshal(peopleRows(out, req.Assigned))
 	}
 	return json.Marshal(struct {
 		People []personOut `json:"people"`
@@ -123,6 +129,35 @@ func (s *server) whoMayUse(ctx context.Context, people []account, handler string
 		may[i] = ok
 	}
 	return may, nil
+}
+
+// peoplePart is what that page shows.
+type peoplePart struct {
+	Note   string `json:"note"`
+	Listed bool   `json:"listed"`
+	plugin.Rows
+}
+
+// peopleRows has a row for everybody a draft can be given to, which takes an address, with
+// assigned as the one selected.
+func peopleRows(people []personOut, assigned string) peoplePart {
+	out := peoplePart{Rows: plugin.Rows{Rows: []plugin.Row{}}}
+	for _, p := range people {
+		if p.Email == "" {
+			continue
+		}
+		row := plugin.Row{Key: p.ID, Label: p.Name, Detail: p.Email, Icon: "person", Record: map[string]any{"email": p.Email}}
+		if assigned != "" && strings.EqualFold(p.Email, assigned) {
+			yes := true
+			row.Checked = &yes
+		}
+		out.Rows.Rows = append(out.Rows.Rows, row)
+	}
+	out.Total = len(out.Rows.Rows)
+	if out.Listed = out.Total > 0; !out.Listed {
+		out.Note = "Nobody matches."
+	}
+	return out
 }
 
 // Search looks people up by part of their name or address, however it is spelled.

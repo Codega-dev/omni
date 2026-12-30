@@ -160,6 +160,8 @@ type requestRef struct{ version, id string }
 // mine, only drafts whose creator or assignee is the caller (their email,
 // else their user id; case-insensitively).
 //
+// With rows it answers for the page draft_list.glimmer.go instead: see cardsOf.
+//
 // Each row's errors comes from checkDraft, the check the publish gate runs,
 // cached per draft by the (head, trunk) pair it was computed at, so the list
 // and the gate cannot disagree and an unchanged draft costs no validation. A
@@ -182,6 +184,8 @@ type requestRef struct{ version, id string }
 func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Mine bool `json:"mine"`
+		Rows bool `json:"rows"`
+		draftWindow
 	}
 	if len(bytes.TrimSpace(body)) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -214,6 +218,9 @@ func (s *server) draftsList(ctx context.Context, body []byte) ([]byte, error) {
 	s.addSchedules(ctx, rows)
 	s.nameRows(ctx, rows)
 	s.pruneChecks(live)
+	if req.Rows {
+		return json.Marshal(s.cardsOf(ctx, rows, req.draftWindow))
+	}
 	return json.Marshal(struct {
 		Drafts []draftRow `json:"drafts"`
 	}{rows})
@@ -456,6 +463,9 @@ type draftDetailsOut struct {
 // answers them). The check is run now, never from the cache, because the
 // diagnostics are wanted; its count then warms the cache for the list.
 //
+// With rows "changes" or "open" it answers one list of the page draft_list.glimmer.go
+// instead (changeRows, openRows); "changes" does not check the draft.
+//
 // **Requires:** draft non-blank and existing; the git backend.
 // **Ensures:** a draft that fails to read or check still answers, with the
 // reason in error, errors null, empty changes and diagnostics, and its
@@ -468,6 +478,25 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 	}
 	if err := s.needDrafts(); err != nil {
 		return nil, err
+	}
+	var part struct {
+		Rows  string  `json:"rows"`
+		Front *string `json:"front"` // of the page draft_changes: the page it is opened from
+		plugin.Window
+	}
+	if err := json.Unmarshal(body, &part); err != nil {
+		return nil, err
+	}
+	switch part.Rows {
+	case "", rowsOpen:
+	case rowsChanges:
+		ch, err := s.changes(ctx, draft)
+		if err != nil {
+			return nil, fmt.Errorf("wiki: draft %s: %w", draft, err)
+		}
+		return json.Marshal(changeRows(draft, changesOut(ch), s.titled(ctx, draft), part.Window, part.Front, part.Front != nil && s.offered(ctx).Edit))
+	default:
+		return nil, fmt.Errorf("wiki: unknown rows %q (%s or %s)", part.Rows, rowsChanges, rowsOpen)
 	}
 	infos, err := s.draftRows(ctx)
 	if err != nil {
@@ -487,9 +516,7 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 		out.Error = fmt.Sprintf("changes: %v", err)
 	} else {
 		out.Head, out.Pages = ch.Head, pagesOf(ch)
-		for _, f := range visibleChanges(ch) {
-			out.Changes = append(out.Changes, changeOut{Path: f.Path, Status: f.Status, Version: f.Version, OldVersion: f.OldVersion})
-		}
+		out.Changes = changesOut(ch)
 		chk, err := s.checkDraft(ctx, draft, nil, nil)
 		var c checkedDraft
 		if err == nil {
@@ -520,6 +547,9 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 	} else {
 		out.Schedule = s.scheduleOutOf(ctx, row, out.Head)
 	}
+	if part.Rows == rowsOpen {
+		return json.Marshal(openRows(out, s.signRows(ctx, out), s.titled(ctx, draft)))
+	}
 	lines, err := s.readComments(ctx, draft)
 	if err != nil {
 		return nil, err
@@ -533,6 +563,14 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 	out.Comments = namedComments(names, lines)
 	out.CommentsText = commentsText(out.Comments)
 	return json.Marshal(out)
+}
+
+func changesOut(ch backend.Changes) []changeOut {
+	out := []changeOut{}
+	for _, f := range visibleChanges(ch) {
+		out = append(out, changeOut{Path: f.Path, Status: f.Status, Version: f.Version, OldVersion: f.OldVersion})
+	}
+	return out
 }
 
 // namedComments is a thread with what to call each author.

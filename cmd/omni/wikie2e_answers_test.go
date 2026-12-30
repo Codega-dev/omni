@@ -42,7 +42,7 @@ func (w *world) testScreens(t *testing.T) {
 			t.Errorf("%s: screens %v, want %v", handler, kinds, want)
 		}
 	}
-	screens(w.rita, "wiki.views.describe", "drafts", "history", "signatures")
+	screens(w.rita, "wiki.views.describe", "assign_draft", "draft_changes", "draft_list", "drafts", "history", "rename_draft", "signatures")
 	screens(w.op, "git.views.describe", "git", "repositories")
 	screens(w.rita, "omni.views.describe", "access_tokens", "plugin_list", "server_log")
 	refused(t, w.olga, "wiki.views.describe", nil, "403")

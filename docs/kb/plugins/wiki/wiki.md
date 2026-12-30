@@ -1611,6 +1611,33 @@ commit, so say in its message who decided it. Put a list with people who are sti
 there on the page, and the wiki's rules apply again from then on. Better not to get
 there: name two signers, and replace a person before their account goes.
 
+### The list of drafts
+
+`pages/draft_list.glimmer.go`, kind `draft_list`, has a card for each draft. Opened, a card
+shows what is still to do in the draft, the files it changes and the discussion. The host
+gives the parameter `draft`, the one that comes first and open, `""` for none; the slots
+`changed_file` (`draft`, `path`, `status`, `version`, `before`) and `discussion` (`draft`);
+and the commands `open_draft`, `open_page` (`draft`, `path`, `at`), `publish`, `discard`,
+`rename`, `assign`, `copy_link`, `signatures` and `new_draft`. It is asked for again after
+`wiki.changed`. Its lists are `wiki.drafts.list { rows: true }`, which also says what
+the caller may do, and `wiki.draft.details { rows: "open" | "changes" }`.
+
+### What a draft changes
+
+`pages/draft_changes.glimmer.go`, kind `draft_changes`, lists the files that a draft changes
+beside what changed in the one selected: at first `path`, the page that the host opens it
+from. `wiki.draft.details { rows: "changes", front }` also says what may be done with each.
+The host gives the slot `changed_file` and the commands `open_page`, `close` and
+`undo_change` (`draft`, `path`, `status`, `title`), which asks first, since the page may be
+open with text that is not saved.
+
+### Renaming and assigning a draft
+
+`pages/rename_draft.glimmer.go`, kind `rename_draft`, gets `draft` and its `name`, and sends
+`wiki.draft.rename`. `pages/assign_draft.glimmer.go`, kind `assign_draft`, gets `draft`, a
+`title` and `assigned`, the address of who has it now, lists `wiki.people { rows: true,
+query, assigned }` and sends `wiki.draft.assign`. Both close with the command `close`.
+
 ### The signatures view
 
 `pages/signatures.glimmer.go` is built into the plugin and served by `wiki.views.describe` as kind
