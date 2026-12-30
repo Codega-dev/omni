@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 )
@@ -160,31 +161,34 @@ func pluginRestartHandler(gate *adminGate, store *pluginStore, kill func(pluginI
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		name, enabled, found, err := store.ResolvePlugin(req.Context(), id)
-		if err != nil {
-			http.Error(w, `{"error":"switch read failed"}`, http.StatusInternalServerError)
+		status, says := restartPlugin(req.Context(), gate.pool, store, kill, id, req.RemoteAddr)
+		w.WriteHeader(status)
+		if says != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"restarted": false, "error": says})
 			return
 		}
-		if !found {
-			auditAdmin(req.Context(), gate.pool, nil, adminAuditEvent{Action: "plugin.restart", ResourceType: "plugins", Message: "restart attempted, unknown plugin: " + id, Source: "admin", RequestIP: req.RemoteAddr})
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"restarted": false, "error": "unknown plugin"})
-			return
-		}
-		if !enabled {
-			auditAdmin(req.Context(), gate.pool, nil, adminAuditEvent{Action: "plugin.restart", ResourceType: "plugins", Message: "restart refused, plugin disabled: " + name, Source: "admin", RequestIP: req.RemoteAddr})
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"restarted": false, "error": "plugin is disabled"})
-			return
-		}
-		connID, ok := store.ConnectedPluginID(name)
-		if !ok || !kill(connID, "restarted by operator via /plugins/restart") {
-			auditAdmin(req.Context(), gate.pool, nil, adminAuditEvent{Action: "plugin.restart", ResourceType: "plugins", Message: "restart attempted, plugin not connected: " + name, Source: "admin", RequestIP: req.RemoteAddr})
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"restarted": false, "error": "plugin not connected"})
-			return
-		}
-		auditAdmin(req.Context(), gate.pool, nil, adminAuditEvent{Action: "plugin.restart", ResourceType: "plugins", Message: "restarted by operator: " + name, Source: "admin", RequestIP: req.RemoteAddr})
 		_ = json.NewEncoder(w).Encode(map[string]any{"restarted": true})
 	})
+}
+
+// restartPlugin ends the connection of the plugin with this id, and its supervisor starts it
+// again. It answers as HTTP does, with what is wrong in says, "" when it is restarting.
+func restartPlugin(ctx context.Context, audit adminAuditDB, store *pluginStore, kill func(pluginID, reason string) bool, id, ip string) (status int, says string) {
+	name, enabled, found, err := store.ResolvePlugin(ctx, id)
+	if err != nil {
+		return http.StatusInternalServerError, "switch read failed"
+	}
+	event := adminAuditEvent{Action: "plugin.restart", ResourceType: "plugins", Source: "admin", RequestIP: ip}
+	switch connID, connected := store.ConnectedPluginID(name); {
+	case !found:
+		event.Message, status, says = "restart attempted, unknown plugin: "+id, http.StatusNotFound, "unknown plugin"
+	case !enabled:
+		event.Message, status, says = "restart refused, plugin disabled: "+name, http.StatusConflict, "plugin is disabled"
+	case !connected || !kill(connID, "restarted by operator via /plugins/restart"):
+		event.Message, status, says = "restart attempted, plugin not connected: "+name, http.StatusNotFound, "plugin not connected"
+	default:
+		event.Message, status = "restarted by operator: "+name, http.StatusOK
+	}
+	auditAdmin(ctx, audit, nil, event)
+	return status, says
 }

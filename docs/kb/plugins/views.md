@@ -125,6 +125,8 @@ one that does more.
 | Page | What it is |
 |---|---|
 | `access_tokens` | A person's own API keys and connected applications; for an operator also the keys of everybody. The parameter `access` says what a key can be made for. |
+| `server_log` | For an operator: the last lines that the server, or a plugin, logged. One card, for a screen with others. |
+| `plugin_list` | For an operator: how each plugin does, a restart, and its settings, saved one at a time. A secret is told to be set or not, and changed where the server runs. One card. |
 
 ## What not to do
 

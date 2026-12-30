@@ -1454,6 +1454,7 @@ func main() {
 
 	// The server's own pages (own_pages.go), filled by what the endpoints above do.
 	maps.Copy(pluginShim.Own, keysPage{keys: self, grants: ownGrants, may: pluginShim.Authorize}.handlers())
+	maps.Copy(pluginShim.Own, serverPages{db: pool, log: logTail, plugins: registrations, kill: eng.KillPlugin, call: pluginShim.Call}.handlers())
 	if err := grantOwnHandlers(context.Background(), pool, pluginShim.Own); err != nil {
 		obs.Logger.Warn("own pages: grant system_admin their handlers", "err", err)
 	}

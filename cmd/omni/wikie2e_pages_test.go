@@ -34,7 +34,7 @@ func rowsOf(t *testing.T, p *person, handler string, body obj) (out shownRows) {
 }
 
 // testServerPages proves the pages of the server itself: everybody handles their own
-// keys, and those of all are for the operator.
+// keys, and the rest is for the operator.
 func (w *world) testServerPages(t *testing.T) {
 	refused(t, w.nobody, "omni.views.describe", nil, "401")
 	made := rowsOf(t, w.rita, "omni.keys.make", obj{"name": "reports", "access": "wiki/wiki_reader", "days": "30"})
@@ -47,4 +47,17 @@ func (w *world) testServerPages(t *testing.T) {
 	}
 	w.rita.must(t, "omni.keys.revoke", obj{"id": made.ID}, nil)
 
+	for _, h := range []string{"omni.logs.sources", "omni.logs.read", "omni.plugins.list", "omni.plugins.restart", "omni.plugins.settings", "omni.plugins.set"} {
+		refused(t, w.pat, h, obj{"plugin": "wiki", "of": "wiki"}, "403")
+	}
+	if got := rowsOf(t, w.op, "omni.logs.read", obj{"of": "wiki", "lines": "50"}); len(got.Rows) == 0 && !strings.Contains(jsonOf(t, w.op, "omni.logs.read", obj{"of": "wiki", "lines": "50"}), "wiki") {
+		t.Errorf("the wiki's log: %+v", got)
+	}
+	var names []string
+	for _, r := range rowsOf(t, w.op, "omni.plugins.list", obj{"limit": 50}).Rows {
+		names = append(names, strings.ToLower(r.Label+" "+r.Key))
+	}
+	if all := strings.Join(names, ","); !strings.Contains(all, "git") || !strings.Contains(all, "wiki") {
+		t.Errorf("the plugins: %v", names)
+	}
 }

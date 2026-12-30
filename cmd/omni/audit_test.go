@@ -34,7 +34,7 @@ var explicitInstrumentation = []struct {
 	{"/plugins/kill", "pluginkill.go", "func pluginKillHandler", "plugin.kill"},
 	{"/plugins/enable", "pluginlifecycle.go", "func pluginEnableHandler", "plugin.enable"},
 	{"/plugins/disable", "pluginlifecycle.go", "func pluginDisableHandler", "plugin.disable"},
-	{"/plugins/restart", "pluginlifecycle.go", "func pluginRestartHandler", "plugin.restart"},
+	{"/plugins/restart", "pluginlifecycle.go", "func restartPlugin", "plugin.restart"},
 	{"/plugins/approve", "pluginapprove.go", "func pluginApproveHandler", "plugin.verdict"},
 	{"/schema/apply", "schema.go", "func (s *schemaServer) handleApply", "schema.apply"},
 	{"/apps/publish", "apps.go", "func (p *appPublisher) publish", "app.publish"},

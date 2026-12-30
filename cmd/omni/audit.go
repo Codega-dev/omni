@@ -189,7 +189,7 @@ var adminAuditRoutes = []adminRoute{
 	{Route: "/plugins/enable", Handler: "pluginEnableHandler", Kind: "explicit", Event: "plugin.enable"},
 	{Route: "/plugins/enable (module)", Handler: "pluginEnableOrModuleHandler", Kind: "explicit", Event: "plugin.module.enable"},
 	{Route: "/plugins/disable", Handler: "pluginDisableHandler", Kind: "explicit", Event: "plugin.disable"},
-	{Route: "/plugins/restart", Handler: "pluginRestartHandler", Kind: "explicit", Event: "plugin.restart"},
+	{Route: "/plugins/restart", Handler: "restartPlugin", Kind: "explicit", Event: "plugin.restart"},
 	{Route: "/plugins/approve", Handler: "pluginApproveHandler", Kind: "explicit", Event: "plugin.verdict"},
 	{Route: "/accessrequests/approve", Handler: "accessRequestsApproveHandler", Kind: "explicit", Event: "accessrequests.approve"},
 	{Route: "/accessrequests/deny", Handler: "accessRequestsDenyHandler", Kind: "explicit", Event: "accessrequests.deny"},

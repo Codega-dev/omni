@@ -83,6 +83,7 @@ func TestOwnPages(t *testing.T) {
 func TestOwnPages_Shipped(t *testing.T) {
 	own := ownPages(corePages)
 	maps.Copy(own, keysPage{}.handlers())
+	maps.Copy(own, serverPages{plugins: &pluginStore{}}.handlers())
 	raw, err := own["omni.views.describe"].Answer(t.Context(), nil)
 	var got struct {
 		Views []struct{ Kind, Source string }
@@ -97,7 +98,8 @@ func TestOwnPages_Shipped(t *testing.T) {
 			}
 		}
 	}
-	for name, public := range map[string]bool{"keys.list": true, "keys.make": true, "keys.everybody": false, "keys.revoke_any": false} {
+	for name, public := range map[string]bool{"keys.list": true, "keys.make": true, "keys.everybody": false, "keys.revoke_any": false,
+		"logs.sources": false, "logs.read": false, "plugins.list": false, "plugins.restart": false, "plugins.settings": false, "plugins.set": false} {
 		if h, ok := own["omni."+name]; !ok || h.Public != public {
 			t.Errorf("%s: %v, public %v", name, ok, h.Public)
 		}
