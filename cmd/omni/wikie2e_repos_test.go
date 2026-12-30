@@ -88,7 +88,7 @@ func TestWikiE2ERepos(t *testing.T) {
 					refused(t, c.p, h, obj{}, "403") // the plugin's, for all repositories
 					continue
 				}
-				if h == "wiki.reindex" && c.p == yara {
+				if (h == "wiki.reindex" || h == "wiki.search.reports") && c.p == yara {
 					refused(t, c.p, h, at(c.repo, nil), "403") // a publisher's, and yara is none anywhere
 					continue
 				}

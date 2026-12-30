@@ -25,7 +25,7 @@ func TestReindex(t *testing.T) {
 	slices.Sort(first)
 
 	sb.holds = []string{first[0][len("index:"):], "gone-long-ago"}
-	if raw, err := s.reindex(context.Background(), nil); err != nil || string(raw) != `{"ok":true,"pages":2}` {
+	if raw, err := s.reindex(context.Background(), nil); err != nil || string(raw) != `{"message":"Its 2 pages go to the index again.","ok":true,"pages":2}` {
 		t.Fatalf("reindex = %s, %v", raw, err)
 	}
 	again := []string{waitAttempt(t, sb.attempts), waitAttempt(t, sb.attempts), waitAttempt(t, sb.attempts)}

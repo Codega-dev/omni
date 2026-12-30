@@ -234,6 +234,7 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "screens", w.testScreens)
 	o.run(t, "the server's pages", w.testServerPages)
 	o.run(t, "the page of repositories", w.testGitPage)
+	o.run(t, "the wiki's pages", w.testWikiPages)
 	o.run(t, "people", w.testPeople)
 	o.run(t, "pdf", w.testPDF)
 	o.run(t, "draft", w.testDraft)
@@ -763,7 +764,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.assist.video", "wiki.assist.write", "wiki.autolink", "wiki.check_coverage",
 		"wiki.draft.publish_check", "wiki.draft.revert", "wiki.draft.schedule", "wiki.draft.sync",
 		"wiki.draft.unschedule", "wiki.extract_additions", "wiki.guide.create", "wiki.improve", "wiki.logs.read", "wiki.plan_addition",
-		"wiki.reindex", "wiki.save_page", "wiki.translate.cancel", "wiki.translate.status", "wiki.translate",
+		"wiki.reindex", "wiki.save_page", "wiki.search.reports", "wiki.translate.cancel", "wiki.translate.status", "wiki.translate",
 		"wiki.translation.confirm", "wiki.translation.guidance", "wiki.translations",
 	} {
 		reader[h] = obj{"draft": draft, "path": path}

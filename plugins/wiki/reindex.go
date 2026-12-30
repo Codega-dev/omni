@@ -11,7 +11,7 @@ import (
 
 // upkeepHandlers are for whoever looks after the wiki, not for writing in it. They come
 // with wiki_publisher's wildcard, and wiki_editor does not name them.
-var upkeepHandlers = []string{"wiki.reindex"}
+var upkeepHandlers = []string{"wiki.reindex", "wiki.search.reports"}
 
 // reindex serves wiki.reindex: every published page goes to the search index again,
 // and what the index holds of pages that are gone leaves it. A reload sends only what
@@ -47,7 +47,7 @@ func (s *server) reindex(ctx context.Context, _ []byte) ([]byte, error) {
 	s.mu.Unlock()
 	log.Printf("wiki: sending %d pages to the search index again", len(hashes))
 	go s.syncSearch(old, hashes, pages)
-	return json.Marshal(map[string]any{"ok": true, "pages": len(hashes)})
+	return json.Marshal(map[string]any{"ok": true, "pages": len(hashes), "message": fmt.Sprintf("Its %d pages go to the index again.", len(hashes))})
 }
 
 // invalidate has the search plugin forget that it knows the wiki's pages, and names

@@ -239,6 +239,12 @@ func (w *world) testSearch(t *testing.T) {
 	if len(kept.WikiSearchFeedback) != 1 || kept.WikiSearchFeedback[0].Comment != "Which lamp?" || kept.WikiSearchFeedback[0].Email != w.rita.email {
 		t.Errorf("kept %+v", kept)
 	}
+	if got := rowsOf(t, w.op, "wiki.search.reports", obj{}); got.Total != 1 || got.Rows[0].Label != "light" || got.Rows[0].Record["more"] != "Which lamp?" {
+		t.Errorf("the reports, for the operator: %+v", got)
+	}
+	if err := w.pat.call("wiki.search.reports", obj{}, nil); err == nil {
+		t.Error("a publisher reads who asked what, with no right on the table")
+	}
 }
 
 // testSearchMap has the search plugin place the wiki's passages by meaning, and reads

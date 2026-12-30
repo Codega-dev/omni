@@ -121,6 +121,7 @@
 //	wiki.search.options {}                            -> { smart, answers, default_style?, rules?, max_*_bytes? }: what the caller can use
 //	wiki.search.feedback { query, path?, comment?, kind?: reported | unanswered } -> { ok: true }; a row of WikiSearchFeedback
 //	                      with rows, query, answer and options answer the page search.glimmer.go: see search_rows.go
+//	wiki.search.reports { offset?, limit?, zone? }           -> { rows, total }: those rows for a page's list, read as the caller
 //	wiki.grep           { query, folder?, k? }               -> { hits: [{path, title, link, line, text}], truncated? }
 //	wiki.get_history    { path, draft?, limit? }             -> { path, link, draft?, history: [{sha, date, author, message, diff}], truncated? }
 //	wiki.save_page      { path, content, message, draft?, draft_name? } -> { status: saved, draft, path, link, validation_errors, validation_unavailable?, warnings };
@@ -399,6 +400,7 @@ func newServer(p *plugin.Plugin, cfg Config, all []Config) *server {
 	// wiki.changed tells clients to read again; see events.go.
 	srv.publish = publishFor(p, cfg)
 	srv.keepFeedback = feedbackIn(p.Client)
+	srv.readFeedback = feedbackFrom(p.Client)
 	srv.notices.configure(cfg)
 	if _, ok := backend.As[backend.Drafter](src, backend.CapDrafts); ok {
 		srv.gitAt = at
@@ -505,6 +507,7 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.search.answer", s.searchAnswer},
 		{"wiki.search.options", s.searchOptions},
 		{"wiki.search.feedback", s.searchFeedback},
+		{"wiki.search.reports", s.searchReports},
 		{"wiki.views.describe", viewsDescribe},
 	}
 }

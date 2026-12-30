@@ -127,6 +127,8 @@ type server struct {
 	schedules scheduleStore
 	// keepFeedback keeps what people say of a search (search_feedback.go).
 	keepFeedback func(ctx context.Context, row feedbackRow) error
+	// readFeedback reads the last of it as the caller (upkeep_rows.go).
+	readFeedback func(ctx context.Context) ([]feedbackReport, error)
 
 	// publish emits an ephemeral event (see events.go). main sets p.Publish;
 	// nil publishes nothing.

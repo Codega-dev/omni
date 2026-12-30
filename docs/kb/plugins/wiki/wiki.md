@@ -881,6 +881,9 @@ does not learn that the other exists.
 - `wiki.repos {}` → `{ repos: [{ repo, title, description?, group_id?, access: { read,
   edit, publish } }] }` lists those the caller may read, in the configured order. It
   answers with one repository too, and is a model tool when there are several.
+  With `rows: true` it answers rows, for the page `wiki_index` (`pages/wiki_index.glimmer.go`):
+  a card for an operator's screen that sends a wiki to the search index again. The rows are
+  those of the repositories where the caller may (`wiki.reindex`), and without one there is no card.
 - Drafts, reviews, checks and PDFs are each repository's own; two repositories may have
   a draft of the same name. A signature row carries the repository, and no repository
   reads another's rows.
@@ -1172,6 +1175,11 @@ minute.
 and limits for writing how answers are to be. Both are false without the search plugin
 (`WIKI_SEARCH_REPO_ID = "-"`) or without a grant on it: a person needs the search plugin's
 `search_user` role besides the wiki's.
+
+`wiki.search.reports` lists the last 200 rows of `WikiSearchFeedback`, the newest first, for the
+page `search_reports`, a card for an operator's screen. It comes with a role that may do
+everything in the wiki (`wiki.*`), and it reads the table as the caller, so who has no `read`
+on the table, which `system_admin` has, is refused and sees no card.
 
 `wiki.search.feedback { query, path?, comment?, kind? }` adds a row to `WikiSearchFeedback`,
 a table of the plugin's [schema fragment](#electronic-signatures): something a person `reported`, or a

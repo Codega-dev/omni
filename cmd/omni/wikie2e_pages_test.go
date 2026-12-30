@@ -69,3 +69,60 @@ func (w *world) testGitPage(t *testing.T) {
 	}
 	refused(t, w.pat, "git.status", obj{"rows": true}, "403")
 }
+
+// testWikiPages proves that a page of the wiki offers nobody what its handlers refuse them.
+func (w *world) testWikiPages(t *testing.T) {
+	const path = "guides/setup.md"
+	draft := w.newDraft(t, w.eli, "For the pages")
+	defer w.eli.must(t, "wiki.draft.discard", obj{"draft": draft}, nil)
+	pg := w.page(t, w.eli, draft, path)
+	w.save(t, w.eli, obj{"draft": draft, "message": "One more line", "files": []any{obj{"path": path, "source": pg.Source + "\nOne more line.\n", "base_version": pg.Version}}})
+
+	for _, p := range []*person{w.rita, w.eli} {
+		edits := p == w.eli
+		restores := false
+		for _, r := range rowsOf(t, p, "wiki.history", obj{"path": path, "draft": draft, "rows": true}).Rows {
+			restores = restores || r.Record["can_restore"] == true
+		}
+		if restores != edits {
+			t.Errorf("%s is offered to restore a version: %v", p.email, restores)
+		}
+		if got := rowsOf(t, p, "wiki.guides", obj{"draft": draft, "rows": true}); got.May != edits {
+			t.Errorf("%s is offered to make a guide: %v", p.email, got.May)
+		}
+		cards := rowsOf(t, p, "wiki.drafts.list", obj{"rows": true, "wanted": draft})
+		if len(cards.Rows) == 0 || cards.Rows[0].Key != draft || cards.Rows[0].Record["can_edit"] != edits || cards.Rows[0].Record["can_publish"] != edits {
+			t.Errorf("the drafts for %s: %+v", p.email, cards)
+		}
+		if got := rowsOf(t, p, "wiki.draft.details", obj{"draft": draft, "rows": "changes", "front": path}); len(got.Rows) != 1 || got.Rows[0].Record["undo"] != edits {
+			t.Errorf("what the draft changes, for %s: %+v", p.email, got)
+		}
+		if got := rowsOf(t, p, "wiki.repos", obj{"rows": true}); got.Total != 0 || got.Listed {
+			t.Errorf("%s is offered to send the wiki to the index: %+v", p.email, got)
+		}
+		refused(t, p, "wiki.search.reports", obj{}, "403")
+		if got := rowsOf(t, p, "wiki.pdf.outline", obj{"folder": "guides", "rows": true}); len(got.Rows) == 0 {
+			t.Errorf("what %s can print: %+v", p.email, got)
+		}
+		if got := rowsOf(t, p, "wiki.search.query", obj{"rows": "hits", "mode": "title", "query": "watch"}); len(got.Rows) == 0 {
+			t.Errorf("what %s finds: %+v", p.email, got)
+		}
+	}
+	if got := rowsOf(t, w.eli, "wiki.draft.publish_check", obj{"draft": draft, "rows": true}); !got.Ready || got.Stop != "" {
+		t.Errorf("before a publish: %+v", got)
+	}
+	if got := rowsOf(t, w.eli, "wiki.people", obj{"rows": true, "query": "emma"}); !got.Listed || got.Rows[0].Detail != w.emma.email {
+		t.Errorf("who can have the draft: %+v", got)
+	}
+	refused(t, w.rita, "wiki.people", obj{"rows": true}, "403")
+	rowsOf(t, w.eli, "wiki.problems", obj{"draft": draft, "rows": true})
+	rowsOf(t, w.eli, "wiki.translations", obj{"rows": "files"})
+	if got := rowsOf(t, w.eli, "wiki.guide.create", obj{"draft": draft, "title": "On watch"}); got.Path == "" || got.Draft != draft {
+		t.Errorf("a guide is made: %+v", got)
+	}
+	for _, p := range []*person{w.pat, w.op} { // they have wiki.reindex
+		if got := rowsOf(t, p, "wiki.repos", obj{"rows": true}); got.Total != 1 || !got.Listed {
+			t.Errorf("the wikis to send to the index, for %s: %+v", p.email, got)
+		}
+	}
+}

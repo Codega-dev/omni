@@ -128,6 +128,11 @@ one that does more.
 | `server_log` | For an operator: the last lines that the server, or a plugin, logged. One card, for a screen with others. |
 | `plugin_list` | For an operator: how each plugin does, a restart, and its settings, saved one at a time. A secret is told to be set or not, and changed where the server runs. One card. |
 
+A screen for an operator is put together by the client from cards like these: the git plugin
+has `repositories`, the search plugin `search_index` and `overlap`, the wiki plugin
+`wiki_index` and `search_reports`. Each shows itself once its owner has
+answered this person, so it is not there for who may not see it.
+
 ## What not to do
 
 - Do not execute view source anywhere: no `go run`, no yaegi, no

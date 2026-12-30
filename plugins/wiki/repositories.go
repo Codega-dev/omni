@@ -248,7 +248,19 @@ const wikiReposDescription = `List the wiki's repositories that the person askin
 // **Ensures:** access is wiki.access's answer for the repository. One the caller may
 // not read is not there, and nothing says so.
 // **On error:** as wiki.access.
-func (rs *repositories) repos(ctx context.Context, _ []byte) ([]byte, error) {
+//
+// With rows it answers those that the caller may index again ready to show, for a page's
+// list (upkeep_rows.go).
+func (rs *repositories) repos(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Rows bool `json:"rows"`
+		plugin.Window
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+	}
 	servers := make([]*server, len(rs.list))
 	for i, r := range rs.list {
 		servers[i] = r.srv
@@ -272,6 +284,9 @@ func (rs *repositories) repos(ctx context.Context, _ []byte) ([]byte, error) {
 			title = "Wiki"
 		}
 		out.Repos = append(out.Repos, wikiRepository{Repo: r.cfg.Name, Title: title, Description: r.cfg.Description, GroupID: r.cfg.GroupID, Access: accesses[i]})
+	}
+	if req.Rows {
+		return json.Marshal(repoRows(out.Repos, req.Window))
 	}
 	return json.Marshal(out)
 }

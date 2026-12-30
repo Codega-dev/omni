@@ -19,8 +19,8 @@ type graphClient interface {
 // accessQuery asks the server's own permission engine, about whoever sends it,
 // the question the plugin proxy asks before relaying each handler, for each of
 // groups: the wiki.access of the repository that belongs to it, "" for one that
-// belongs to none. The fields of the first are read0, edit0, publish0 and
-// improve0. models is the chat plugin's, which belongs to no repository.
+// belongs to none. The fields of the first are read0, edit0, publish0,
+// improve0 and reindex0. models is the chat plugin's, which belongs to no repository.
 func accessQuery(groups []string) string {
 	var sb strings.Builder
 	sb.WriteString("query {\n")
@@ -29,7 +29,7 @@ func accessQuery(groups []string) string {
 		if group != "" {
 			in = fmt.Sprintf(", groupId: %q", group)
 		}
-		for _, f := range [][2]string{{"read", "wiki.page"}, {"edit", "wiki.save_many"}, {"publish", "wiki.draft.publish"}, {"improve", "wiki.improve"}} {
+		for _, f := range [][2]string{{"read", "wiki.page"}, {"edit", "wiki.save_many"}, {"publish", "wiki.draft.publish"}, {"improve", "wiki.improve"}, {"reindex", "wiki.reindex"}} {
 			fmt.Fprintf(&sb, "  %s%d: canPerform(resource: \"handler:%s\", action: \"invoke\"%s)\n", f[0], i, f[1], in)
 		}
 	}
@@ -43,6 +43,8 @@ type wikiAccess struct {
 	Edit    bool `json:"edit"`
 	Publish bool `json:"publish"`
 	Improve bool `json:"improve"`
+	// Reindex is for the plugin's own page wiki_index, and no part of the answer.
+	Reindex bool `json:"-"`
 }
 
 // access is wiki.access: what the caller may do, so a client can choose a
@@ -96,10 +98,11 @@ func accessTo(ctx context.Context, servers []*server) ([]wikiAccess, error) {
 		}
 		_, noCommit := s.committer()
 		_, noPublish := s.publisher()
-		improve, models := got[fmt.Sprint("improve", i)], got["models"]
+		improve, models, reindex := got[fmt.Sprint("improve", i)], got["models"], got[fmt.Sprint("reindex", i)]
 		out[i] = wikiAccess{
 			Read: *read, Edit: *edit && noCommit == nil, Publish: *publish && noPublish == nil,
 			Improve: s.improver != nil && improve != nil && *improve && models != nil && *models,
+			Reindex: reindex != nil && *reindex,
 		}
 	}
 	return out, nil

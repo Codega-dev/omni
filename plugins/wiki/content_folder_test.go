@@ -219,6 +219,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.search.query", editor, map[string]any{"mode": "title", "query": "ferry", "exclude": []string{"guides/tides.md"}}, []string{`"path":"guides/ferry.md"`}, ""},
 		{"wiki.search.answer", editor, map[string]any{"question": "When is high water?"}, nil, "WIKI_SEARCH_REPO_ID"},
 		{"wiki.search.feedback", editor, map[string]any{"query": "tides", "comment": "Nothing."}, nil, ""},
+		{"wiki.search.reports", editor, nil, nil, "keeps no feedback"},
 		// These need a second language: TestContentFolder_Translations.
 		{"wiki.translations", editor, nil, nil, "one language"},
 		{"wiki.translate", editor, nil, nil, "cannot translate"},
