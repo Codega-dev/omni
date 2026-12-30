@@ -107,10 +107,10 @@ func (r *Row) Open() []string {
 
 // The columns of a file.
 const (
-	colQuestion = "Original Input"
+	colQuestion = "Question"
 	colRowHow   = "Instructions"
-	colAnswer   = "Output"
-	colSources  = "Input Sources"
+	colAnswer   = "Answer"
+	colSources  = "Sources"
 	colCited    = "Cited Sources"
 	colOpen     = "Unanswered Questions"
 	colStyle    = "Sheet Instructions"
@@ -118,11 +118,18 @@ const (
 
 var sheetColumns = []string{colQuestion, colRowHow, colAnswer, colSources, colCited, colOpen, colStyle}
 
-// headings are the names of the column with the questions. The first is the file's own.
-var headings = []string{colQuestion, "Question", "Questions"}
+// otherNames are the headings that other programs give the same columns.
+var otherNames = map[string]string{
+	"questions": colQuestion, "original input": colQuestion, "output": colAnswer, "input sources": colSources,
+}
 
-func isHeading(cell string) bool {
-	return slices.ContainsFunc(headings, func(h string) bool { return strings.EqualFold(strings.TrimSpace(cell), h) })
+// column is the column that a heading names, "" for none of the file's.
+func column(heading string) string {
+	heading = strings.TrimSpace(heading)
+	if i := slices.IndexFunc(sheetColumns, func(c string) bool { return strings.EqualFold(heading, c) }); i >= 0 {
+		return sheetColumns[i]
+	}
+	return otherNames[strings.ToLower(heading)]
 }
 
 // separator is what is between the columns of data. A spreadsheet writes semicolons where
@@ -131,7 +138,7 @@ func separator(data []byte) rune {
 	first, _, _ := strings.Cut(string(data[:min(len(data), 4096)]), "\n")
 	for _, sep := range ",;\t" {
 		for _, cell := range strings.Split(first, string(sep)) {
-			if isHeading(strings.Trim(strings.TrimSpace(cell), `"`)) {
+			if column(strings.Trim(strings.TrimSpace(cell), `"`)) == colQuestion {
 				return sep
 			}
 		}
@@ -139,8 +146,9 @@ func separator(data []byte) rune {
 	return ','
 }
 
-// Read reads the questions of a CSV file, most at most: all that Write wrote, by its
-// headings, or the column that is headed "Question" or "Questions", or else the first one.
+// Read reads the questions of a CSV file, most at most. In a file with a heading for the
+// questions, the columns that Write writes are found by theirs, the first of each; in any
+// other the questions are the first column.
 //
 // **Ensures:** a cell may hold line breaks and separators when it is quoted. Rows without a
 // question are left out. What comes after most rows is not read. A row has its own copy of
@@ -168,17 +176,15 @@ func read(data []byte, comma rune, most int) ([]Row, error) {
 			return nil, err
 		}
 		if first {
-			if i := slices.IndexFunc(rec, isHeading); i >= 0 {
-				if strings.EqualFold(strings.TrimSpace(rec[i]), colQuestion) {
-					for i, name := range rec {
-						for _, col := range sheetColumns {
-							if strings.EqualFold(strings.TrimSpace(name), col) {
-								at[col] = i
-							}
-						}
-					}
+			named := map[string]int{}
+			for i, heading := range rec {
+				col := column(heading)
+				if _, twice := named[col]; col != "" && !twice {
+					named[col] = i
 				}
-				at[colQuestion] = i
+			}
+			if _, ok := named[colQuestion]; ok {
+				at = named
 				continue
 			}
 		}

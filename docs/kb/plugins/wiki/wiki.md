@@ -1672,12 +1672,15 @@ unticked is left out of the row's next answer. "How to answer" replaces the mode
 for all rows, and rows answered with others are offered to be answered again. "Stop" drops the
 questions that are not with the model yet. The page shows twenty rows, and more when asked.
 
-**The file** has the columns Original Input, Instructions, Output, Input Sources, Cited Sources,
-Unanswered Questions and Sheet Instructions, and is read back by them. Of any other file the
-questions are the column headed "Question" or "Questions", or else the first. It is text in
-UTF-8, with commas, or with semicolons or tabs when its headings have them. Rows with an answer
-are not asked again. A cell that starts as a formula does starts with a space in the file, so
-that a spreadsheet takes it for text. With `WIKI_APP_URL` each source has its web address.
+**The file** has the columns Question, Instructions, Answer, Sources, Cited Sources, Unanswered
+Questions and Sheet Instructions. A file that is loaded is read by the same headings, in any
+order and with any of them missing; "Questions" and "Original Input" also head the questions,
+"Output" the answers and "Input Sources" the sources. Without a heading for them the questions
+are the first column, and nothing else is read. It is text in UTF-8, with commas, or with
+semicolons or tabs when its headings have them. Rows with an answer are not asked again, also
+in somebody else's file: empty its column Answer to have them asked. A cell that starts as a
+formula does starts with a space in the file, so that a spreadsheet takes it for text. With
+`WIKI_APP_URL` each source has its web address.
 
 **Who may** have an answer written has a list: the search plugin's `search_user`, on a wiki whose
 search plugin has a model, beside a role of the wiki. The plugin asks for each request, as the

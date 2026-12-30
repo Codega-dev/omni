@@ -18,7 +18,7 @@ func TestFile(t *testing.T) {
 		{Question: "=1+1"},
 	}
 	data := Write(rows, func(s Source) string { return "https://wiki.example/#/" + s.Path })
-	if !strings.HasPrefix(string(data), "\ufeffOriginal Input,Instructions,Output,Input Sources,Cited Sources,Unanswered Questions,Sheet Instructions\n") {
+	if !strings.HasPrefix(string(data), "\ufeffQuestion,Instructions,Answer,Sources,Cited Sources,Unanswered Questions,Sheet Instructions\n") {
 		t.Errorf("header: %.120q", data)
 	}
 	if !strings.Contains(string(data), "Oven||oven.md||https://wiki.example/#/oven.md") || strings.Contains(string(data), "old.md") || !strings.Contains(string(data), "\n\" =1+1\",") {
@@ -49,7 +49,7 @@ func TestFile_Others(t *testing.T) {
 		"numbered":         {"No.,Question,Owner\n1,When?,Ann\n2,\"Where, then?\",Ben\n", "When?|Where, then?"},
 		"semicolons":       {"No.;Question\n1;When, and how?\n2;Where?\n", "When, and how?|Where?"},
 		"a semicolon only": {"Who; and when?\nWhere?\n", "Who; and when?|Where?"},
-		"fewer columns":    {"Original Input,Instructions,Output\nWhen?,,Now.\n", "When?"},
+		"fewer columns":    {"Question,Instructions,Answer\nWhen?,,Now.\n", "When?"},
 		"a stray quote":    {"The 5\" one?\nWhen?\n", "The 5\" one?|When?"},
 		"nothing in there": {"\n\n", ""},
 	} {
@@ -67,6 +67,24 @@ func TestFile_Others(t *testing.T) {
 	}
 	if got := Pasted("\"One\ncell\"\n", 1000); got != nil {
 		t.Errorf("one cell became %q", got)
+	}
+}
+
+// The columns are known by their headings, wherever they stand, and by other names for them.
+func TestFile_Headings(t *testing.T) {
+	want := []Row{{Question: "When?", Answer: "At noon.", Sources: []Source{{Title: "Clock", Path: "clock.md"}}, Asked: &Asked{Question: "When?"}}, {Question: "Where?"}}
+	for _, in := range []string{
+		"No.,Question,Answer,Sources\n1,When?,At noon.,Clock||clock.md\n2,Where?,,\n",
+		"answer;sources;QUESTIONS;Answer\nAt noon.;Clock||clock.md;When?;Never.\n;;Where?;\n",
+		"Original Input,Output,Input Sources\nWhen?,At noon.,Clock||clock.md\nWhere?,,\n",
+	} {
+		if got, err := Read([]byte(in), 10); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %+v, %v", in, got, err)
+		}
+	}
+	// Without a heading for the questions the first line is one.
+	if got, _ := Read([]byte("When?,Answer\nWhere?,There.\n"), 10); len(got) != 2 || got[1].Answer != "" {
+		t.Errorf("no heading: %+v", got)
 	}
 }
 
@@ -100,12 +118,12 @@ func TestRead_Hostile(t *testing.T) {
 	for i := range 100_000 {
 		fmt.Fprintf(&many, "%d;", i)
 	}
-	file := "Original Input,Input Sources,Cited Sources,Unanswered Questions\nWhen?," + many.String() + ",x;" + many.String() + "," + strings.ReplaceAll(many.String(), ";", " | ") + "\n"
+	file := "Question,Sources,Cited Sources,Unanswered Questions\nWhen?," + many.String() + ",x;" + many.String() + "," + strings.ReplaceAll(many.String(), ";", " | ") + "\n"
 	rows, err := Read([]byte(file), 10)
 	if err != nil || len(rows) != 1 || len(rows[0].Sources) != inRow || len(rows[0].Parts) != inRow {
 		t.Fatalf("%d rows, %v", len(rows), err)
 	}
-	if rows, _ := Read([]byte("Original Input,Input Sources\nWhen?,Oven||//elsewhere.example/x\n"), 10); rows[0].Sources[0].Path != "elsewhere.example/x" {
+	if rows, _ := Read([]byte("Question,Sources\nWhen?,Oven||//elsewhere.example/x\n"), 10); rows[0].Sources[0].Path != "elsewhere.example/x" {
 		t.Errorf("a source outside the wiki: %+v", rows[0].Sources)
 	}
 }
@@ -124,10 +142,10 @@ func TestRead_KeepsOnlyTheRow(t *testing.T) {
 		return int(m.HeapAlloc)
 	}
 	for name, file := range map[string]string{
-		"a column that is not read":  "Original Input,Output,Notes\nWhen?,Now.," + long,
-		"more sources than are kept": "Original Input,Output,Input Sources\nWhen?,Now.," + many.String() + long,
-		"more parts than are kept":   "Original Input,Output,Unanswered Questions\nWhen?,Now.," + strings.Repeat("Who? | ", inRow) + long,
-		"long instructions":          "Original Input,Output,Sheet Instructions\nWhen?,Now.," + long,
+		"a column that is not read":  "Question,Answer,Notes\nWhen?,Now.," + long,
+		"more sources than are kept": "Question,Answer,Sources\nWhen?,Now.," + many.String() + long,
+		"more parts than are kept":   "Question,Answer,Unanswered Questions\nWhen?,Now.," + strings.Repeat("Who? | ", inRow) + long,
+		"long instructions":          "Question,Answer,Sheet Instructions\nWhen?,Now.," + long,
 	} {
 		var kept [][]Row
 		before := heap()

@@ -359,7 +359,7 @@ func TestSheet_WhoMay(t *testing.T) {
 func TestSheetInParts(t *testing.T) {
 	r := openSheets(t)
 	who := baker("dee")
-	file := base64.StdEncoding.EncodeToString([]byte("Original Input,Output\nOne?,1\nTwo?,2\nThree?,3\n"))
+	file := base64.StdEncoding.EncodeToString([]byte("Question,Answer\nOne?,1\nTwo?,2\nThree?,3\n"))
 	if _, err := r.call(who, "load", `{"file":{"name":"x.csv","data":"`+file+`"}}`); err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestSheet_HowMuch(t *testing.T) {
 	r.refused("how", `{"in":["`+big+`"]}`, "at most 4 MB of text")
 	r.refused("how", `{"in":[`+strings.Repeat(`"",`, sheetMost)+`""]}`, "more than 1000 guides")
 	r.do("remove", `{"all":true}`)
-	r.load("Original Input,Output\n" + strings.Repeat("When?,Now.\n", sheetMost))
+	r.load("Question,Answer\n" + strings.Repeat("When?,Now.\n", sheetMost))
 	r.refused("add", `{}`, "at most 1000 questions")
 }
 
