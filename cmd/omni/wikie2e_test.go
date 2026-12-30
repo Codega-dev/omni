@@ -762,7 +762,7 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.assist.status", "wiki.assist.targets", "wiki.assist.transcribe", "wiki.assist.upload",
 		"wiki.assist.video", "wiki.assist.write", "wiki.autolink", "wiki.check_coverage",
 		"wiki.draft.publish_check", "wiki.draft.revert", "wiki.draft.schedule", "wiki.draft.sync",
-		"wiki.draft.unschedule", "wiki.extract_additions", "wiki.improve", "wiki.logs.read", "wiki.plan_addition",
+		"wiki.draft.unschedule", "wiki.extract_additions", "wiki.guide.create", "wiki.improve", "wiki.logs.read", "wiki.plan_addition",
 		"wiki.reindex", "wiki.save_page", "wiki.translate.cancel", "wiki.translate.status", "wiki.translate",
 		"wiki.translation.confirm", "wiki.translation.guidance", "wiki.translations",
 	} {

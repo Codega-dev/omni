@@ -99,6 +99,7 @@ invoke wiki.pdf
 invoke wiki.pdf.outline
 invoke wiki.guides
 invoke wiki.guide
+invoke wiki.guide.create
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
@@ -252,6 +253,7 @@ invoke wiki.pdf
 invoke wiki.pdf.outline
 invoke wiki.guides
 invoke wiki.guide
+invoke wiki.guide.create
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound

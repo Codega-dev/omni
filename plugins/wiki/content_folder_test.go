@@ -202,6 +202,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.history.restore", editor, map[string]any{"slug": "guides/tides", "version": base("guides/tides.md")}, []string{`"status":"saved"`, `"guides/tides.md":"`}, ""},
 		{"wiki.signatures.history", editor, map[string]any{"path": "guides/ferry.md"}, []string{anaMail}, ""},
 		{"wiki.draft.create", editor, map[string]any{"name": "spare"}, []string{`"id":"spare"`}, ""},
+		{"wiki.guide.create", editor, map[string]any{"draft": "spare", "title": "Night watch"}, []string{`"path":"night-watch.manifest"`}, ""},
 		{"wiki.save_many", editor, map[string]any{"draft": "spare", "message": "Guides", "files": []any{
 			map[string]any{"path": "guides/_index.md", "source": page("All guides", ""), "base_version": base("guides/_index.md")},
 		}}, []string{`"status":"saved"`}, ""},

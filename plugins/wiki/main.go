@@ -53,6 +53,7 @@
 //	                                                     folder of the group, by default the caller's; exclude needs partial: true on the document's page
 //	wiki.pdf.outline    { path | folder | guide, draft?, lang?, exclude? } -> { title, partial_allowed, entries: [{level, title, path}], stranded }
 //	wiki.guides         { draft?, lang? }             -> { folder, guides: [{path, title, page?, problems}] }
+//	wiki.guide.create   { draft, title }              -> { draft, path } (editors): an empty guide, and its own page
 //	wiki.guide          { path, draft?, lang?, source? } -> { path, title, page, page_exists, source?, version?, head?, lines, problems }
 //	wiki.drafts.list    { mine? }                     -> { drafts: [{id, name, creator, creator_name, assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, schedule?, error?}] }
 //	                                                     creator_name, assignee_name: the display name, else what creator, assignee hold;
@@ -466,6 +467,7 @@ func (s *server) plainHandlers() []namedHandler {
 		{"wiki.pdf.outline", s.pdfOutline},
 		{"wiki.guides", s.guideList},
 		{"wiki.guide", s.guide},
+		{"wiki.guide.create", s.guideCreate},
 		{"wiki.drafts.list", s.draftsList},
 		{"wiki.draft.details", s.draftDetails},
 		{"wiki.draft.assign", s.draftAssign},

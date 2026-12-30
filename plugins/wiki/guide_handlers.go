@@ -9,13 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/manifest"
+	"example.com/omni-plugin-wiki/internal/urlize"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
+	"example.com/omni/plugin"
 )
 
 func isGuide(file string) bool { return strings.HasSuffix(file, manifest.Ext) }
@@ -134,11 +138,13 @@ func (g *guideSet) own(file string) (title, page string, exists bool) {
 //
 // problems counts the lines somebody should look at: each problem of wiki.validate, and
 // each page that a language does not have. folder is where a new guide goes, the folder
-// that has the most of them.
+// that has the most of them. With rows it answers for the plugin's page: see guideRows.
 func (s *server) guideList(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Draft string `json:"draft"`
 		Lang  string `json:"lang"`
+		Rows  bool   `json:"rows"`
+		plugin.Window
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -147,16 +153,30 @@ func (s *server) guideList(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	type row struct {
-		Path     string `json:"path"`
-		Title    string `json:"title"`
-		Page     string `json:"page,omitempty"`
-		Problems int    `json:"problems"`
+	folder, rows := g.list()
+	if req.Rows {
+		return json.Marshal(guideRows(rows, strings.TrimSpace(req.Draft), s.offered(ctx).Edit, req.Window))
 	}
-	rows := []row{}
+	return json.Marshal(struct {
+		Folder string     `json:"folder"`
+		Guides []guideRow `json:"guides"`
+	}{folder, rows})
+}
+
+// guideRow is a guide of a list, with its own page if there is one.
+type guideRow struct {
+	Path     string `json:"path"`
+	Title    string `json:"title"`
+	Page     string `json:"page,omitempty"`
+	Problems int    `json:"problems"`
+}
+
+// list are the guides by title, and the folder a new one goes to.
+func (g *guideSet) list() (string, []guideRow) {
+	rows := []guideRow{}
 	count := map[string]int{}
 	for file, f := range g.guides {
-		r := row{Path: file}
+		r := guideRow{Path: file}
 		var own string
 		var exists bool
 		if r.Title, own, exists = g.own(file); exists {
@@ -172,13 +192,13 @@ func (s *server) guideList(ctx context.Context, body []byte) ([]byte, error) {
 		rows = append(rows, r)
 		count[path.Dir(file)]++
 	}
-	slices.SortFunc(rows, func(a, b row) int {
+	slices.SortFunc(rows, func(a, b guideRow) int {
 		if c := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); c != 0 {
 			return c
 		}
 		return strings.Compare(a.Path, b.Path)
 	})
-	folder, most := strings.Trim(s.scope.ContentDir, "./"), 0
+	folder, most := strings.Trim(g.s.scope.ContentDir, "./"), 0
 	for dir, n := range count {
 		if dir == "." {
 			dir = ""
@@ -187,11 +207,80 @@ func (s *server) guideList(ctx context.Context, body []byte) ([]byte, error) {
 			folder, most = dir, n
 		}
 	}
-	return json.Marshal(struct {
-		Folder string `json:"folder"`
-		Guides []row  `json:"guides"`
-	}{folder, rows})
+	return folder, rows
 }
+
+// guideCreate is wiki.guide.create: a guide with nothing in it, and its own page with the
+// title and the caller as owner. The page's name comes from the title, and the guide has
+// the page's name.
+//
+// Request: { draft, title }. Answer: { draft, path } of the guide.
+//
+// **On error:** no draft, no title, or a guide that has the name.
+func (s *server) guideCreate(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Draft string `json:"draft"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	draft, title := strings.TrimSpace(req.Draft), strings.Join(strings.Fields(req.Title), " ")
+	switch {
+	case draft == "":
+		return nil, errors.New("wiki: a guide is made in a draft")
+	case title == "":
+		return nil, errors.New("wiki: a guide needs a title")
+	}
+	g, err := s.guideSetOf(ctx, draft, "")
+	if err != nil {
+		return nil, err
+	}
+	folder, _ := g.list()
+	home := folder
+	if len(g.langs.Codes) > 0 {
+		home = path.Join(g.langs.Dir, g.langs.Codes[0])
+	}
+	existing, err := s.existing(ctx, draft)
+	if err != nil {
+		return nil, err
+	}
+	page, _ := urlize.Unique(home, title, false, existing)
+	file := path.Join(folder, strings.TrimSuffix(path.Base(page), ".md")+manifest.Ext)
+	if _, taken := g.guides[file]; taken {
+		return nil, fmt.Errorf("wiki: there is a guide %s already: choose another title", path.Base(file))
+	}
+	id, _ := plugin.IdentityFromContext(ctx)
+	front := "---\ntitle: " + yamlLine(title) + "\n"
+	if name, _ := nameIn(s.peopleNamed(ctx, []string{id.UserID}), id.UserID); name != "" {
+		front += "owner: " + yamlLine(name) + "\n"
+	}
+	none, text := "", ""
+	front += "---\n\n"
+	saved, err := s.saveFiles(ctx, saveJob{draft: draft, message: "Create the guide " + title,
+		files: []fileSave{{path: file, source: &text, base: &none}, {path: page, source: &front, base: &none}}})
+	if err != nil {
+		return nil, err
+	}
+	if saved.Status != statusSaved {
+		return nil, fmt.Errorf("wiki: the guide was not created: %s", saveRefusal(saved))
+	}
+	return json.Marshal(struct {
+		Draft string `json:"draft"`
+		Path  string `json:"path"`
+	}{draft, file})
+}
+
+// yamlLine is a value of a page's settings that is one line of text, quoted where plain
+// text would be read as something else.
+func yamlLine(s string) string {
+	if plainYAML.MatchString(s) && !slices.Contains([]string{"true", "false", "null", "yes", "no", "on", "off", "y", "n"}, strings.ToLower(s)) {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+var plainYAML = regexp.MustCompile(`^\p{L}([\p{L}\p{N} _,.()/&'-]*[\p{L}\p{N}_,.()/&'-])?$`)
 
 // guideLine is a line of a guide that names a file.
 type guideLine struct {

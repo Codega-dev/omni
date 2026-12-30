@@ -639,7 +639,24 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 		}
 		folder = path.Clean(folder)
 	}
-	draft := strings.TrimSpace(req.Draft)
+	unique := urlize.Unique
+	if req.Deck {
+		unique = urlize.UniqueDeck
+	}
+	existing, err := s.existing(ctx, strings.TrimSpace(req.Draft))
+	if err != nil {
+		return nil, err
+	}
+	p, slug := unique(folder, req.Title, req.FolderPage, existing)
+	return json.Marshal(struct {
+		Path string `json:"path"`
+		Slug string `json:"slug"`
+	}{p, slug})
+}
+
+// existing are the paths that a new page must keep away from: of the published pages and
+// of a draft's files.
+func (s *server) existing(ctx context.Context, draft string) ([]string, error) {
 	if !s.isLoaded() {
 		return nil, s.waitingErr()
 	}
@@ -662,13 +679,5 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 			existing = append(existing, f.Path)
 		}
 	}
-	unique := urlize.Unique
-	if req.Deck {
-		unique = urlize.UniqueDeck
-	}
-	p, slug := unique(folder, req.Title, req.FolderPage, existing)
-	return json.Marshal(struct {
-		Path string `json:"path"`
-		Slug string `json:"slug"`
-	}{p, slug})
+	return existing, nil
 }

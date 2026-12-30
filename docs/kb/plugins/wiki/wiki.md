@@ -450,7 +450,9 @@ plugin for storage, with the server authenticating the hop.
 - `wiki.guides { draft?, lang? }` — `{ folder, guides: [{path, title, page?, problems}] }`:
   the [guide files](#guide-files) by title, with how many lines of each need a look: the
   errors, and the pages that a language does not have. `folder` is where most of them
-  are, for a new one.
+  are, for a new one. With `rows: true` it is the list of [the guides page](#the-guides-page).
+- `wiki.guide.create { draft, title }` (editors) — `{ draft, path }`: an empty guide in that
+  folder, and its own page, named after the title, with the caller as its owner.
 - `wiki.guide { path, draft?, lang?, source? }` — `{ path, title, page, page_exists,
   source?, version?, head?, lines: [{line, path, kind, intro?, title, file?, missing?}],
   problems: [{line, code, message}] }`: a guide file, and what each line that names a file
@@ -1682,6 +1684,15 @@ open with text that is not saved.
 `wiki.draft.rename`. `pages/assign_draft.glimmer.go`, kind `assign_draft`, gets `draft`, a
 `title` and `assigned`, the address of who has it now, lists `wiki.people { rows: true,
 query, assigned }` and sends `wiki.draft.assign`. Both close with the command `close`.
+
+### The guides page
+
+`pages/guides.glimmer.go`, kind `guides`, lists the guides of the published pages, or of the
+draft that the host gives as `draft`, with how many lines of each need a look: `wiki.guides {
+rows: true }`. In a draft, an editor can delete a guide, and make one with `wiki.guide.create`,
+which the page then opens. The
+commands of the host are `open_page`, `close`, and `delete_file` (`draft`, `path`, `title`),
+since the file may be open.
 
 ### The languages page
 
