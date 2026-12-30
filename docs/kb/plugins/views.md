@@ -69,6 +69,23 @@ overrides what the plugin serves.
   convention (the designer edits one, a human edits the other — unifying
   them is open work).
   `plugins/search/cards/search.glimmer.go` is the worked example.
+- An application that is not the designer reads the same files with garnish's
+  `app/servedpage`, and does more with the `Bindings` const than the
+  designer shows: `Lists` fills a Tree from a handler of the plugin, window
+  by window, `Property` puts a column into any catalog property, `Args` have
+  names, and wires take `Changed`, `Submitted` and `SelectionChanged` too.
+  The handler of a list embeds `plugin.Window` in its request and
+  `plugin.Rows` in its answer (`plugin/rows.go`): rows ready to show, since
+  a page has no expressions; `Window.Time` puts a time on the person's clock.
+  A page may also show the row selected in a list, ask before a wire runs,
+  leave a slot for a part that the application makes, make a card for
+  every row, show a list bit by bit, mark parts of a text (`plugin.Marked`),
+  fill a choice, offer a menu, take a table's columns from the answer
+  (`Rows.Columns`), have boxes to tick (`Row.Checked`), follow what runs
+  (`Rows.Again`), draw rows as points of a chart (`Rows.Version` where the
+  list is made anew at times), and go on after a command with others (garnish
+  `docs/kb/pages/servedpage.md`). The designer draws such
+  a page without its rows.
 - The receiver unwraps at serve time: `goread` roots the tree at the
   hand-written type (a stand-in the live designer resolves through the
   owning package — absent here), so `views.DocFromGoSource` wraps

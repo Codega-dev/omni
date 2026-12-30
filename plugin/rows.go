@@ -1,0 +1,85 @@
+package plugin
+
+import "time"
+
+// The rows of a list in a served page. A page's Bindings name the handler that fills a
+// list (docs/kb/plugins/views.md); it is asked for a window at a time and answers rows
+// that are ready to show, so that what they say is the plugin's and not the page's.
+
+// Window is the part of a list that a page asks for, in the request's body beside the
+// page's own arguments: embed it in the request.
+type Window struct {
+	Offset int `json:"offset"`
+	// Limit is how many rows at most, 0 for all.
+	Limit int `json:"limit"`
+	// Parent is the key of the row whose rows below it are asked for, "" for the top.
+	Parent string `json:"parent"`
+	// Zone is how many minutes the person's clock is ahead of UTC: see Time.
+	Zone int `json:"zone"`
+}
+
+// Time is t as the person's clock has it, for a row that says when.
+func (w Window) Time(t time.Time) time.Time { return t.In(time.FixedZone("", w.Zone*60)) }
+
+// Rows is the answer for a window. A handler embeds it beside other fields, which the
+// page can show in its labels.
+type Rows struct {
+	Rows []Row `json:"rows"`
+	// Total is how many rows there are below the parent, in all windows.
+	Total int `json:"total"`
+	// Columns are the columns of a table that the page does not know, such as one for each
+	// language. Without them the page's own stay.
+	Columns []Column `json:"columns,omitempty"`
+	// Again has the page ask again after so many seconds: say it while something runs that
+	// the rows tell of, and leave it out once that is over.
+	Again int `json:"again,omitempty"`
+	// Version says which state of the list the rows are of, for a list that is made anew at
+	// times: a page that reads it to its end in windows, such as for a chart, starts again
+	// when it changes on the way.
+	Version string `json:"version,omitempty"`
+}
+
+// Column is a column of a table: Field of the rows' records under a Title.
+type Column struct {
+	Title string `json:"title"`
+	Field string `json:"field"`
+	// Chip shows the field, a Chip, as one. A click on it is the page's signal RowAction,
+	// whose arguments are the fields of the value and then those of the row.
+	Chip bool `json:"chip,omitempty"`
+	// Stretch gives the column what room is left.
+	Stretch bool `json:"stretch,omitempty"`
+}
+
+// Row is a row of a list, ready to show.
+type Row struct {
+	// Key names the row among all of the list, also those below another one, and stays
+	// the same when the list is asked for again.
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"` // a second, quieter line
+	Icon   string `json:"icon,omitempty"`   // a name of glimmer's icons
+	// Kids are the rows below this one. HasKids says instead that there are some, which
+	// the page asks for with Window.Parent.
+	Kids    []Row `json:"kids,omitempty"`
+	HasKids bool  `json:"has_kids,omitempty"`
+	// Open shows the rows below from the start.
+	Open bool `json:"open,omitempty"`
+	// Checked ticks the row's box or clears it, in a list with boxes to tick. The page sends
+	// back which are ticked, and which are not. In a list without boxes the row is the
+	// selected one until the person selects another.
+	Checked *bool `json:"checked,omitempty"`
+	// Record are the row's columns, for a table's and for the arguments of a command.
+	Record map[string]any `json:"record,omitempty"`
+}
+
+// Cut is the window of items, and how many there are in all. Make rows of what it
+// answers, rather than of everything: a row may cost a read.
+func Cut[T any](items []T, w Window) (part []T, total int) {
+	total = len(items)
+	from := min(max(w.Offset, 0), total)
+	to := total
+	if w.Limit > 0 && w.Limit < total-from {
+		to = from + w.Limit
+	}
+	return items[from:to], total
+}
