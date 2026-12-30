@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/backend"
+	"example.com/omni/plugin"
 )
 
 // The versions a page has had.
@@ -37,15 +38,25 @@ type historyRow struct {
 // Version of a row opens it (wiki.page) and puts it back (wiki.history.restore).
 // DocVersion and PDF are looked up only for a page that has a version now or a
 // PDF in the archive, since they cost a read of every version.
+//
+// With rows true it answers for the page page_history.glimmer.go instead: see pastRows.
 func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug  string `json:"slug"`
 		Path  string `json:"path"`
 		Draft string `json:"draft"`
 		Limit int    `json:"limit"`
+		Rows  bool   `json:"rows"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
+	}
+	var window plugin.Window
+	if req.Rows {
+		if err := json.Unmarshal(body, &window); err != nil {
+			return nil, err
+		}
+		req.Limit = historyMax
 	}
 	if strings.TrimSpace(req.Slug) == "" && strings.TrimSpace(req.Path) == "" {
 		return nil, fmt.Errorf("wiki: slug is required")
@@ -81,6 +92,10 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 		rows[i].HistoryEntry = e
 	}
 	s.versionRows(ctx, file, rows, archived)
+	more := len(rows) > 0 && rows[len(rows)-1].Before != ""
+	if req.Rows {
+		return json.Marshal(pastRows(rows, archived, more, s.draftNamed(ctx, draft), s.offered(ctx).Edit, window))
+	}
 	return json.Marshal(struct {
 		History []historyRow `json:"history"`
 		// More says that the page has older versions than these.
@@ -88,7 +103,7 @@ func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
 		// Archived are the PDFs the page archive holds of the page, oldest
 		// first: what was published, and never changed since.
 		Archived []archivedPDF `json:"archived"`
-	}{rows, len(rows) > 0 && rows[len(rows)-1].Before != "", archived})
+	}{rows, more, archived})
 }
 
 // versionRows fills in DocVersion and PDF of the rows of the page at file.

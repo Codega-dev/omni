@@ -22,6 +22,8 @@ import (
 // wiki.validate has it, with new always false. counts has the warnings too, also
 // when the files leave them out.
 //
+// With rows true it answers for the page problems.glimmer.go instead: see problemRows.
+//
 // **Requires:** a store with commits.
 // **Ensures:** nothing is written. A commit is checked once, however often it is
 // asked about.
@@ -32,6 +34,8 @@ func (s *server) problems(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Draft    string `json:"draft"`
 		Severity string `json:"severity"`
+		Rows     bool   `json:"rows"`
+		problemWindow
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -44,6 +48,9 @@ func (s *server) problems(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, fmt.Errorf("wiki: problems: %w", err)
 	}
 	res := snap.Everything()
+	if req.Rows {
+		return json.Marshal(s.problemRows(ctx, snap, res, strings.TrimSpace(req.Draft) != "", req.problemWindow))
+	}
 	if req.Severity != "" {
 		res.Files = onlyErrors(res.Files)
 	}

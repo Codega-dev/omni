@@ -233,7 +233,10 @@ plugin for storage, with the server authenticating the hop.
   whoever caused it: `{ head, files: [{path, findings}], counts }`, the pages that have
   findings only, by path. `severity: "error"` leaves the warnings out of `files`; `counts`
   has them all the same. `new` is false throughout. Editors and publishers only. A commit
-  is checked once.
+  is checked once. With `{ rows: true, warnings?, offset?, limit? }` it answers for the
+  plugin's own page instead: `{ note, listed, warnings, rows, total }`, the rows ready to
+  show (`plugin.Rows`), the pages of the window with their findings below them and in each
+  record the `href` of the page.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.
@@ -252,6 +255,9 @@ plugin for storage, with the server authenticating the hop.
     `doc_version`. Both are `""` when there is none, and for a page that has neither a
     version now nor a PDF in the archive.
   - `archived` lists all the PDFs the archive holds of the page.
+  With `{ path, rows: true, offset?, limit?, zone? }` it answers for the plugin's own page
+  instead: `{ note, rows, total }`, the versions and the PDFs from before the wiki, newest first,
+  each with what may be done with it (`can_open`, `can_save`, `can_restore`).
 - `wiki.history.restore { slug | path, version, draft? }` — `wiki.save_many`'s answer, or
   `{ status: "unchanged", draft }` when the page is like that already (editors). The page
   as it was at `version` is saved to the draft, or to a new one named after it. A page that
@@ -1611,6 +1617,19 @@ looks at signatures, and neither leaves a row in `WikiSignatures`: the only reco
 commit, so say in its message who decided it. Put a list with people who are still
 there on the page, and the wiki's rules apply again from then on. Better not to get
 there: name two signers, and replace a person before their account goes.
+
+### The problems page
+
+`pages/problems.glimmer.go`, kind `problems`, is the list of `wiki.problems` as a whole
+page, for a host that shows served pages (garnish's `app/servedpage`): it gives the
+parameter `draft` and the commands `open` (with `href`) and `close`.
+
+### The history page
+
+`pages/page_history.glimmer.go`, kind `page_history`, is a page's versions and what may be
+done with them. The host gives the parameters `draft`, `path` and `title`, the slot
+`comparison` (with `version` and `before`), and the commands `open_version`, `save_pdf`,
+`restore` and `close`. It asks before `restore`, and offers it to editors only.
 
 ### The list of drafts
 

@@ -135,7 +135,7 @@
 // It publishes the ephemeral event wiki.changed {draft, head?, paths?} when
 // what it answers has changed (events.go).
 //
-// Card and page views (drafts, history, signatures) are <kind>.glimmer.go files
+// Card and page views (drafts, history, problems, signatures) are <kind>.glimmer.go files
 // (pages/) — real glimmer files garnish designs and parses — loaded directly by
 // garnish's folder loader and served over wiki.views.describe elsewhere. They are
 // built into the binary, which is all the package installs.
