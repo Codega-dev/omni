@@ -73,6 +73,10 @@ type PluginHTTPHandler struct {
 	// reach it). A matching name answers 404, as if no such handler existed.
 	ServerOnlyPrefixes []string
 
+	// Own are the handlers of the server itself, by their whole name, which
+	// begins with OwnPrefix. A client calls them as it calls a plugin's.
+	Own map[string]OwnHandler
+
 	// Authorize, when non-nil, gates handler invocation: the proxy calls it
 	// as Authorize(ctx, "invoke", "handler:<name>") before relaying, for
 	// every caller. A non-nil error answers 403 naming the handler. Nil
@@ -249,6 +253,9 @@ func (h *PluginHTTPHandler) callWithin(ctx context.Context, handler string, body
 	if h.serverOnly(handler) {
 		return nil, ErrServerOnly
 	}
+	if isOwn(handler) {
+		return h.callOwn(ctx, handler, body, redeem != nil)
+	}
 	if h.Authorize != nil {
 		if err := h.Authorize(ctx, "invoke", "handler:"+strings.ToLower(handler)); err != nil {
 			return nil, ErrNotAuthorized
@@ -320,7 +327,7 @@ func (h *PluginHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	result, err := h.call(r.Context(), handler, body, h.redeemer(r))
+	result, err := h.call(WithAuditRequest(r.Context(), r.RemoteAddr, "plugin"), handler, body, h.redeemer(r))
 	var proofErr *SigningProofError
 	switch {
 	case errors.As(err, &proofErr):
