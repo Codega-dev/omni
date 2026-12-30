@@ -208,9 +208,15 @@ func changeRows(draft string, changes []changeOut, title func(string) string, w 
 }
 
 // openRows lists what is still to do in a draft, by its kind: what is wrong, the comments
-// and suggestions on its pages, and who has signed. A row's record has the page.
-func openRows(d draftDetailsOut, signs []signPageOut, title func(string) string) draftPart {
+// and suggestions on its pages, and who has signed. A row's record has the page. Its note
+// says when the draft was last changed, on the clock of w's zone. Updated is the time of the
+// draft's newest commit, which in a draft that changes nothing can be a published one: such a
+// draft has no time.
+func openRows(d draftDetailsOut, signs []signPageOut, title func(string) string, w plugin.Window) draftPart {
 	out := draftPart{Note: d.Error, Rows: plugin.Rows{Rows: []plugin.Row{}}}
+	if d.Updated != "" && len(d.Changes) > 0 {
+		out.Note = strings.TrimSpace("Last changed " + clock(d.Updated, w) + ". " + d.Error)
+	}
 	group := func(key, label, icon string, kids []plugin.Row) {
 		if len(kids) == 0 {
 			return

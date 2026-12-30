@@ -548,7 +548,7 @@ func (s *server) draftDetails(ctx context.Context, body []byte) ([]byte, error) 
 		out.Schedule = s.scheduleOutOf(ctx, row, out.Head)
 	}
 	if part.Rows == rowsOpen {
-		return json.Marshal(openRows(out, s.signRows(ctx, out), s.titled(ctx, draft)))
+		return json.Marshal(openRows(out, s.signRows(ctx, out), s.titled(ctx, draft), part.Window))
 	}
 	lines, err := s.readComments(ctx, draft)
 	if err != nil {

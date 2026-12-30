@@ -41,12 +41,16 @@ func outline(rows []plugin.Row, indent string) (out string) {
 }
 
 func TestOpenRows(t *testing.T) {
-	d := draftDetailsOut{draftRow: draftRow{ID: "spring"},
+	d := draftDetailsOut{draftRow: draftRow{ID: "spring", Updated: "2026-12-21T02:00:00Z", Error: "one page could not be read"},
+		Changes: []changeOut{{Path: "a.md", Status: "M"}},
 		Diagnostics: []validate.FileResult{{Path: "a.md", Findings: []validate.Finding{
 			{Severity: "error", Message: "a broken link", New: true}, {Severity: "error", Message: "an old one"}, {Severity: "warning", Message: "long", New: true}}}},
 		ReviewPages: []reviewPage{{Path: "a.md", rowReview: rowReview{CommentsOpen: 2, Suggestions: 1}}, {Path: "b.md", rowReview: rowReview{Unreadable: 1}}}}
 	signs := []signPageOut{{Path: "b.md", Signed: []signerOut{{Email: "ada@example.test", Name: "Ada"}}, Missing: []string{"Grace"}, CanSign: true}, {Path: "a.md"}}
-	got := openRows(d, signs, strings.ToUpper)
+	got := openRows(d, signs, strings.ToUpper, plugin.Window{Zone: "Europe/Paris"})
+	if want := "Last changed 2026-12-21 03:00. one page could not be read"; got.Note != want {
+		t.Errorf("note: %q, want %q", got.Note, want)
+	}
 	if want := `1 error
   A.MD: a broken link
 2 open comments on its pages
@@ -63,8 +67,13 @@ Signatures
 	if kid := got.Rows.Rows[2].Kids[0]; kid.Record["at"] != "suggestion" || kid.Record["path"] != "a.md" || kid.Record["draft"] != "spring" {
 		t.Errorf("the row of a suggestion passes on %v", kid.Record)
 	}
-	if none := openRows(draftDetailsOut{}, nil, strings.ToUpper); none.Listed || none.Rows.Rows == nil {
+	if none := openRows(draftDetailsOut{}, nil, strings.ToUpper, plugin.Window{}); none.Listed || none.Rows.Rows == nil {
 		t.Errorf("nothing to do: %+v", none)
+	}
+	// The newest commit of a draft that changes nothing can be a published one.
+	fresh := draftDetailsOut{draftRow: draftRow{ID: "fresh", Updated: "2020-01-01T00:00:00Z"}}
+	if got := openRows(fresh, nil, strings.ToUpper, plugin.Window{}); got.Note != "" {
+		t.Errorf("a draft without changes: %q", got.Note)
 	}
 }
 
@@ -141,7 +150,7 @@ func TestDraftCards(t *testing.T) {
 		t.Errorf("changes: %+v", changes)
 	}
 	ask(func() ([]byte, error) { return s.draftDetails(ctx, []byte(`{"draft": "ben-notes", "rows": "open"}`)) }, &todo)
-	if todo.Note != "" {
+	if !strings.HasPrefix(todo.Note, "Last changed ") {
 		t.Errorf("to do: %+v", todo)
 	}
 	if _, err := s.draftDetails(ctx, []byte(`{"draft": "ben-notes", "rows": "all"}`)); err == nil {

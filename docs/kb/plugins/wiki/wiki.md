@@ -1663,7 +1663,8 @@ done with them. The host gives the parameters `draft`, `path` and `title`, the s
 ### The list of drafts
 
 `pages/draft_list.glimmer.go`, kind `draft_list`, has a card for each draft. Opened, a card
-shows what is still to do in the draft, the files it changes and the discussion. The host
+shows when the draft was last changed, what is still to do in it, the files it changes and
+the discussion. The host
 gives the parameter `draft`, the one that comes first and open, `""` for none; the slots
 `changed_file` (`draft`, `path`, `status`, `version`, `before`) and `discussion` (`draft`);
 and the commands `open_draft`, `open_page` (`draft`, `path`, `at`), `publish`, `discard`,

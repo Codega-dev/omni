@@ -79,6 +79,9 @@ func (w *world) testWikiPages(t *testing.T) {
 	const path = "guides/setup.md"
 	draft := w.newDraft(t, w.eli, "For the pages")
 	defer w.eli.must(t, "wiki.draft.discard", obj{"draft": draft}, nil)
+	if got := rowsOf(t, w.eli, "wiki.draft.details", obj{"draft": draft, "rows": "open"}); got.Note != "" {
+		t.Errorf("a draft that changes nothing says %q", got.Note)
+	}
 	pg := w.page(t, w.eli, draft, path)
 	w.save(t, w.eli, obj{"draft": draft, "message": "One more line", "files": []any{obj{"path": path, "source": pg.Source + "\nOne more line.\n", "base_version": pg.Version}}})
 
@@ -105,6 +108,10 @@ func (w *world) testWikiPages(t *testing.T) {
 		}
 		if got := rowsOf(t, p, "wiki.draft.details", obj{"draft": draft, "rows": "changes", "front": path}); len(got.Rows) != 1 || !got.Rows[0].Selected || got.Rows[0].Record["undo"] != edits {
 			t.Errorf("what the draft changes, for %s: %+v", p.email, got)
+		}
+		here, there = rowsOf(t, p, "wiki.draft.details", obj{"draft": draft, "rows": "open"}), rowsOf(t, p, "wiki.draft.details", obj{"draft": draft, "rows": "open", "zone": "Asia/Kathmandu"})
+		if !strings.HasPrefix(here.Note, "Last changed ") || !strings.HasPrefix(there.Note, "Last changed ") || here.Note == there.Note {
+			t.Errorf("when the draft changed, for %s: %q and %q", p.email, here.Note, there.Note)
 		}
 		if got := rowsOf(t, p, "wiki.repos", obj{"rows": true}); got.Total != 0 || got.Listed {
 			t.Errorf("%s is offered to send the wiki to the index: %+v", p.email, got)
