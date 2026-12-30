@@ -247,6 +247,9 @@ func (w *world) testSearchMap(t *testing.T) {
 	if err := w.eli.call("search.map.build", scope, nil); err == nil {
 		t.Error("somebody with search_user builds a map")
 	}
+	if got := rowsOf(t, w.op, "search.map.status", obj{"repos": []string{"wiki"}, "rows": true}); !got.None {
+		t.Errorf("before there is a map: %+v", got)
+	}
 	if err := w.op.call("search.map.build", scope, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -284,5 +287,8 @@ func (w *world) testSearchMap(t *testing.T) {
 	var at struct{ Radius float64 }
 	if err := w.op.call("search.map.place", obj{"repos": []string{"wiki"}, "text": "Who should keep the light?"}, &at); err != nil || at.Radius < 0 {
 		t.Errorf("a text on the map: %+v, %v", at, err)
+	}
+	if got := rowsOf(t, w.op, "search.map.points", obj{"repos": []string{"wiki"}, "rows": true}); len(got.Rows) == 0 {
+		t.Errorf("the points as rows: %+v", got)
 	}
 }

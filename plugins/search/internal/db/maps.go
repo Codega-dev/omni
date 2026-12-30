@@ -216,12 +216,25 @@ func (d *DB) MapPoints(ctx context.Context, scope MapScope, who MapViewer, offse
 	return points, total, rows.Err()
 }
 
+// MapPlace is a folder that a map has passages from.
+type MapPlace struct{ RepoID, Folder string }
+
+// MapPlaces are the folders of the passages on a scope's map that the viewer can see.
+func (d *DB) MapPlaces(ctx context.Context, scope MapScope, who MapViewer) ([]MapPlace, error) {
+	rows, err := d.pool.Query(ctx, `SELECT DISTINCT p.repo_id, regexp_replace(ltrim(c.path, '/'), '/?[^/]*$', '') `+visibleMap+` ORDER BY 1, 2`,
+		scope.Key(), nonNilStrings(who.Repos), nonNilStrings(who.Principals))
+	if err != nil {
+		return nil, fmt.Errorf("read map: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[MapPlace])
+}
+
 // MapNeighbors returns the k chunks on a scope's map that are nearest to a
 // vector in meaning, nearest first, of those the viewer can see.
 func (d *DB) MapNeighbors(ctx context.Context, scope MapScope, who MapViewer, vector []float32, k int) ([]projection.Neighbor, error) {
 	rows, err := d.pool.Query(ctx, `
 		SELECT p.x, p.y, p.z, (c.embedding <=> $4::real[]::halfvec) AS dist `+visibleMap+` AND c.embedding IS NOT NULL
-		ORDER BY dist LIMIT $5`, scope.Key(), nonNilStrings(who.Repos), nonNilStrings(who.Principals), vector, k)
+		ORDER BY dist, p.repo_id, p.doc_id, p.chunk_index LIMIT $5`, scope.Key(), nonNilStrings(who.Repos), nonNilStrings(who.Principals), vector, k)
 	if err != nil {
 		return nil, fmt.Errorf("nearest passages: %w", err)
 	}

@@ -46,6 +46,7 @@
 //	                                                                                            embedded, last_error? }] }
 //	search.map.status      { repos?, path? }                                     -> { built, built_at?, chunks, corpus, changed,
 //	                                                                                  building, done, busy?, error? }
+//	                       (status and points with rows: true answer the page of the map: see map_rows.go)
 //	search.map.build       { repos?, path? }                                     -> as search.map.status
 //	search.map.points      { repos?, path?, offset? }                            -> { built_at, total, next, repos, points }
 //	search.map.place       { repos?, path?, text }                               -> { x, y, z, radius }

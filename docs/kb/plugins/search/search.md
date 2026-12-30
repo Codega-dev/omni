@@ -393,9 +393,12 @@ folder's path is the map of one.
 
 Coordinates alone are stored. What a map shows of a passage is read when it is
 asked for and filtered as a search is, so a passage that was deleted, or that the
-caller may not see, is neither shown nor counted. `chunks`, `corpus` and
-`changed` do count all, which is why the calls belong to `search_admin`
-(`invoke search.*`) and not to `search_user`.
+caller may not see, is neither shown nor counted. A build costs time and memory, so
+the calls belong to `search_admin` (`invoke search.*`) and not to `search_user`.
+
+The plugin serves the map as a page too, `search_map` (`pages/search_map.glimmer.go`): it is
+built from there, a text is put on it, and what is selected in it is listed and read beside it.
+Its lists ask `search.map.status` and `search.map.points` with `rows: true`.
 
 ## Embedding queue
 

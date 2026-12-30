@@ -117,6 +117,9 @@ func (b *mapBuilds) status(key string) mapStatus {
 
 // mapStatus answers search.map.status.
 func (s *server) mapStatus(ctx context.Context, body []byte) ([]byte, error) {
+	if raw, isPage, err := mapPage(body, func(scope db.MapScope, w plugin.Window) (any, error) { return s.mapStateOf(ctx, scope, w) }); isPage {
+		return raw, err
+	}
 	var req mapRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -243,6 +246,9 @@ type mapPoint struct {
 // next being the offset of the one after, 0 at the end. The whole text of a
 // point is search.get's, with granularity "chunk".
 func (s *server) mapPoints(ctx context.Context, body []byte) ([]byte, error) {
+	if raw, isPage, err := mapPage(body, func(scope db.MapScope, w plugin.Window) (any, error) { return s.mapRows(ctx, scope, w) }); isPage {
+		return raw, err
+	}
 	var req struct {
 		mapRequest
 		Offset int `json:"offset"`
@@ -287,7 +293,8 @@ func (s *server) mapPoints(ctx context.Context, body []byte) ([]byte, error) {
 }
 
 // mapPlace answers search.map.place: where on the map a text belongs, and how
-// far round that place the passages nearest to it in meaning lie.
+// far round that place the passages nearest to it in meaning lie. label is the
+// beginning of the text, to name the place by.
 func (s *server) mapPlace(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		mapRequest
@@ -325,5 +332,5 @@ func (s *server) mapPlace(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jsonOK(map[string]any{"x": at[0], "y": at[1], "z": at[2], "radius": radius})
+	return jsonOK(map[string]any{"x": at[0], "y": at[1], "z": at[2], "radius": radius, "label": mapLabel(req.Text)})
 }
