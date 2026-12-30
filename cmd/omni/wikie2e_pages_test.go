@@ -55,6 +55,9 @@ func (w *world) testServerPages(t *testing.T) {
 	}
 	var names []string
 	for _, r := range rowsOf(t, w.op, "omni.plugins.list", obj{"limit": 50}).Rows {
+		if r.Record["can_set"] != (r.Key != "auth") {
+			t.Errorf("the settings of %s are offered: %v", r.Key, r.Record["can_set"])
+		}
 		names = append(names, strings.ToLower(r.Label+" "+r.Key))
 	}
 	if all := strings.Join(names, ","); !strings.Contains(all, "git") || !strings.Contains(all, "wiki") {

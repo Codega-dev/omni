@@ -31,6 +31,15 @@ type serverPages struct {
 	kill    func(pluginID, reason string) bool
 	// call is PluginHTTPHandler.Call: a plugin's handler as the caller, with their rights.
 	call func(ctx context.Context, handler string, body []byte) ([]byte, error)
+	// closed are the prefixes of the handlers that no client may call
+	// (PluginHTTPHandler.ServerOnlyPrefixes): a plugin of theirs has no log and no settings here.
+	closed []string
+}
+
+// asks reports whether the plugin's log and settings can be asked for: it is connected, and
+// a client may call its handlers.
+func (p serverPages) asks(r seenPlugin) bool {
+	return r.Connected && !slices.ContainsFunc(p.closed, func(prefix string) bool { return strings.HasPrefix(r.Name+".", prefix) })
 }
 
 func (p serverPages) handlers() map[string]engine.OwnHandler {
@@ -73,7 +82,7 @@ func (p serverPages) all(ctx context.Context) ([]seenPlugin, error) {
 	return out, rows.Err()
 }
 
-// sources are whose logs can be read: the server's, "", and each connected plugin's.
+// sources are whose logs can be read: the server's, and that of each plugin that asks allows.
 func (p serverPages) sources(ctx context.Context, _ auth.User, _ struct{}) (any, error) {
 	all, err := p.all(ctx)
 	if err != nil {
@@ -81,7 +90,7 @@ func (p serverPages) sources(ctx context.Context, _ auth.User, _ struct{}) (any,
 	}
 	out := plugin.Rows{Rows: []plugin.Row{{Key: "omni", Label: "Server"}}}
 	for _, r := range all {
-		if r.Connected {
+		if p.asks(r) {
 			out.Rows = append(out.Rows, plugin.Row{Key: r.Name, Label: r.Name})
 		}
 	}
@@ -152,7 +161,7 @@ func (p serverPages) list(ctx context.Context, _ auth.User, q plugin.Window) (an
 		state, tone := r.state()
 		out.Rows.Rows = append(out.Rows.Rows, plugin.Row{Key: r.Name, Label: r.Name, Detail: about, Record: map[string]any{
 			"id": r.ID, "after": q.Offset+i > 0, "state": state, "tone": tone, "more": r.Says,
-			"connected": r.Connected, "can_restart": r.Connected && r.Enabled && r.Approved == "approved",
+			"can_set": p.asks(r), "can_restart": r.Connected && r.Enabled && r.Approved == "approved",
 			"ask": "What people do with " + r.Name + " fails until it is back, which takes a few seconds."}})
 	}
 	return out, nil

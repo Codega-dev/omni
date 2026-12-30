@@ -186,7 +186,7 @@ const PluginListBindings = `{
         {"Target": "plugins-list-row-state", "Column": "tone", "Property": "Color"},
         {"Target": "plugins-list-row-more", "Column": "more"},
         {"Target": "plugins-list-row-more", "Column": "more", "Property": "Visible"},
-        {"Target": "plugins-list-row-settings", "Column": "connected", "Property": "Visible"},
+        {"Target": "plugins-list-row-settings", "Column": "can_set", "Property": "Visible"},
         {"Target": "plugins-list-row-restart", "Column": "can_restart", "Property": "Visible"}
       ]
     },

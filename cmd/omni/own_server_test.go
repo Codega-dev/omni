@@ -78,6 +78,19 @@ func TestServerPages_Settings(t *testing.T) {
 	}
 }
 
+// A plugin whose handlers only the server may call is offered neither its log nor its settings.
+func TestServerPages_Asks(t *testing.T) {
+	p := serverPages{closed: []string{"auth."}}
+	for name, want := range map[string]bool{"wiki": true, "authors": true, "auth": false} {
+		if got := p.asks(seenPlugin{Name: name, Connected: true}); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if p.asks(seenPlugin{Name: "wiki"}) {
+		t.Error("one that is away is asked")
+	}
+}
+
 func TestSeenPlugin_State(t *testing.T) {
 	for want, p := range map[string]seenPlugin{
 		"Running":      {Approved: "approved", Enabled: true, Connected: true, Status: "ready"},
