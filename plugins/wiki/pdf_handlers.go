@@ -291,11 +291,13 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 // pdfOutline serves wiki.pdf.outline: what a folder or a guide prints, in order, or the
 // sections of a page. A section of a guide that has a page of its own is followed by that
 // page, so that either can be left out. With exclude it also tells which links that
-// would strand, for a person to decide before printing.
+// would strand, for a person to decide before printing. With rows it answers for the
+// plugin's page, which chooses what to print: see printRows.
 func (s *server) pdfOutline(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		pdfTarget
 		Exclude []string `json:"exclude"`
+		printAsk
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -308,6 +310,9 @@ func (s *server) pdfOutline(ctx context.Context, body []byte) ([]byte, error) {
 	if sel.single != nil {
 		for _, h := range pdf.Sections(sel.title, sel.single[0].Markdown) {
 			reply.Entries = append(reply.Entries, pdfOutlineEntry{Level: h.Level, Title: h.Title, Path: "#" + h.ID})
+		}
+		if req.Rows {
+			return json.Marshal(printRows(reply, true, req.Exclude, req.printAsk, nil))
 		}
 		return json.Marshal(reply)
 	}
@@ -327,12 +332,20 @@ func (s *server) pdfOutline(ctx context.Context, body []byte) ([]byte, error) {
 			add(e.Level+1, e.Title, e.Intro)
 		}
 	}
-	if len(req.Exclude) > 0 {
-		_, stranded := pdf.Select(sel.entries, req.Exclude)
-		for _, l := range stranded {
-			reply.Stranded = append(reply.Stranded, pdfStranded{l.From, titles[l.From], l.Text, l.To, titles[l.To]})
+	strandedBy := func(exclude []string) (out []pdfStranded) {
+		if len(exclude) == 0 {
+			return nil
 		}
+		_, stranded := pdf.Select(sel.entries, exclude)
+		for _, l := range stranded {
+			out = append(out, pdfStranded{l.From, titles[l.From], l.Text, l.To, titles[l.To]})
+		}
+		return out
 	}
+	if req.Rows {
+		return json.Marshal(printRows(reply, false, req.Exclude, req.printAsk, strandedBy))
+	}
+	reply.Stranded = append(reply.Stranded, strandedBy(req.Exclude)...)
 	return json.Marshal(reply)
 }
 

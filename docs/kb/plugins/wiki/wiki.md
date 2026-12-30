@@ -446,7 +446,7 @@ plugin for storage, with the server authenticating the hop.
   and a section's name; the own page of a section follows it as an entry. Of a page the
   entries are its headings to the third level, by `#` and their id. `stranded` are the
   links that `exclude` would leave without a target: they print as plain text, and a
-  client can ask first.
+  client can ask first. With `rows` it answers for [the print page](#the-print-page).
 - `wiki.guides { draft?, lang? }` — `{ folder, guides: [{path, title, page?, problems}] }`:
   the [guide files](#guide-files) by title, with how many lines of each need a look: the
   errors, and the pages that a language does not have. `folder` is where most of them
@@ -1684,6 +1684,17 @@ open with text that is not saved.
 `wiki.draft.rename`. `pages/assign_draft.glimmer.go`, kind `assign_draft`, gets `draft`, a
 `title` and `assigned`, the address of who has it now, lists `wiki.people { rows: true,
 query, assigned }` and sends `wiki.draft.assign`. Both close with the command `close`.
+
+### The print page
+
+`pages/print_choice.glimmer.go`, kind `print_choice`, chooses what of a guide, a folder or a
+page is printed. The host gives what `wiki.pdf.outline` takes and a `title`, and has the
+command `print` (`exclude`), since it saves the file. The page asks `wiki.pdf.outline { rows:
+true, exclude, checked, unchecked, find, do }` after every tick: `exclude` is the choice as it
+was answered before, `checked` and `unchecked` the boxes on the screen, and `do` a button's
+`all`, `none`, `back` or `remove`. The answer has the parts in their sections, `exclude` as it
+is now, and in `links`, `back` and `remove` which links would lead nowhere and what can be
+done about them.
 
 ### The guides page
 
