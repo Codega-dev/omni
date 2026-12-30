@@ -511,6 +511,35 @@ func TestSheets_Room(t *testing.T) {
 	}
 }
 
+// A list that is busy keeps nobody from another.
+func TestSheets_OneIsBusy(t *testing.T) {
+	r := openSheets(t)
+	r.rows()
+	ana := r.s.sheets.all["u-ana"]
+	ana.mu.Lock()
+	theirs := make(chan struct{})
+	go func() {
+		defer close(theirs)
+		_, _ = r.call(baker("ana"), "rows", `{}`)
+	}()
+	time.Sleep(50 * time.Millisecond) // ana's request waits for ana's list
+	other := make(chan error, 1)
+	go func() {
+		_, err := r.call(baker("ben"), "rows", `{}`)
+		other <- err
+	}()
+	select {
+	case err := <-other:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("ben waits for ana's list")
+	}
+	ana.mu.Unlock()
+	<-theirs
+}
+
 // People use their lists, and one person several windows, at the same time.
 func TestSheet_AtTheSameTime(t *testing.T) {
 	r := openSheets(t)

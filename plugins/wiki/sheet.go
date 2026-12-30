@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -64,7 +65,8 @@ const (
 	sheetFile = "answers.csv"
 )
 
-// sheets are the lists of this process, by their people.
+// sheets are the lists of this process, by their people. mu is held for no longer than it
+// takes to find one.
 type sheets struct {
 	mu  sync.Mutex
 	all map[string]*questionSheet
@@ -78,7 +80,10 @@ type questionSheet struct {
 	in    []string
 	lang  string
 	rules answerRules
-	used  time.Time
+
+	// used is when somebody last used the list or an answer came. It is not under mu, so that
+	// a list that is busy with a large file does not keep other people from theirs.
+	used atomic.Pointer[time.Time]
 
 	// out counts the questions that are with the model, also for a row that is gone or was
 	// asked again: a call that was sent is not taken back.
@@ -132,9 +137,7 @@ func (a *sheets) of(who string, now time.Time) *questionSheet {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if sh := a.all[who]; sh != nil && sh.unused(now) <= sheetKept {
-		sh.mu.Lock()
-		defer sh.mu.Unlock()
-		sh.used = now
+		sh.used.Store(&now)
 		return sh
 	}
 	delete(a.all, who)
@@ -158,7 +161,8 @@ func (a *sheets) of(who string, now time.Time) *questionSheet {
 	}
 	// The keys of the rows start at the time, so that a window with an older list does not
 	// change a row of this one.
-	sh := &questionSheet{used: now, next: int(now.UnixMilli())}
+	sh := &questionSheet{next: int(now.UnixMilli())}
+	sh.used.Store(&now)
 	sh.insert(0, sheet.Row{})
 	a.all[who] = sh
 	return sh
@@ -166,9 +170,7 @@ func (a *sheets) of(who string, now time.Time) *questionSheet {
 
 // unused is how long nobody has used the list and no answer has come.
 func (sh *questionSheet) unused(now time.Time) time.Duration {
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	return now.Sub(sh.used)
+	return now.Sub(*sh.used.Load())
 }
 
 // --- the rows ----------------------------------------------------------------------------
@@ -310,7 +312,8 @@ func (s *server) answerLine(ctx context.Context, sh *questionSheet, l *sheetLine
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.out--
-	sh.used = time.Now()
+	now := time.Now()
+	sh.used.Store(&now)
 	if l.try == try {
 		sh.done++
 		l.leave()
