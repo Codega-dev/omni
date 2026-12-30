@@ -58,9 +58,19 @@ func (s *server) overlap(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		RepoID        string  `json:"repo_id"`
 		MinSimilarity float64 `json:"min_similarity"`
+		Rows          bool    `json:"rows"`  // ready to show, for the page overlap (upkeep_rows.go)
+		Repos         bool    `json:"repos"` // which repositories the page can ask about
+		plugin.Window
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
+	}
+	if req.Repos {
+		rows, err := s.repoRows(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return jsonOK(rows)
 	}
 	if req.MinSimilarity == 0 {
 		req.MinSimilarity = overlapSimilarity
@@ -100,6 +110,9 @@ func (s *server) overlap(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	total := len(groups)
+	if req.Rows {
+		return jsonOK(overlapRows(groups[:min(total, maxOverlapGroups)], total, len(all), waiting, req.Window))
+	}
 	return jsonOK(map[string]any{"groups": groups[:min(total, maxOverlapGroups)], "total": total, "passages": len(all), "waiting": waiting})
 }
 

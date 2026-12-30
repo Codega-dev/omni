@@ -1290,13 +1290,18 @@ var validModes = map[string]bool{
 // embedStatus is search.embed.status: how much of the corpus is waiting for a
 // vector and what each lane is doing. Counts, lane names and endpoints only;
 // never chunk text.
-func (s *server) embedStatus(ctx context.Context, _ []byte) ([]byte, error) {
-	if s.queue == nil {
-		return jsonOK(embedqueue.Status{Lanes: []embedqueue.LaneStatus{}})
+//
+// With rows it says it in words, for the page search_index (upkeep_rows.go).
+func (s *server) embedStatus(ctx context.Context, body []byte) ([]byte, error) {
+	st := embedqueue.Status{Lanes: []embedqueue.LaneStatus{}}
+	if s.queue != nil {
+		var err error
+		if st, err = s.queue.Status(ctx); err != nil {
+			return nil, err
+		}
 	}
-	st, err := s.queue.Status(ctx)
-	if err != nil {
-		return nil, err
+	if asksRows(body) {
+		return jsonOK(embedRows(st))
 	}
 	return jsonOK(st)
 }

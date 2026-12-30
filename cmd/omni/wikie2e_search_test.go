@@ -227,6 +227,7 @@ func (w *world) testSearch(t *testing.T) {
 	}
 
 	w.testSearchMap(t)
+	w.testSearchPages(t)
 
 	if err := w.rita.call("wiki.search.feedback", obj{"query": "light", "comment": "Which lamp?"}, nil); err != nil {
 		t.Fatal(err)
@@ -290,5 +291,27 @@ func (w *world) testSearchMap(t *testing.T) {
 	}
 	if got := rowsOf(t, w.op, "search.map.points", obj{"repos": []string{"wiki"}, "rows": true}); len(got.Rows) == 0 {
 		t.Errorf("the points as rows: %+v", got)
+	}
+}
+
+// testSearchPages proves the cards for whoever looks after the index: they are not there
+// for somebody who only searches.
+func (w *world) testSearchPages(t *testing.T) {
+	for _, body := range []obj{{"repos": true}, {"rows": true, "repo_id": "wiki"}} {
+		if err := w.eli.call("search.overlap", body, nil); err == nil {
+			t.Errorf("somebody with search_user is answered %v", body)
+		}
+	}
+	if err := w.eli.call("search.embed.status", obj{"rows": true}, nil); err == nil {
+		t.Error("somebody with search_user sees how the index stands")
+	}
+	if got := rowsOf(t, w.op, "search.overlap", obj{"repos": true}); got.Total != 1 || got.Rows[0].Key != "wiki" {
+		t.Errorf("what can be compared: %+v", got)
+	}
+	if got := rowsOf(t, w.op, "search.overlap", obj{"rows": true, "repo_id": "wiki"}); got.Says == "" {
+		t.Errorf("what is said twice: %+v", got)
+	}
+	if got := rowsOf(t, w.op, "search.embed.status", obj{"rows": true}); !got.Read || got.Says == "" {
+		t.Errorf("how the index stands: %+v", got)
 	}
 }

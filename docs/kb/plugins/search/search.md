@@ -107,6 +107,9 @@ candidate count is ever changed.
 - `search.embed.status {}` — the embedding queue: `pending`,
   `pending_backfill`, `failed` and, per lane, `name`, `state`, parity,
   `embedded`, `last_error`. Counts and endpoint names only, never chunk text.
+  The pages `search_index` (whether everything is in the index) and `overlap` (what one repo
+  says more than once, asked for with a button) are cards for an operator's screen; with
+  `rows: true` this handler and `search.overlap` answer them ready to show.
 - `search.map.status`, `search.map.build`, `search.map.points`,
   `search.map.place` — the [map of the corpus](#the-map-of-the-corpus).
 - `search.summarize { query_id, … }` — an LLM answer over retrieved chunks.
