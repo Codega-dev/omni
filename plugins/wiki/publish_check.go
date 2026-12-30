@@ -7,6 +7,7 @@ import (
 	"log"
 	"path"
 	"strings"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/validate"
 )
@@ -50,12 +51,22 @@ type staleTranslation struct {
 // stale_translations stop nothing: the pages in other languages of a page in the
 // default language that the draft changes, when it does not change them too.
 //
+// With { rows: true } and publishChoices it answers for the page draft_publish.glimmer.go
+// instead: see publishRows.
+//
 // **Requires:** draft existing; the git backend.
 // **Ensures:** nothing is written.
 // **On error:** a malformed request, an unknown draft, or a git or record failure.
 func (s *server) draftPublishCheck(ctx context.Context, body []byte) ([]byte, error) {
 	draft, err := draftArg(body)
 	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Rows bool `json:"rows"`
+		publishChoices
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
 		return nil, err
 	}
 	if err := s.needDrafts(); err != nil {
@@ -108,6 +119,9 @@ func (s *server) draftPublishCheck(ctx context.Context, body []byte) ([]byte, er
 		case !errors.Is(err, errSchedulesUnavailable):
 			log.Print(err) // the draft can still be published
 		}
+	}
+	if page.Rows {
+		return json.Marshal(publishRows(out, s.offered(ctx).Publish, s.behindIn(ctx, draft), s.titled(ctx, draft), page.publishChoices, time.Now()))
 	}
 	return json.Marshal(out)
 }

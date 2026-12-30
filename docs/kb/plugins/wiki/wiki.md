@@ -371,7 +371,8 @@ plugin for storage, with the server authenticating the hop.
   `stale_translations` are the pages in other languages that stay as they are although
   the draft changes the page they translate; neither stops anything. `behind`:
   something was published since the draft began, which publishing merges first, so it
-  may still refuse for more. Writes nothing.
+  may still refuse for more. Writes nothing. With `rows: true` it answers in words, for
+  [the question before a publish](#the-question-before-a-publish).
 - `wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction?, skip_change_logs? }` —
   publishers only: publish the draft at a set time; see
   [Publishing at a set time](#publishing-at-a-set-time).
@@ -1621,6 +1622,27 @@ and the commands `open_draft`, `open_page` (`draft`, `path`, `at`), `publish`, `
 `rename`, `assign`, `copy_link`, `signatures` and `new_draft`. It is asked for again after
 `wiki.changed`. Its lists are `wiki.drafts.list { rows: true }`, which also says what
 the caller may do, and `wiki.draft.details { rows: "open" | "changes" }`.
+
+### The question before a publish
+
+`pages/draft_publish.glimmer.go`, kind `draft_publish`, says what stands in the way of
+publishing a draft and what goes with it, and asks when. The host gives the parameters `draft`
+and `name`, publishes, and says how that went. Its one list is `wiki.draft.publish_check {
+draft, rows: true, minor?, unlogged?, later?, at? }` with the choices the person has made; the
+answer has a row for each page to look at, and what the page shows: `about`, `stop`, `warn`,
+`info`, which choices to ask, and in `ok` and `ready` what the button says and whether it is
+on. The commands are `send` (`draft`, `head`, `minor`, `unlogged`, `later`, `at`), `translate`,
+`signatures`, `open_page` (`draft`, `path`, `at`) and `close`. Who may not publish sees what
+stands in the way and that it takes a publisher. It only advises: a publish checks again.
+
+### The questions of a sync
+
+`pages/sync_questions.glimmer.go`, kind `sync_questions`, asks which side a draft is to have
+where `wiki.draft.sync` answered `conflict`. The host gives that answer's `head`, `trunk` and
+`choices` with the `draft`, and has the command `bring_in` (`draft`, `head`, `trunk`,
+`choices`, each with its `take`), which sends the call again. The page asks
+`wiki.draft.sync { rows: true, draft, asked, choices?, of?, take? }`: it words the questions
+and keeps what was chosen, and merges and writes nothing.
 
 ### What a draft changes
 

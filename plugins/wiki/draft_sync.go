@@ -86,6 +86,7 @@ type syncOutcome struct {
 //     front-matter key (all of it without key), "text" places in a table or code
 //     block, "file" a file one side deleted, or one that is no page. Nothing was
 //     written.
+//     The page sync_questions.glimmer.go asks a person about them: see clashRows.
 //   - {status: "unresolved", suggestions, message}: suggestions of an earlier
 //     sync are still undecided. Nothing was written: merging again would lose
 //     what they are about.
@@ -108,6 +109,13 @@ func (s *server) draftSync(ctx context.Context, body []byte) ([]byte, error) {
 		Head    string        `json:"head"`
 		Trunk   string        `json:"trunk"`
 		Choices []takenChoice `json:"choices"`
+	}
+	var ask clashAsk
+	if err := json.Unmarshal(body, &ask); err != nil {
+		return nil, err
+	}
+	if ask.Rows {
+		return json.Marshal(clashRows(ask, s.titled(ctx, strings.TrimSpace(ask.Draft))))
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
