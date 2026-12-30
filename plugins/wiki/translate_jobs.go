@@ -82,6 +82,7 @@ type translateJob struct {
 	out    jobOut
 	tasks  []translateTask
 	ended  time.Time // zero until it is over
+	read   bool      // somebody has put its end away, in the page of the languages
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -343,14 +344,25 @@ func (s *server) translateHandler(ctx context.Context, body []byte) ([]byte, err
 // Request: { job? | draft? }. Answer: { jobs: [jobOut] }, oldest first: the one job, those
 // of the draft, or all. A job is answered for an hour after it ended.
 //
+// With { draft, rows: true } it answers for the plugin's page: see jobRows.
+//
 // **On an unknown job:** NOT_FOUND, also after a restart.
-func (s *server) translateStatus(_ context.Context, body []byte) ([]byte, error) {
+func (s *server) translateStatus(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Job   string  `json:"job"`
 		Draft *string `json:"draft"`
+		Rows  bool    `json:"rows"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
+	}
+	if req.Rows {
+		var draft string
+		if req.Draft != nil {
+			draft = *req.Draft
+		}
+		id, _ := plugin.IdentityFromContext(ctx)
+		return json.Marshal(jobRows(s.translations.jobs.of(&draft), id.UserID))
 	}
 	jobs := []jobOut{}
 	if req.Job != "" {
@@ -372,7 +384,9 @@ func (s *server) translateStatus(_ context.Context, body []byte) ([]byte, error)
 //
 // Request: { job }. Answer: the job.
 //
-// **On an unknown job:** NOT_FOUND. One that is over stays as it is.
+// One that is over stays as it is, and the plugin's page shows it no more.
+//
+// **On an unknown job:** NOT_FOUND.
 func (s *server) translateCancel(_ context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Job string `json:"job"`
@@ -384,8 +398,16 @@ func (s *server) translateCancel(_ context.Context, body []byte) ([]byte, error)
 	if j == nil {
 		return nil, plugin.Refusef(plugin.CodeNotFound, "wiki: there is no such translation")
 	}
-	j.stop("")
+	j.end()
 	return json.Marshal(j.snapshot())
+}
+
+// end stops the job for the person who asks, or takes its end as read.
+func (j *translateJob) end() {
+	j.mu.Lock()
+	j.read = true
+	j.mu.Unlock()
+	j.stop("")
 }
 
 // stop ends a job before its time; why is for the person, "" when they asked for it.

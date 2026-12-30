@@ -223,6 +223,7 @@ type translationsOut struct {
 // Request: { draft?, changed? }. With changed, only pages the draft changes are listed,
 // and only those some translation of which is not current: what a person who is about to
 // publish may want to translate first. Languages always counts the whole wiki.
+// With rows it answers for the plugin's page: see translationRows.
 //
 // **Ensures:** the default language is the first of languages and in no page's
 // translations; guidance files are no pages.
@@ -231,11 +232,15 @@ func (s *server) translationsHandler(ctx context.Context, body []byte) ([]byte, 
 	var req struct {
 		Draft   string `json:"draft"`
 		Changed bool   `json:"changed"`
+		translationWindow
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
 	draft := strings.TrimSpace(req.Draft)
+	if req.Rows != "" && len(languagesOf(s.scope).Codes) < 2 {
+		return json.Marshal(noTranslations())
+	}
 	t, _, err := s.translationsIn(ctx, draft)
 	if err != nil {
 		return nil, err
@@ -279,6 +284,9 @@ func (s *server) translationsHandler(ctx context.Context, body []byte) ([]byte, 
 		}
 	}
 	slices.SortFunc(out.Extra, func(a, b pageLanguage) int { return cmp.Compare(a.Path, b.Path) })
+	if req.Rows != "" {
+		return json.Marshal(translationRows(out, req.translationWindow, t.has, s.translations.jobs.running(draft)))
+	}
 	if req.Changed {
 		changed, err := s.changedSources(ctx, draft, t)
 		if err != nil {

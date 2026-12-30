@@ -410,6 +410,8 @@ plugin for storage, with the server authenticating the hop.
   name, folder, guidance, has_guidance, pages, missing, stale, failed }], pages: [{ path,
   translations: { code: { path, state, error? } } }], extra: [{ code, path }], model }`:
   how the wiki's translations stand, or a draft's. See [Translations](#translations).
+  With `rows: "files" | "languages"` and `find?` it is a list of
+  [the languages page](#the-languages-page).
 - `wiki.translation.confirm { draft?, paths }` (editors) — `{ confirmed }`: the caller
   has read these translations and found that they say what their pages say.
 - `wiki.translation.guidance { lang, draft? }` (editors) — `{ draft, path, created }`:
@@ -418,8 +420,10 @@ plugin for storage, with the server authenticating the hop.
   a job: `{ id, draft, by, state, total, done, now, saved, unchanged, failed, review,
   stopped, message }`. See [Translating](#translating).
 - `wiki.translate.status { job? | draft? }` (editors) — `{ jobs: [job] }`, oldest first;
-  a job is kept for an hour after its end.
-- `wiki.translate.cancel { job }` (editors) — the job.
+  a job is kept for an hour after its end. With `rows: true` it is a list of
+  [the languages page](#the-languages-page).
+- `wiki.translate.cancel { job }` (editors) — the job. One that is over stays as it is, and
+  is put away from that page.
 - `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
   — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
   page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no
@@ -1678,6 +1682,18 @@ open with text that is not saved.
 `wiki.draft.rename`. `pages/assign_draft.glimmer.go`, kind `assign_draft`, gets `draft`, a
 `title` and `assigned`, the address of who has it now, lists `wiki.people { rows: true,
 query, assigned }` and sends `wiki.draft.assign`. Both close with the command `close`.
+
+### The languages page
+
+`pages/languages.glimmer.go`, kind `languages`, shows how the translations of the wiki stand,
+or of the draft that the host gives as `draft`: `wiki.translations { rows: "files" }` has the
+pages of the default language in their folders with a chip for each other language,
+`rows: "languages"` the languages with their counts and guidance, and `wiki.translate.status {
+rows: true }` the jobs that run and those of the caller that ended, until they are put away.
+Both say `again` while a job runs. What a page, a folder, a language or everything offers is
+in the columns, and only for a caller who may use the model. The commands of the host are
+`translate` (`draft`, `pages`, `folder`, `languages`, `only`), since a host tells of a job on
+every page, and `open_page`.
 
 ### The signatures view
 
