@@ -120,6 +120,7 @@
 //	                                                     sources: [{path, slug, title, sections, cited, parts}] }; the search plugin's search.answer, as the caller
 //	wiki.search.options {}                            -> { smart, answers, default_style?, rules?, max_*_bytes? }: what the caller can use
 //	wiki.search.feedback { query, path?, comment?, kind?: reported | unanswered } -> { ok: true }; a row of WikiSearchFeedback
+//	                      with rows, query, answer and options answer the page search.glimmer.go: see search_rows.go
 //	wiki.grep           { query, folder?, k? }               -> { hits: [{path, title, link, line, text}], truncated? }
 //	wiki.get_history    { path, draft?, limit? }             -> { path, link, draft?, history: [{sha, date, author, message, diff}], truncated? }
 //	wiki.save_page      { path, content, message, draft?, draft_name? } -> { status: saved, draft, path, link, validation_errors, validation_unavailable?, warnings };

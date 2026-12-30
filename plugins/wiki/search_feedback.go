@@ -76,7 +76,7 @@ func (s *server) searchFeedback(ctx context.Context, body []byte) ([]byte, error
 		}
 		return nil, fmt.Errorf("wiki: keep the feedback: %w", err)
 	}
-	return json.Marshal(map[string]bool{"ok": true})
+	return json.Marshal(map[string]any{"ok": true, "message": "Thank you. Whoever looks after the wiki can read this now."})
 }
 
 func feedbackText(s string) string {

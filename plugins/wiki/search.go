@@ -144,7 +144,20 @@ func guidePages(l validate.Languages, lang string, pages map[string]*wikitree.Pa
 //
 // **Ensures:** hits is a list, never null. total counts the pages found, also those left
 // out for their number, and cut says that some were.
+//
+// With rows it is a part of the page search.glimmer.go: see searchRows.
 func (s *server) searchQuery(ctx context.Context, body []byte) ([]byte, error) {
+	var part searchPart
+	if err := json.Unmarshal(body, &part); err != nil {
+		return nil, err
+	}
+	if part.Rows != "" {
+		out, err := s.searchRows(ctx, part)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	}
 	var req struct {
 		searchScope
 		Query string `json:"query"`
@@ -154,35 +167,13 @@ func (s *server) searchQuery(ctx context.Context, body []byte) ([]byte, error) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	req.Query = strings.TrimSpace(req.Query)
-	switch {
-	case req.Query == "":
-		return nil, errors.New("wiki: query is required")
-	case len(req.Query) > searchMost:
-		return nil, fmt.Errorf("wiki: the query is %d bytes, over the %d-byte limit", len(req.Query), searchMost)
-	case !s.isLoaded():
-		return nil, s.waitingErr()
-	}
 	var out struct {
 		Hits  []foundPage `json:"hits"`
 		Total int         `json:"total"`
 		Cut   bool        `json:"cut,omitempty"`
 	}
 	var err error
-	switch req.Mode {
-	case "smart":
-		out.Hits, err = s.searchSmart(ctx, req.Query, req.K, req.searchScope)
-		out.Total = len(out.Hits)
-	case "word":
-		pages, _ := s.within(req.searchScope)
-		out.Hits, out.Total, err = byWord(pages, req.Query)
-	case "title":
-		pages, _ := s.within(req.searchScope)
-		out.Hits, out.Total, err = byTitle(pages, req.Query)
-	default:
-		return nil, fmt.Errorf("wiki: unknown mode %q (smart, word or title)", req.Mode)
-	}
-	if err != nil {
+	if out.Hits, out.Total, err = s.lookFor(ctx, req.Mode, req.Query, req.K, req.searchScope); err != nil {
 		return nil, err
 	}
 	out.Cut = out.Total > len(out.Hits)
@@ -190,6 +181,32 @@ func (s *server) searchQuery(ctx context.Context, body []byte) ([]byte, error) {
 		out.Hits = []foundPage{}
 	}
 	return json.Marshal(out)
+}
+
+// lookFor looks for query in one mode, and answers how many pages were found, also
+// those left out for their number. k is for the mode "smart".
+func (s *server) lookFor(ctx context.Context, mode, query string, k int, sc searchScope) ([]foundPage, int, error) {
+	query = strings.TrimSpace(query)
+	switch {
+	case query == "":
+		return nil, 0, errNoQuery
+	case len(query) > searchMost:
+		return nil, 0, fmt.Errorf("wiki: the query is %d bytes, over the %d-byte limit", len(query), searchMost)
+	case !s.isLoaded():
+		return nil, 0, s.waitingErr()
+	}
+	switch mode {
+	case "smart":
+		hits, err := s.searchSmart(ctx, query, k, sc)
+		return hits, len(hits), err
+	case "word":
+		pages, _ := s.within(sc)
+		return byWord(pages, query)
+	case "title":
+		pages, _ := s.within(sc)
+		return byTitle(pages, query)
+	}
+	return nil, 0, fmt.Errorf("wiki: unknown mode %q (smart, word or title)", mode)
 }
 
 // byWord is the pages whose text has the term, with the sections it is in. Those with it
@@ -388,10 +405,18 @@ func (s *server) searchAnswer(ctx context.Context, body []byte) ([]byte, error) 
 		Style        string `json:"style"`
 		Instructions string `json:"instructions"`
 		Split        bool   `json:"split"`
+		// Rows has the answer be the one of the page search.glimmer.go, whose choice of
+		// where to look is In.
+		Rows bool     `json:"rows"`
+		In   []string `json:"in"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
+	if req.Rows {
+		req.searchScope = scopeOf(req.In, req.Lang)
+	}
+	asker := ctx
 	if !s.isLoaded() {
 		return nil, s.waitingErr()
 	}
@@ -430,6 +455,12 @@ func (s *server) searchAnswer(ctx context.Context, body []byte) ([]byte, error) 
 		}
 		resp.Parts[i].Sources = to
 	}
+	if req.Rows {
+		if resp.Confidence == "none" {
+			s.noteUnanswered(asker, req.Question)
+		}
+		return json.Marshal(answerRows(resp.Confidence, resp.Text, sources))
+	}
 	return json.Marshal(struct {
 		Confidence string         `json:"confidence"`
 		Text       string         `json:"text,omitempty"`
@@ -440,24 +471,50 @@ func (s *server) searchAnswer(ctx context.Context, body []byte) ([]byte, error) 
 
 // searchOptions is wiki.search.options: what the caller can use of the search, and the
 // texts and limits for writing how answers are to be. It does not fail over the search
-// plugin: without it, or a grant on it, both are false.
-func (s *server) searchOptions(ctx context.Context, _ []byte) ([]byte, error) {
+// plugin: without it, or a grant on it, both are false. With rows it answers the page
+// search.glimmer.go.
+func (s *server) searchOptions(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Rows bool   `json:"rows"`
+		Lang string `json:"lang"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+	}
+	if req.Rows {
+		out, err := s.searchChoices(ctx, req.Lang)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	}
 	var out struct {
 		Smart   bool `json:"smart"`   // by meaning
 		Answers bool `json:"answers"` // by a model
 		answerRules
 	}
-	if ctx, bearer, err := s.asCaller(ctx); err == nil {
-		var rules struct {
-			Available bool `json:"available"`
-			answerRules
-		}
-		out.Smart = s.searchClient.callWith(ctx, bearer, "search.repo.list", map[string]any{}, nil) == nil
-		if s.searchClient.callWith(ctx, bearer, "search.answer.rules", map[string]any{}, &rules) == nil {
-			out.Answers, out.answerRules = rules.Available, rules.answerRules
-		}
-	}
+	out.Smart, out.Answers, out.answerRules = s.searchCan(ctx)
 	return json.Marshal(out)
+}
+
+// searchCan is what the caller can use of the search plugin: the search by meaning, and
+// answers, with the rules for those.
+func (s *server) searchCan(ctx context.Context) (smart, answers bool, how answerRules) {
+	ctx, bearer, err := s.asCaller(ctx)
+	if err != nil {
+		return false, false, how
+	}
+	var rules struct {
+		Available bool `json:"available"`
+		answerRules
+	}
+	smart = s.searchClient.callWith(ctx, bearer, "search.repo.list", map[string]any{}, nil) == nil
+	if s.searchClient.callWith(ctx, bearer, "search.answer.rules", map[string]any{}, &rules) == nil {
+		answers, how = rules.Available, rules.answerRules
+	}
+	return smart, answers, how
 }
 
 type answerRules struct {

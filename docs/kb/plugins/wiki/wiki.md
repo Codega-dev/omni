@@ -1630,6 +1630,19 @@ there: name two signers, and replace a person before their account goes.
 page, for a host that shows served pages (garnish's `app/servedpage`): it gives the
 parameter `draft` and the commands `open` (with `href`) and `close`.
 
+### The search page
+
+`pages/search.glimmer.go`, kind `search`, looks for pages by meaning, by word and by title,
+with an answer above them where the search plugin has a model, and takes reports about the
+results. The host gives the parameter `lang`; as its row the search that an address asks for
+(`query`, `smart`, `word`, `title`, and `in`, the guides, `:unlisted` for the pages in none);
+and the commands `searched`, with the same values after each search, `open` (`href`),
+`answers`, its list of questions, and `close`. The handlers are those of the search with
+`rows`: `wiki.search.options { rows: true }` has the guides to choose from,
+`wiki.search.query { rows: "ways" | "writer" | "hits" }` the ways that are on, whether an
+answer is written, and a window of what one way found, and `wiki.search.answer { rows: true }`
+the answer with its places. It also notes a question that the pages do not answer.
+
 ### The history page
 
 `pages/page_history.glimmer.go`, kind `page_history`, is a page's versions and what may be
