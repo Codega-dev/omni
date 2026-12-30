@@ -43,7 +43,7 @@ func (w *world) testScreens(t *testing.T) {
 		}
 	}
 	screens(w.rita, "wiki.views.describe", "drafts", "history", "signatures")
-	screens(w.op, "git.views.describe", "git")
+	screens(w.op, "git.views.describe", "git", "repositories")
 	screens(w.rita, "omni.views.describe", "access_tokens", "plugin_list", "server_log")
 	refused(t, w.olga, "wiki.views.describe", nil, "403")
 }

@@ -76,6 +76,8 @@ rejected. Commit authorship comes from the server-vouched identity
   behind, drafts, pulled_at?, error? }] }`: how every repository stands that the caller may
   use. `error` is why one is not open, or why its last pull failed. For whoever looks after
   the server: no `git_reader` has it, as it names the remotes.
+  With `rows: true` it answers rows, for the page `repositories` (`pages/repositories.glimmer.go`),
+  a card for an operator's screen with a pull and, where origin was rewritten, a reset.
 - `git.pull { repo?, reset? }` → `{ changed, commit, drafts }`: the timed pull now, with the
   drafts that origin has and the clone has not. A pull refuses to follow a default branch whose
   history was rewritten on origin; `reset: true` follows it, and drops the commits that only the

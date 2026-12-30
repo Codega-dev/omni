@@ -61,3 +61,11 @@ func (w *world) testServerPages(t *testing.T) {
 		t.Errorf("the plugins: %v", names)
 	}
 }
+
+// testGitPage proves the page of repositories is the operator's.
+func (w *world) testGitPage(t *testing.T) {
+	if got := rowsOf(t, w.op, "git.status", obj{"rows": true}); got.Total != 1 || !got.Listed || got.Rows[0].Record["state"] != "Up to date" {
+		t.Errorf("the repositories: %+v", got)
+	}
+	refused(t, w.pat, "git.status", obj{"rows": true}, "403")
+}

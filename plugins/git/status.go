@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"example.com/omni-plugin-git/gitrepo"
+	"example.com/omni/plugin"
 )
 
 // lastPull is how a repository's latest pull went, the timed one or one asked for.
@@ -42,7 +43,18 @@ type repositoryStatus struct {
 
 // status serves git.status: how every repository stands that the caller may use, by
 // name. One that is not open is in the list, with the reason.
-func (rs *repositories) status(ctx context.Context, _ []byte) ([]byte, error) {
+//
+// With rows it answers them ready to show, for a page's list (status_rows.go).
+func (rs *repositories) status(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Rows bool `json:"rows"`
+		plugin.Window
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+	}
 	out := []repositoryStatus{}
 	for _, r := range rs.byName {
 		ok, err := rs.allowed(ctx, r, "git.status")
@@ -72,6 +84,9 @@ func (rs *repositories) status(ctx context.Context, _ []byte) ([]byte, error) {
 		out = append(out, st)
 	}
 	slices.SortFunc(out, func(a, b repositoryStatus) int { return cmp.Compare(a.Repo, b.Repo) })
+	if req.Rows {
+		return jsonResp(statusRows(out, req.Window))
+	}
 	return jsonResp(map[string]any{"repositories": out})
 }
 
@@ -112,5 +127,9 @@ func (s *server) pull(ctx context.Context, body []byte) ([]byte, error) {
 		s.changed(ctx)
 	}
 	log.Printf("git plugin: pulled on request (reset: %v): %s is at %s", req.Reset, after.Branch, after.Commit)
-	return jsonResp(map[string]any{"changed": before.Commit != after.Commit, "commit": after.Commit, "drafts": after.Drafts})
+	message := "There was nothing new."
+	if before.Commit != after.Commit {
+		message = "There is something new."
+	}
+	return jsonResp(map[string]any{"message": message, "changed": before.Commit != after.Commit, "commit": after.Commit, "drafts": after.Drafts})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"example.com/omni-plugin-git/gitrepo"
@@ -56,6 +57,29 @@ func TestStatusAndPull(t *testing.T) {
 		t.Errorf("one that is not open = %+v", late)
 	}
 
+	rows := func() (out struct {
+		Listed bool
+		Rows   []struct {
+			Label, Detail string
+			Record        map[string]any
+		}
+	}) {
+		t.Helper()
+		raw, err := rs.status(humanCtx("anywhere"), []byte(`{"rows":true,"zone":60}`))
+		if err != nil || json.Unmarshal(raw, &out) != nil || !out.Listed || len(out.Rows) != 2 {
+			t.Fatalf("rows = %s, %v", raw, err)
+		}
+		return out
+	}
+	shown := rows().Rows
+	if r := shown[0]; r.Label != "a" || r.Record["state"] != "Up to date" || r.Record["resettable"] != false || r.Record["after"] != false ||
+		!strings.Contains(r.Detail, "“one” by seed") || strings.Contains(r.Detail, "hunter2") {
+		t.Errorf("the first row = %+v", r)
+	}
+	if r := shown[1]; r.Label != "b" || r.Record["state"] != "Failed" || r.Record["more"] == "" || r.Record["after"] != true {
+		t.Errorf("the row of one that is not open = %+v", r)
+	}
+
 	commit("two")
 	if _, err := repo.CreateWorktree("", "a-draft"); err != nil {
 		t.Fatal(err)
@@ -77,6 +101,9 @@ func TestStatusAndPull(t *testing.T) {
 	}
 	if first := status().Repositories[0]; first.Error == "" || first.Subject != "two" || first.Ahead != 1 || first.Behind != 1 {
 		t.Errorf("after the pull that failed = %+v", first)
+	}
+	if r := rows().Rows[0]; r.Record["state"] != "Failed" || r.Record["resettable"] != true || !strings.Contains(r.Record["ask"].(string), "there are 1 of them") {
+		t.Errorf("its row = %+v", r)
 	}
 	if err := pull(`{"reset":true}`); err != nil || told != 2 {
 		t.Fatalf("reset: %v, told %d", err, told)

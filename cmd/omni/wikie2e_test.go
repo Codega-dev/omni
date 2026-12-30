@@ -233,6 +233,7 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "read", w.testRead)
 	o.run(t, "screens", w.testScreens)
 	o.run(t, "the server's pages", w.testServerPages)
+	o.run(t, "the page of repositories", w.testGitPage)
 	o.run(t, "people", w.testPeople)
 	o.run(t, "pdf", w.testPDF)
 	o.run(t, "draft", w.testDraft)
