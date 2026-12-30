@@ -82,7 +82,7 @@ type translateJob struct {
 	out    jobOut
 	tasks  []translateTask
 	ended  time.Time // zero until it is over
-	read   bool      // somebody has put its end away, in the page of the languages
+	read   bool      // who started it has put its end away, in the page of the languages
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -384,10 +384,10 @@ func (s *server) translateStatus(ctx context.Context, body []byte) ([]byte, erro
 //
 // Request: { job }. Answer: the job.
 //
-// One that is over stays as it is, and the plugin's page shows it no more.
+// One that is over stays as it is, and the plugin's page shows it no more to who started it.
 //
 // **On an unknown job:** NOT_FOUND.
-func (s *server) translateCancel(_ context.Context, body []byte) ([]byte, error) {
+func (s *server) translateCancel(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Job string `json:"job"`
 	}
@@ -398,14 +398,16 @@ func (s *server) translateCancel(_ context.Context, body []byte) ([]byte, error)
 	if j == nil {
 		return nil, plugin.Refusef(plugin.CodeNotFound, "wiki: there is no such translation")
 	}
-	j.end()
+	id, _ := plugin.IdentityFromContext(ctx)
+	j.end(id.UserID)
 	return json.Marshal(j.snapshot())
 }
 
-// end stops the job for the person who asks, or takes its end as read.
-func (j *translateJob) end() {
+// end stops the job for the person by. Its end counts as read only when they started it:
+// whoever did still sees that somebody else stopped it.
+func (j *translateJob) end(by string) {
 	j.mu.Lock()
-	j.read = true
+	j.read = j.read || j.out.By == by
 	j.mu.Unlock()
 	j.stop("")
 }

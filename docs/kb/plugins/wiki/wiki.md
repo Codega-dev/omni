@@ -423,7 +423,7 @@ plugin for storage, with the server authenticating the hop.
   a job is kept for an hour after its end. With `rows: true` it is a list of
   [the languages page](#the-languages-page).
 - `wiki.translate.cancel { job }` (editors) — the job. One that is over stays as it is, and
-  is put away from that page.
+  is put away from that page when the person who started it asks.
 - `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
   — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
   page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no

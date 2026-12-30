@@ -110,7 +110,11 @@ and 2 more
 	}
 	over := jobs(jobOut{ID: "2", By: "me", State: jobDone})
 	over[0].cancel = func() {}
-	over[0].end()
+	over[0].end("somebody")
+	if got := jobRows(over, "me"); !got.Listed {
+		t.Error("an end that somebody else put away is gone for who started the job")
+	}
+	over[0].end("me")
 	if got := jobRows(over, "me"); got.Listed || got.Again != 0 {
 		t.Errorf("an end that was read: %+v", got)
 	}
