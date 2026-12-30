@@ -120,6 +120,9 @@ func TestSearchChoices(t *testing.T) {
 		if got := rowsFrom[searchChoices](t, s.searchOptions, plugin.WithCallerToken(as(cam), role), `{"rows":true}`); got.Report != may {
 			t.Errorf("%s is offered to report: %v", role, got.Report)
 		}
+		if got := s.offered(plugin.WithCallerToken(as(cam), role)).List; got != may {
+			t.Errorf("%s is offered a list of questions: %v", role, got)
+		}
 	}
 }
 

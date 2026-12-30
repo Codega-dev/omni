@@ -240,6 +240,7 @@ func (s *server) noteUnanswered(ctx context.Context, question string) {
 type searchChoices struct {
 	Smart   bool `json:"smart"`
 	Answers bool `json:"answers"`
+	List    bool `json:"list"`   // have a list of questions answered
 	Report  bool `json:"report"` // say what is wrong with the results
 	Guided  bool `json:"guided"` // there are guides to choose from
 	plugin.Rows
@@ -248,7 +249,8 @@ type searchChoices struct {
 func (s *server) searchChoices(ctx context.Context, lang string) (searchChoices, error) {
 	out := searchChoices{Rows: plugin.Rows{Rows: []plugin.Row{}}}
 	out.Smart, out.Answers, _ = s.searchCan(ctx)
-	out.Report = s.offered(ctx).Report
+	may := s.offered(ctx)
+	out.List, out.Report = out.Answers && may.List, may.Report
 	g, err := s.guideSetOf(ctx, "", lang)
 	if err != nil {
 		return out, err

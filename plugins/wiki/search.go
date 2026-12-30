@@ -502,19 +502,29 @@ func (s *server) searchOptions(ctx context.Context, body []byte) ([]byte, error)
 // searchCan is what the caller can use of the search plugin: the search by meaning, and
 // answers, with the rules for those.
 func (s *server) searchCan(ctx context.Context) (smart, answers bool, how answerRules) {
-	ctx, bearer, err := s.asCaller(ctx)
+	asked, bearer, err := s.asCaller(ctx)
 	if err != nil {
 		return false, false, how
+	}
+	smart = s.searchClient.callWith(asked, bearer, "search.repo.list", map[string]any{}, nil) == nil
+	answers, how = s.mayAnswer(ctx)
+	return smart, answers, how
+}
+
+// mayAnswer is the half of searchCan about answers.
+func (s *server) mayAnswer(ctx context.Context) (bool, answerRules) {
+	ctx, bearer, err := s.asCaller(ctx)
+	if err != nil {
+		return false, answerRules{}
 	}
 	var rules struct {
 		Available bool `json:"available"`
 		answerRules
 	}
-	smart = s.searchClient.callWith(ctx, bearer, "search.repo.list", map[string]any{}, nil) == nil
-	if s.searchClient.callWith(ctx, bearer, "search.answer.rules", map[string]any{}, &rules) == nil {
-		answers, how = rules.Available, rules.answerRules
+	if s.searchClient.callWith(ctx, bearer, "search.answer.rules", map[string]any{}, &rules) != nil {
+		return false, answerRules{}
 	}
-	return smart, answers, how
+	return rules.Available, rules.answerRules
 }
 
 type answerRules struct {

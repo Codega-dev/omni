@@ -162,11 +162,15 @@ func TestRoles_EditorsAlsoPublish(t *testing.T) {
 func TestRoles_ForKeys(t *testing.T) {
 	roles, _ := wikiRoles(t)
 	signs := []string{"wiki.sign", "wiki.sign.withdraw"}
+	without := append([]string{"wiki.draft.comment", "wiki.review.comment", "wiki.search.feedback"}, signs...)
+	for _, h := range (&server{}).sheetHandlers() {
+		without = append(without, h.name) // it could clear the list of the key's owner
+	}
 	for _, c := range []struct {
 		role, of string
 		without  []string
 	}{
-		{"wiki_viewer", "wiki_reader", append([]string{"wiki.draft.comment", "wiki.review.comment", "wiki.search.feedback"}, signs...)},
+		{"wiki_viewer", "wiki_reader", without},
 		{"wiki_drafter", "wiki_editor", append(slices.Clone(publisherHandlers), signs...)},
 	} {
 		for h := range roles[c.of] {

@@ -86,7 +86,8 @@ overrides what the plugin serves.
   (`Rows.Columns`), have boxes to tick (`Row.Checked`), have a row selected
   until the person selects another (`Row.Selected`), follow what runs
   (`Rows.Again`), draw rows as points of a chart (`Rows.Version` where the
-  list is made anew at times), and go on after a command with others (garnish
+  list is made anew at times), ask for a file (an argument's `File`) and give
+  one (the command `save`), and go on after a command with others (garnish
   `docs/kb/pages/servedpage.md`). The designer draws such
   a page without its rows.
 - A client lets a page call the handlers of the plugin that served it, and

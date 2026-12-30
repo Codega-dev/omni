@@ -772,6 +772,7 @@ func (w *world) testRefusals(t *testing.T) {
 	may := []string{"wiki.access", "wiki.data.read", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_draft", "wiki.get_history", "wiki.get_page", "wiki.grep",
 		"wiki.guide", "wiki.guides", "wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.list_drafts", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.repos", "wiki.review.comment", "wiki.review.read", "wiki.search",
 		"wiki.search.answer", "wiki.search.feedback", "wiki.search.options", "wiki.search.query",
+		"wiki.sheet.add", "wiki.sheet.ask", "wiki.sheet.edit", "wiki.sheet.file", "wiki.sheet.how", "wiki.sheet.load", "wiki.sheet.remove", "wiki.sheet.rows", "wiki.sheet.stop",
 		"wiki.sign", "wiki.sign.withdraw", "wiki.signatures.history", "wiki.signatures.state", "wiki.tree", "wiki.validate", "wiki.views.describe"}
 	for _, h := range w.plugin(w.op, "wiki").Handlers {
 		body, no := reader[h]

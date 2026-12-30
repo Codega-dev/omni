@@ -826,7 +826,7 @@ draft read (`draft` set) also needs `drafts`.
 |---|---|
 | `wiki.tree`, `wiki.page`, `wiki.languages`, `wiki.page_path` | nothing; the age of translations and `wiki.page {version}` need `versions` |
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
-| `wiki.search.query`, `wiki.search.answer`, `wiki.search.options`, `wiki.search.feedback` | nothing |
+| `wiki.search.query`, `wiki.search.answer`, `wiki.search.options`, `wiki.search.feedback`, `wiki.sheet.*` | nothing |
 | `wiki.grep`, `wiki.plan_addition`, `wiki.extract_additions`, `wiki.check_coverage`, `wiki.check_text` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
 | `wiki.history`, `wiki.get_history` | `versions` |
@@ -1651,7 +1651,52 @@ and the commands `searched`, with the same values after each search, `open` (`hr
 `wiki.search.query { rows: "ways" | "writer" | "hits" }` the ways that are on, whether an
 answer is written, and a window of what one way found, and `wiki.search.answer { rows: true }`
 the answer with its places. For a caller who may use `wiki.search.feedback` it also notes a
-question that the pages do not answer, and only they are offered to report the results.
+question that the pages do not answer, and only they are offered to report the results. The
+button for `answers` is there for who may have [a list of questions](#the-list-of-questions).
+
+### The list of questions
+
+`pages/answer_sheet.glimmer.go`, kind `answer_sheet`, has a model answer a list of questions
+from the published pages, for a questionnaire that somebody sent or to check what the wiki
+says. The host gives the parameter `lang` and the commands `open` (`href`), `close` and `save`
+(`name`, `text`), which gives the person a file. "Open a CSV…" needs a client whose served
+pages can ask for one: the argument `file` of `wiki.sheet.load` names its ending with `File`,
+and the handler gets `{name, data}`, `data` in base64. In a client without these two the
+questions are typed or pasted, and nothing is saved. No page opens this one: the
+[search page](#the-search-page) has the command `answers`, and the client decides what it opens.
+
+The questions come from a CSV file, are pasted into a row (a column of cells or lines becomes
+a row each) or typed. A row has the question, instructions of its own, the answer, which can be
+corrected, which of the questions in it are not answered, and the pages it rests on; one that is
+unticked is left out of the row's next answer. "How to answer" replaces the model's instructions
+for all rows, and rows answered with others are offered to be answered again. "Stop" drops the
+questions that are not with the model yet. The page shows twenty rows, and more when asked.
+
+**The file** has the columns Original Input, Instructions, Output, Input Sources, Cited Sources,
+Unanswered Questions and Sheet Instructions, and is read back by them. Of any other file the
+questions are the column headed "Question" or "Questions", or else the first. It is text in
+UTF-8, with commas, or with semicolons or tabs when its headings have them. Rows with an answer
+are not asked again. A cell that starts as a formula does starts with a space in the file, so
+that a spreadsheet takes it for text. With `WIKI_APP_URL` each source has its web address.
+
+**Who may** have an answer written has a list: the search plugin's `search_user`, on a wiki whose
+search plugin has a model, beside a role of the wiki. The plugin asks for each request, as the
+caller, and refuses everybody else; the page then says so and offers nothing. `wiki_viewer` has
+none of `wiki.sheet.*`, since a key with it could clear the list of its owner. Each question is
+asked as the person, and counts for their quota.
+
+**What is kept.** One person has one list for each repository, in the memory of the plugin. No
+table has it, so it is gone when the plugin starts again and a day after its last use: the page
+is for work, and the file is what is kept.
+
+| At most | |
+|---|---|
+| Questions in a list | 1000 |
+| Text in a list | 4 MB |
+| A file that is loaded | 2 MB |
+| Questions of one list that are with the model at a time | 6 |
+| How long a question waits for its turn | 55 minutes; then its row says so |
+| Lists for a repository | 200; one that was not used for an hour makes room, else the next person is refused for now |
 
 ### The history page
 
@@ -1938,7 +1983,7 @@ syncs the group's roles to the current file (memberships are never touched).
   is that of every repository ([Plugins](../../plugins.md)).
 - `wiki_viewer` and `wiki_drafter` are for API keys that do less than their owner
   ([limited keys](../../auth-and-identity.md#limited-keys)). A viewer changes nothing, not even a
-  comment; a drafter does what an editor does but never publishes, whatever the block below says.
+  comment, and has no [list of questions](#the-list-of-questions); a drafter does what an editor does but never publishes, whatever the block below says.
   Neither signs.
 
 **Day one, every editor also publishes.** `wiki_editor` carries the four

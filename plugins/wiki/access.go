@@ -20,7 +20,7 @@ type graphClient interface {
 // the question the plugin proxy asks before relaying each handler, for each of
 // groups: the wiki.access of the repository that belongs to it, "" for one that
 // belongs to none. The fields of the first are read0, edit0, publish0,
-// improve0, reindex0 and report0. models is the chat plugin's, which belongs to no repository.
+// improve0, reindex0, report0 and list0. models is the chat plugin's, which belongs to no repository.
 func accessQuery(groups []string) string {
 	var sb strings.Builder
 	sb.WriteString("query {\n")
@@ -29,7 +29,7 @@ func accessQuery(groups []string) string {
 		if group != "" {
 			in = fmt.Sprintf(", groupId: %q", group)
 		}
-		for _, f := range [][2]string{{"read", "wiki.page"}, {"edit", "wiki.save_many"}, {"publish", "wiki.draft.publish"}, {"improve", "wiki.improve"}, {"reindex", "wiki.reindex"}, {"report", "wiki.search.feedback"}} {
+		for _, f := range [][2]string{{"read", "wiki.page"}, {"edit", "wiki.save_many"}, {"publish", "wiki.draft.publish"}, {"improve", "wiki.improve"}, {"reindex", "wiki.reindex"}, {"report", "wiki.search.feedback"}, {"list", "wiki.sheet.load"}} {
 			fmt.Fprintf(&sb, "  %s%d: canPerform(resource: \"handler:%s\", action: \"invoke\"%s)\n", f[0], i, f[1], in)
 		}
 	}
@@ -43,10 +43,11 @@ type wikiAccess struct {
 	Edit    bool `json:"edit"`
 	Publish bool `json:"publish"`
 	Improve bool `json:"improve"`
-	// Reindex and Report are for the plugin's own pages wiki_index and search, and no part
-	// of the answer.
+	// Reindex, Report and List are for the plugin's own pages wiki_index and search, and no
+	// part of the answer.
 	Reindex bool `json:"-"`
 	Report  bool `json:"-"`
+	List    bool `json:"-"` // have a list of questions (wiki.sheet.*)
 }
 
 // access is wiki.access: what the caller may do, so a client can choose a
@@ -101,11 +102,11 @@ func accessTo(ctx context.Context, servers []*server) ([]wikiAccess, error) {
 		_, noCommit := s.committer()
 		_, noPublish := s.publisher()
 		improve, models := got[fmt.Sprint("improve", i)], got["models"]
-		reindex, report := got[fmt.Sprint("reindex", i)], got[fmt.Sprint("report", i)]
+		reindex, report, list := got[fmt.Sprint("reindex", i)], got[fmt.Sprint("report", i)], got[fmt.Sprint("list", i)]
 		out[i] = wikiAccess{
 			Read: *read, Edit: *edit && noCommit == nil, Publish: *publish && noPublish == nil,
 			Improve: s.improver != nil && improve != nil && *improve && models != nil && *models,
-			Reindex: reindex != nil && *reindex, Report: report != nil && *report,
+			Reindex: reindex != nil && *reindex, Report: report != nil && *report, List: list != nil && *list,
 		}
 	}
 	return out, nil

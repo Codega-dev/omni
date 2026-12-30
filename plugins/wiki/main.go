@@ -122,6 +122,11 @@
 //	wiki.search.feedback { query, path?, comment?, kind?: reported | unanswered } -> { ok: true }; a row of WikiSearchFeedback
 //	                      with rows, query, answer and options answer the page search.glimmer.go: see search_rows.go
 //	wiki.search.reports { offset?, limit?, zone? }           -> { rows, total }: those rows for a page's list, read as the caller
+//	wiki.sheet.rows     { lang?, offset, limit }             -> { may, progress, style, rules, in, rows, … }: the caller's list of questions, for
+//	                                                     the page answer_sheet.glimmer.go (sheet.go)
+//	wiki.sheet.load     { file: {name, data} }               -> {}; data is a CSV file in base64. Then add {row?}, edit {row, question?, instructions?,
+//	                                                     answer?, source?, use?}, remove {row | all}, ask {row | others}, stop {}, how {style?, in?}
+//	wiki.sheet.file     {}                                   -> { name, text }: the list as a CSV file
 //	wiki.grep           { query, folder?, k? }               -> { hits: [{path, title, link, line, text}], truncated? }
 //	wiki.get_history    { path, draft?, limit? }             -> { path, link, draft?, history: [{sha, date, author, message, diff}], truncated? }
 //	wiki.save_page      { path, content, message, draft?, draft_name? } -> { status: saved, draft, path, link, validation_errors, validation_unavailable?, warnings };
@@ -439,7 +444,9 @@ type namedHandler struct {
 // handlers is every handler the plugin registers. roles.txt names them, and
 // roles_test.go checks every one is granted to a role and publisherHandlers
 // only to publishers (and, for now, editors).
-func (s *server) handlers() []namedHandler { return s.withNotices(s.plainHandlers()) }
+func (s *server) handlers() []namedHandler {
+	return append(s.withNotices(s.plainHandlers()), s.sheetHandlers()...)
+}
 
 // plainHandlers is every handler, without the mail that follows some.
 func (s *server) plainHandlers() []namedHandler {

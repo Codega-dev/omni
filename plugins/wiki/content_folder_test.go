@@ -220,6 +220,16 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.search.answer", editor, map[string]any{"question": "When is high water?"}, nil, "WIKI_SEARCH_REPO_ID"},
 		{"wiki.search.feedback", editor, map[string]any{"query": "tides", "comment": "Nothing."}, nil, ""},
 		{"wiki.search.reports", editor, nil, nil, "keeps no feedback"},
+		// A list of questions has the paths of wiki.search.answer's sources: sheet_test.go.
+		{"wiki.sheet.rows", editor, nil, []string{`"may":false`}, ""},
+		{"wiki.sheet.load", editor, map[string]any{"file": map[string]any{"name": "q.csv", "data": "V2hlbj8="}}, nil, "no model to write answers"},
+		{"wiki.sheet.add", editor, nil, nil, "no model to write answers"},
+		{"wiki.sheet.edit", editor, map[string]any{"row": "1", "question": "When is high water?"}, nil, "no model to write answers"},
+		{"wiki.sheet.remove", editor, map[string]any{"all": true}, nil, "no model to write answers"},
+		{"wiki.sheet.ask", editor, map[string]any{"row": "1"}, nil, "no model to write answers"},
+		{"wiki.sheet.stop", editor, nil, nil, "no model to write answers"},
+		{"wiki.sheet.how", editor, nil, nil, "no model to write answers"},
+		{"wiki.sheet.file", editor, nil, nil, "no model to write answers"},
 		// These need a second language: TestContentFolder_Translations.
 		{"wiki.translations", editor, nil, nil, "one language"},
 		{"wiki.translate", editor, nil, nil, "cannot translate"},

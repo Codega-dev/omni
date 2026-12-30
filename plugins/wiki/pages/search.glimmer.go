@@ -346,7 +346,7 @@ const SearchBindings = `{
       "Fields": [
         {"Target": "wiki-search-scope", "Column": "guided", "Property": "Visible"},
         {"Target": "wiki-search-smart", "Column": "smart", "Property": "Visible"},
-        {"Target": "wiki-search-list", "Column": "answers", "Property": "Visible"}
+        {"Target": "wiki-search-list", "Column": "list", "Property": "Visible"}
       ]
     },
     {

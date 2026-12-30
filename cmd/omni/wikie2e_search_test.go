@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,6 +229,7 @@ func (w *world) testSearch(t *testing.T) {
 
 	w.testSearchMap(t)
 	w.testSearchPages(t)
+	w.testSheet(t)
 
 	if err := w.rita.call("wiki.search.feedback", obj{"query": "light", "comment": "Which lamp?"}, nil); err != nil {
 		t.Fatal(err)
@@ -319,5 +321,56 @@ func (w *world) testSearchPages(t *testing.T) {
 	}
 	if got := rowsOf(t, w.op, "search.embed.status", obj{"rows": true}); !got.Read || got.Says == "" {
 		t.Errorf("how the index stands: %+v", got)
+	}
+}
+
+// testSheet has a file of questions answered from the pages and takes the file with the
+// answers. A list is its person's own, and needs the right to have answers written.
+func (w *world) testSheet(t *testing.T) {
+	type sheetRows struct {
+		May, List    bool
+		Progress     string
+		Total, Again int
+		Rows         []struct {
+			Record struct{ Question, Answer, State, Parts string }
+		}
+	}
+	rows := func(p *person, handler string) (got sheetRows) {
+		p.must(t, handler, obj{"rows": true, "limit": 20}, &got)
+		return got
+	}
+	file := func(text string) obj {
+		return obj{"file": obj{"name": "questions.csv", "data": base64.StdEncoding.EncodeToString([]byte(text))}}
+	}
+	if got := rows(w.rita, "wiki.sheet.rows"); got.May || got.Progress == "" || len(got.Rows) != 0 || rows(w.rita, "wiki.search.options").List {
+		t.Errorf("somebody without search_user is offered a list: %+v", got)
+	}
+	refused(t, w.rita, "wiki.sheet.load", file("Who?\n"), "502 NOT_ALLOWED")
+	if !rows(w.eli, "wiki.search.options").List {
+		t.Error("somebody with search_user is not offered a list")
+	}
+	w.eli.must(t, "wiki.sheet.load", file("No.;Question\n1;Who should keep the light?\n2;What does nobody know?\n"), nil)
+	var got sheetRows
+	w.eventually("the questions are answered", time.Minute, func() error {
+		if got = rows(w.eli, "wiki.sheet.rows"); got.Again != 0 {
+			return errors.New(got.Progress)
+		}
+		return nil
+	})
+	if got.Total != 2 || !strings.Contains(strings.ToLower(got.Rows[0].Record.Answer), "light") || got.Rows[1].Record.State != "The pages do not say." {
+		t.Errorf("answered: %+v", got)
+	}
+	if got := rows(w.op, "wiki.sheet.rows"); !got.May || got.Total != 1 || got.Rows[0].Record.Question != "" {
+		t.Errorf("the operator has a list of their own: %+v", got)
+	}
+	var saved struct{ Name, Text string }
+	w.eli.must(t, "wiki.sheet.file", obj{}, &saved)
+	if saved.Name != "answers.csv" || !strings.Contains(saved.Text, "||guides/watch.md") || !strings.Contains(saved.Text, "What does nobody know?") {
+		t.Errorf("the file: %+v", saved)
+	}
+	w.eli.must(t, "wiki.sheet.remove", obj{"all": true}, nil)
+	w.eli.must(t, "wiki.sheet.load", file(saved.Text), nil)
+	if again := rows(w.eli, "wiki.sheet.rows"); again.Total != 2 || again.Rows[0].Record.Answer != got.Rows[0].Record.Answer {
+		t.Errorf("read back: %+v", again)
 	}
 }

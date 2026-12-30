@@ -34,6 +34,10 @@
 # explicitly because the model tools are named one by one. It runs the
 # search plugin as the caller, so the person still needs their own grant
 # to invoke search.query.
+#
+# wiki.sheet.* is about the caller's own list of questions and nobody else's. Having them
+# answered takes the search plugin's search.answer, which the plugin asks for each time.
+# wiki_viewer has none of it: with the key of a person it could clear that person's list.
 
 [wiki_reader]
 subscribe channel:wiki.changed
@@ -70,6 +74,15 @@ invoke wiki.get_page
 invoke wiki.search
 invoke wiki.search.query
 invoke wiki.search.answer
+invoke wiki.sheet.rows
+invoke wiki.sheet.load
+invoke wiki.sheet.add
+invoke wiki.sheet.edit
+invoke wiki.sheet.remove
+invoke wiki.sheet.ask
+invoke wiki.sheet.stop
+invoke wiki.sheet.how
+invoke wiki.sheet.file
 invoke wiki.search.options
 invoke wiki.search.feedback
 invoke wiki.grep
@@ -146,6 +159,15 @@ invoke wiki.get_page
 invoke wiki.search
 invoke wiki.search.query
 invoke wiki.search.answer
+invoke wiki.sheet.rows
+invoke wiki.sheet.load
+invoke wiki.sheet.add
+invoke wiki.sheet.edit
+invoke wiki.sheet.remove
+invoke wiki.sheet.ask
+invoke wiki.sheet.stop
+invoke wiki.sheet.how
+invoke wiki.sheet.file
 invoke wiki.search.options
 invoke wiki.search.feedback
 invoke wiki.grep
@@ -298,6 +320,15 @@ invoke wiki.get_page
 invoke wiki.search
 invoke wiki.search.query
 invoke wiki.search.answer
+invoke wiki.sheet.rows
+invoke wiki.sheet.load
+invoke wiki.sheet.add
+invoke wiki.sheet.edit
+invoke wiki.sheet.remove
+invoke wiki.sheet.ask
+invoke wiki.sheet.stop
+invoke wiki.sheet.how
+invoke wiki.sheet.file
 invoke wiki.search.options
 invoke wiki.search.feedback
 invoke wiki.grep

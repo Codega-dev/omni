@@ -103,6 +103,9 @@ type server struct {
 	// translations is what translating needs and remembers (translations.go).
 	translations translating
 
+	// sheets are the lists of questions that people have answered (sheet.go).
+	sheets sheets
+
 	// val answers wiki.validate and wiki.inbound and validates every save and
 	// publish; it indexes links per tree commit. Nil on a store without
 	// drafts, which cannot save.
@@ -947,6 +950,17 @@ func (c *searchClient) call(ctx context.Context, handler string, body, result an
 	return c.callWith(plugin.AsSelf(ctx), "", handler, body, result)
 }
 
+// searchError is an answer of the search plugin, or of omni in front of it, that is none.
+type searchError struct {
+	handler string
+	status  int
+	body    string
+}
+
+func (e *searchError) Error() string {
+	return fmt.Sprintf("wiki: search %s: server %d: %s", e.handler, e.status, e.body)
+}
+
 // callWith posts one handler call to the search plugin under bearer, the token
 // the Authorization header carries, or for "" the plugin's own current key.
 func (c *searchClient) callWith(ctx context.Context, bearer, handler string, body, result any) error {
@@ -970,8 +984,7 @@ func (c *searchClient) callWith(ctx context.Context, bearer, handler string, bod
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("wiki: search %s: server %d: %s",
-			handler, resp.StatusCode, strings.TrimSpace(string(payload)))
+		return &searchError{handler, resp.StatusCode, strings.TrimSpace(string(payload))}
 	}
 	if result != nil {
 		return json.Unmarshal(payload, result)
