@@ -24,7 +24,7 @@ var explicitInstrumentation = []struct {
 	event string
 }{
 	{"/auth/{provider}/callback", "oidc.go", "func (h *oidcHandler) callback", "login"},
-	{"DELETE /auth/keys/{id}", "revocation.go", "func (s selfService) revokeKey", "apikey.revoke"},
+	{"DELETE /auth/keys/{id}", "revocation.go", "func (s selfService) revokeOwn", "apikey.revoke"},
 	{"POST /auth/signout-everywhere", "revocation.go", "func (s selfService) signOutEverywhere", "signout.everywhere"},
 	{"apikey issuance (server apikey)", "apikey.go", "func ensureAPIKey", "apikey.issue"},
 	{"apikey issuance (SSO desktop)", "oidc.go", "func (h *oidcHandler) mintAPIKey", "apikey.issue"},

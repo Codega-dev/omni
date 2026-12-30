@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -36,17 +37,26 @@ func (h grantsHandler) list(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "self-service is for signed-in people", http.StatusForbidden)
 		return
 	}
-	gs, err := h.store.userGrants(r.Context(), u.ID)
+	out, err := h.grantsOf(r.Context(), u)
 	if err != nil {
 		h.serverError(w, "list grants", err)
 		return
+	}
+	writeOAuthJSON(w, http.StatusOK, map[string]any{"grants": out})
+}
+
+// grantsOf is u's own grants, the newest first.
+func (h grantsHandler) grantsOf(ctx context.Context, u auth.User) ([]ownGrant, error) {
+	gs, err := h.store.userGrants(ctx, u.ID)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]ownGrant, 0, len(gs))
 	for _, g := range gs {
 		// The expiry is 90 days after the last refresh (or redeem).
 		out = append(out, ownGrant{ID: g.ID, Client: g.ClientName, CreatedAt: g.CreatedAt, LastRefresh: g.ExpiresAt.Add(-oauthRefreshTTL), ExpiresAt: g.ExpiresAt})
 	}
-	writeOAuthJSON(w, http.StatusOK, map[string]any{"grants": out})
+	return out, nil
 }
 
 func (h grantsHandler) revoke(w http.ResponseWriter, r *http.Request) {
@@ -55,8 +65,7 @@ func (h grantsHandler) revoke(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "self-service is for signed-in people", http.StatusForbidden)
 		return
 	}
-	id := r.PathValue("id")
-	found, err := h.store.revokeUserGrant(r.Context(), u.ID, id)
+	found, err := h.revokeOwn(r.Context(), u, r.PathValue("id"), r.RemoteAddr)
 	if err != nil {
 		h.serverError(w, "revoke grant", err)
 		return
@@ -66,6 +75,15 @@ func (h grantsHandler) revoke(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	auditAdmin(r.Context(), h.auditDB, h.log, adminAuditEvent{Action: "oauth.revoke", ResourceType: "oauthgrants", ResourceID: id, Message: "revoked by its owner", Source: "auth", RequestIP: r.RemoteAddr, ActorID: u.ID, ActorKind: u.Kind})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// revokeOwn ends the grant id if it is u's, and reports whether it was.
+func (h grantsHandler) revokeOwn(ctx context.Context, u auth.User, id, ip string) (bool, error) {
+	found, err := h.store.revokeUserGrant(ctx, u.ID, id)
+	if err != nil || !found {
+		return false, err
+	}
+	auditAdmin(ctx, h.auditDB, h.log, adminAuditEvent{Action: "oauth.revoke", ResourceType: "oauthgrants", ResourceID: id, Message: "revoked by its owner", Source: "auth", RequestIP: ip, ActorID: u.ID, ActorKind: u.Kind})
+	return true, nil
 }

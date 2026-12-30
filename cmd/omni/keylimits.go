@@ -164,9 +164,6 @@ func (m *makeKeyRequest) check() error {
 
 // makeKey serves POST /auth/keys: a key for the caller themselves, held to roles
 // and, when given, to groups. The key is in the answer and nowhere else.
-//
-// **invariant:** such a key always has a limit. A key that may do all its owner
-// may comes from signing in, or from the operator's `omni apikey`.
 func (s selfService) makeKey(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.caller(r)
 	if !ok {
@@ -178,21 +175,47 @@ func (s selfService) makeKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body is not the JSON this expects", http.StatusBadRequest)
 		return
 	}
-	if err := m.check(); err != nil {
+	k, raw, err := s.issueOwn(r.Context(), u, m, r.RemoteAddr)
+	var wrong wrongKey
+	if errors.As(err, &wrong) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	ctx := r.Context()
+	if err != nil {
+		s.failed(w, "make a key", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(struct {
+		ownKey
+		Key string `json:"key"`
+	}{k, raw})
+}
+
+// wrongKey is what is wrong with a makeKeyRequest, for the person who made it.
+type wrongKey string
+
+func (e wrongKey) Error() string { return string(e) }
+
+// issueOwn makes a key for u as m says; raw is the key, which is stored nowhere.
+//
+// **invariant:** such a key always has a limit. A key that may do all its owner
+// may comes from signing in, or from the operator's `omni apikey`.
+// **On error:** a wrongKey when m asks for what cannot be.
+func (s selfService) issueOwn(ctx context.Context, u auth.User, m makeKeyRequest, ip string) (k ownKey, raw string, err error) {
+	if err := m.check(); err != nil {
+		return ownKey{}, "", wrongKey(err.Error())
+	}
 	var unknown []string
 	if err := s.db.QueryRow(ctx, `
 		SELECT COALESCE(array_agg(want), '{}') FROM unnest($1::text[]) AS want
 		WHERE NOT EXISTS (SELECT 1 FROM grouproles WHERE template = want)`, m.Roles).Scan(&unknown); err != nil {
-		s.failed(w, "check a key's roles", err)
-		return
+		return ownKey{}, "", fmt.Errorf("check its roles: %w", err)
 	}
 	if len(unknown) > 0 {
-		http.Error(w, "no role template "+strings.Join(unknown, ", "), http.StatusBadRequest)
-		return
+		return ownKey{}, "", wrongKey("no role template " + strings.Join(unknown, ", "))
 	}
 	// Only a group that a membership reaches: naming another would give a key that
 	// opens nothing, and the answer would tell that the group exists.
@@ -201,42 +224,31 @@ func (s selfService) makeKey(w http.ResponseWriter, r *http.Request) {
 		WHERE NOT EXISTS (
 			SELECT 1 FROM memberships mb JOIN groups mg ON mg.id = mb.group_id JOIN groups g ON mg.path @> g.path
 			WHERE mb.user_id = $2::uuid AND g.id::text = want)`, m.Groups, u.ID).Scan(&unknown); err != nil {
-		s.failed(w, "check a key's groups", err)
-		return
+		return ownKey{}, "", fmt.Errorf("check its groups: %w", err)
 	}
 	if len(unknown) > 0 {
-		http.Error(w, "you are in no group "+strings.Join(unknown, ", "), http.StatusBadRequest)
-		return
+		return ownKey{}, "", wrongKey("you are in no group " + strings.Join(unknown, ", "))
 	}
 	raw, hash, err := auth.GenerateAPIKey()
 	if err != nil {
-		s.failed(w, "make a key", err)
-		return
+		return ownKey{}, "", err
 	}
 	limits := keyLimits{Roles: m.Roles, Groups: m.Groups}
 	stored, err := json.Marshal(limits)
 	if err != nil {
-		s.failed(w, "make a key", err)
-		return
+		return ownKey{}, "", err
 	}
-	k := ownKey{Name: m.Name, Limits: &limits}
+	k = ownKey{Name: m.Name, Limits: &limits}
 	if err := s.db.QueryRow(ctx, `
 		INSERT INTO apikeys (user_id, key_hash, name, limits, expires_at)
 		VALUES ($1::uuid, $2, $3, $4::jsonb, now() + make_interval(days => $5))
 		RETURNING id::text, created_at, expires_at`, u.ID, hash, m.Name, string(stored), m.Days).Scan(&k.ID, &k.CreatedAt, &k.ExpiresAt); err != nil {
-		s.failed(w, "store a key", err)
-		return
+		return ownKey{}, "", fmt.Errorf("store it: %w", err)
 	}
 	auditAdmin(ctx, s.db, s.log, adminAuditEvent{Action: "apikey.issue", ResourceType: "apikeys", ResourceID: k.ID,
 		Message: m.Name + " (at most " + strings.Join(m.Roles, ", ") + ", " + strconv.Itoa(m.Days) + " days)",
-		Source:  "auth", RequestIP: r.RemoteAddr, ActorID: u.ID, ActorKind: u.Kind})
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(struct {
-		ownKey
-		Key string `json:"key"`
-	}{k, raw})
+		Source:  "auth", RequestIP: ip, ActorID: u.ID, ActorKind: u.Kind})
+	return k, raw, nil
 }
 
 func (s selfService) failed(w http.ResponseWriter, what string, err error) {

@@ -73,8 +73,12 @@ A signed-in person manages their own credentials (`cmd/omni/revocation.go`):
 - `GET /oauth/grants` and `DELETE /oauth/grants/{id}` list and revoke the AI clients signed in as
   them ([OAuth for AI clients](#oauth-for-ai-clients)).
 
-Each records an audit event. Disabling an account, or revoking someone else's key,
-is an operator action through the `Users` and `ApiKeys` tables.
+Each records an audit event. Disabling an account is an operator action through the `Users`
+table, and so is revoking someone else's key, through `ApiKeys` or the page below.
+
+The server serves a page for this, `access_tokens` ([views](plugins/views.md#the-servers-own-pages)),
+which any client that reads served pages can show: a person's keys, one to be made, and their
+connected applications. An operator sees everybody's keys below their own.
 
 ### Limited keys
 

@@ -106,6 +106,26 @@ overrides what the plugin serves.
 `plugin.ServeViewsDescribe` emits `{views: [{kind, view, source}]}` — one
 entry per `<kind>.glimmer.go` file.
 
+## The server's own pages
+
+omni serves pages too, for what belongs to the server and to no plugin. They are the same
+files, in `cmd/omni/pages`, under the name `omni`: a client asks `omni.views.describe` as
+it asks a plugin, at `POST /plugin/omni.views.describe`, and a page's lists and commands
+call `omni.*` handlers (`cmd/omni/own_pages.go`, `engine.OwnHandler`). No plugin can
+register a name that begins with `omni.`. Everybody who is signed in may read the pages,
+which hold no data. A handler that is about the caller's own account alone answers everybody
+too (`OwnHandler.Public`). Every other one is checked as a plugin's is, by invoke on
+`handler:<name>`, which the server grants `system_admin` at every start.
+
+Behind either check stands `personally` (`cmd/omni/own_pages.go`): the handlers of these pages
+answer a person's own session or full key, and refuse a limited key, a connected application
+and a plugin that acts for somebody. A key that does less than its owner could else make itself
+one that does more.
+
+| Page | What it is |
+|---|---|
+| `access_tokens` | A person's own API keys and connected applications; for an operator also the keys of everybody. The parameter `access` says what a key can be made for. |
+
 ## What not to do
 
 - Do not execute view source anywhere: no `go run`, no yaegi, no

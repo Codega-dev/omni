@@ -28,6 +28,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -1274,6 +1275,7 @@ func main() {
 	// auth.* resolves identities from a trusted body; only the server's
 	// own login handlers (oidc.go) may dispatch it, never a client.
 	pluginShim.ServerOnlyPrefixes = []string{"auth."}
+	pluginShim.Own = ownPages(corePages)
 	// Every caller needs invoke on handler:<name> through the engine,
 	// human or plugin alike. The operator keeps working through the
 	// invoke grants registration lays on system_admin.
@@ -1414,6 +1416,7 @@ func main() {
 	// appOAuthServer is the token endpoint an app host's /oauth/token
 	// answers with (see apphost.go); nil when OAuth is not mounted.
 	var appOAuthServer *oauthServer
+	var ownGrants *grantsHandler // likewise, for the server's own page of access tokens
 	if oauthMeta.origin != "" && !oidcOK {
 		obs.Logger.Warn("OAuth authorization server not mounted: sign-in (OIDC) is unavailable", "origin", oauthMeta.origin)
 	} else if oauthMeta.origin != "" {
@@ -1439,6 +1442,7 @@ func main() {
 		// behind one NAT refreshes hourly.
 		http.Handle("POST /oauth/token", obs.HTTPMiddleware("oauth-token", http.HandlerFunc(oauthSrv.token)))
 		grants := grantsHandler{oauthSrv}
+		ownGrants = &grants
 		http.Handle("GET /oauth/grants", obs.HTTPMiddleware("oauth-grants",
 			authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(grants.list)))))
 		http.Handle("DELETE /oauth/grants/{id}", obs.HTTPMiddleware("oauth-grant-revoke",
@@ -1447,6 +1451,12 @@ func main() {
 			authIPRateLimit(authIPLimiter, http.HandlerFunc(oauthSrv.registerClient))))
 	}
 	http.Handle("/mcp", obs.HTTPMiddleware("mcp", mcpChain))
+
+	// The server's own pages (own_pages.go), filled by what the endpoints above do.
+	maps.Copy(pluginShim.Own, keysPage{keys: self, grants: ownGrants, may: pluginShim.Authorize}.handlers())
+	if err := grantOwnHandlers(context.Background(), pool, pluginShim.Own); err != nil {
+		obs.Logger.Warn("own pages: grant system_admin their handlers", "err", err)
+	}
 
 	// /v1/chat/completions + /v1/models: the OpenAI-compatible chat bridge
 	// (see chatbridge.go), relayed to the chat plugin through pluginShim.
