@@ -148,8 +148,7 @@ func peopleRows(people []personOut, assigned string) peoplePart {
 		}
 		row := plugin.Row{Key: p.ID, Label: p.Name, Detail: p.Email, Icon: "person", Record: map[string]any{"email": p.Email}}
 		if assigned != "" && strings.EqualFold(p.Email, assigned) {
-			yes := true
-			row.Checked = &yes
+			row.Selected = true
 		}
 		out.Rows.Rows = append(out.Rows.Rows, row)
 	}

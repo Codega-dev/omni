@@ -75,10 +75,12 @@ type Row struct {
 	HasKids bool  `json:"has_kids,omitempty"`
 	// Open shows the rows below from the start.
 	Open bool `json:"open,omitempty"`
-	// Checked ticks the row's box or clears it, in a list with boxes to tick. The page sends
-	// back which are ticked, and which are not. In a list without boxes the row is the
-	// selected one until the person selects another.
+	// Checked ticks the row's box or clears it, in a list with boxes to tick; without it the
+	// row has no box. The page sends back which are ticked, and which are not.
 	Checked *bool `json:"checked,omitempty"`
+	// Selected has the row be the selected one until the person selects another. At most one
+	// row of a list says so. It ticks nothing.
+	Selected bool `json:"selected,omitempty"`
 	// Record are the row's columns, for a table's and for the arguments of a command.
 	Record map[string]any `json:"record,omitempty"`
 }

@@ -201,8 +201,7 @@ func changeRows(draft string, changes []changeOut, title func(string) string, w 
 			"title": title(c.Path), "page": c.Status != "D" && path.Ext(c.Path) == ".md", "undo": undo && c.Status != "D", "back": undo && c.Status == "D",
 		}}
 		if front != nil && max(w.Offset, 0)+i == first {
-			yes := true
-			out.Rows.Rows[i].Checked = &yes
+			out.Rows.Rows[i].Selected = true
 		}
 	}
 	return out

@@ -83,7 +83,8 @@ overrides what the plugin serves.
   leave a slot for a part that the application makes, make a card for
   every row, show a list bit by bit, mark parts of a text (`plugin.Marked`),
   fill a choice, offer a menu, take a table's columns from the answer
-  (`Rows.Columns`), have boxes to tick (`Row.Checked`), follow what runs
+  (`Rows.Columns`), have boxes to tick (`Row.Checked`), have a row selected
+  until the person selects another (`Row.Selected`), follow what runs
   (`Rows.Again`), draw rows as points of a chart (`Rows.Version` where the
   list is made anew at times), and go on after a command with others (garnish
   `docs/kb/pages/servedpage.md`). The designer draws such

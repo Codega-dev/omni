@@ -49,6 +49,22 @@ func TestRowsOnTheWire(t *testing.T) {
 	}
 }
 
+// A ticked box and the selected row are two things, and a list can have both.
+func TestRow_CheckedAndSelected(t *testing.T) {
+	yes, no := true, false
+	for want, r := range map[string]Row{
+		`{"key":"a","label":"A"}`:                                 {},
+		`{"key":"a","label":"A","checked":true}`:                  {Checked: &yes},
+		`{"key":"a","label":"A","selected":true}`:                 {Selected: true},
+		`{"key":"a","label":"A","checked":false,"selected":true}`: {Checked: &no, Selected: true},
+	} {
+		r.Key, r.Label = "a", "A"
+		if raw, err := json.Marshal(r); err != nil || string(raw) != want {
+			t.Errorf("%s, %v; want %s", raw, err, want)
+		}
+	}
+}
+
 func TestWindow_Time(t *testing.T) {
 	here := time.Local
 	time.Local = time.FixedZone("the server's", 5*60*60)

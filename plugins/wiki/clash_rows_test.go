@@ -66,7 +66,7 @@ func TestClash_Told(t *testing.T) {
 func TestPeopleRows(t *testing.T) {
 	people := []personOut{{ID: "1", Name: "Ada", Email: "ada@example.test"}, {ID: "2", Name: "No address"}, {ID: "3", Name: "Grace", Email: "grace@example.test"}}
 	got := peopleRows(people, "Grace@example.test")
-	if len(got.Rows.Rows) != 2 || !got.Listed || got.Note != "" || got.Rows.Rows[0].Checked != nil || got.Rows.Rows[1].Checked == nil || got.Rows.Rows[1].Record["email"] != "grace@example.test" {
+	if len(got.Rows.Rows) != 2 || !got.Listed || got.Note != "" || got.Rows.Rows[0].Selected || !got.Rows.Rows[1].Selected || got.Rows.Rows[1].Checked != nil || got.Rows.Rows[1].Record["email"] != "grace@example.test" {
 		t.Errorf("%+v", got)
 	}
 	if got := peopleRows(nil, ""); got.Listed || got.Note != "Nobody matches." {

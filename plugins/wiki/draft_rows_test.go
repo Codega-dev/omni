@@ -68,6 +68,35 @@ Signatures
 	}
 }
 
+// The page that a draft's changes are opened from is the row selected, and no row has a box.
+func TestChangeRows_SelectsTheFront(t *testing.T) {
+	changes := []changeOut{{Path: "a.md", Status: "M"}, {Path: "b.md", Status: "A"}, {Path: "c.md", Status: "D"}}
+	front, gone := "/b.md", "z.md"
+	for want, c := range map[string]struct {
+		front *string
+		w     plugin.Window
+	}{
+		"b.md":              {&front, plugin.Window{}},
+		"b.md of the rest":  {&front, plugin.Window{Offset: 1}},
+		"a.md, the first":   {&gone, plugin.Window{}},
+		"none in the list":  {nil, plugin.Window{}},
+		"none of this part": {&front, plugin.Window{Offset: 2}},
+	} {
+		got := "none"
+		for _, r := range changeRows("spring", changes, strings.ToUpper, c.w, c.front, true).Rows.Rows {
+			if r.Selected {
+				got = r.Key
+			}
+			if r.Checked != nil {
+				t.Errorf("%s: %s has a box", want, r.Key)
+			}
+		}
+		if !strings.HasPrefix(want, got) {
+			t.Errorf("selected %s, want %s", got, want)
+		}
+	}
+}
+
 func TestDraftCards(t *testing.T) {
 	s, _ := twoDrafts(t)
 	ask := func(handler func() ([]byte, error), out any) {

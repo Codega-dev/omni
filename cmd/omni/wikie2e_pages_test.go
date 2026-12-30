@@ -13,6 +13,7 @@ import (
 
 type shownRow struct {
 	Key, Label, Detail string
+	Selected           bool
 	Record             map[string]any
 }
 
@@ -102,7 +103,7 @@ func (w *world) testWikiPages(t *testing.T) {
 		if len(cards.Rows) == 0 || cards.Rows[0].Key != draft || cards.Rows[0].Record["can_edit"] != edits || cards.Rows[0].Record["can_publish"] != edits {
 			t.Errorf("the drafts for %s: %+v", p.email, cards)
 		}
-		if got := rowsOf(t, p, "wiki.draft.details", obj{"draft": draft, "rows": "changes", "front": path}); len(got.Rows) != 1 || got.Rows[0].Record["undo"] != edits {
+		if got := rowsOf(t, p, "wiki.draft.details", obj{"draft": draft, "rows": "changes", "front": path}); len(got.Rows) != 1 || !got.Rows[0].Selected || got.Rows[0].Record["undo"] != edits {
 			t.Errorf("what the draft changes, for %s: %+v", p.email, got)
 		}
 		if got := rowsOf(t, p, "wiki.repos", obj{"rows": true}); got.Total != 0 || got.Listed {

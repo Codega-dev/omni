@@ -24,6 +24,9 @@ func boxes(rows []plugin.Row) (text string, checked, unchecked []string) {
 			} else {
 				unchecked = append(unchecked, r.Key)
 			}
+			if r.Selected { // a tick selects nothing
+				box = "[selected] "
+			}
 			b.WriteString(in + box + strings.TrimSpace(r.Label+" "+r.Detail) + "\n")
 			add(r.Kids, in+"  ")
 		}
