@@ -223,6 +223,7 @@ func (search *Search) Build() {
 	wiki_search_report := inputs.NewButton("wiki-search-report", "Report these results…")
 	catalog.ApplyVariant(wiki_search_report, "Button", "Text")
 	wiki_search_report.SetIconName("flag")
+	wiki_search_report.SetVisible(false)
 	wiki_search_scroll.AddChild(wiki_search_report)
 	wiki_search_say := inputs.NewContainer("wiki-search-say")
 	catalog.ApplyVariant(wiki_search_say, "Container", "Plain")
@@ -347,6 +348,11 @@ const SearchBindings = `{
         {"Target": "wiki-search-smart", "Column": "smart", "Property": "Visible"},
         {"Target": "wiki-search-list", "Column": "answers", "Property": "Visible"}
       ]
+    },
+    {
+      "Target": "search-root",
+      "List": "wiki-search-scope",
+      "Fields": [{"Target": "wiki-search-report", "Column": "report", "Property": "Visible"}]
     },
     {
       "Target": "search-root",

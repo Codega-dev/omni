@@ -112,8 +112,14 @@ func TestSearchHitRows_Closest(t *testing.T) {
 func TestSearchChoices(t *testing.T) {
 	s, _ := guideServer(t, crewBook(), "en", "de")
 	got := rowsFrom[searchChoices](t, s.searchOptions, as(cam), `{"rows":true}`)
-	if !got.Guided || got.Smart || got.Answers || len(got.Rows.Rows) < 2 || got.Rows.Rows[len(got.Rows.Rows)-1].Key != unlistedScope {
+	if !got.Guided || got.Smart || got.Answers || got.Report || len(got.Rows.Rows) < 2 || got.Rows.Rows[len(got.Rows.Rows)-1].Key != unlistedScope {
 		t.Errorf("%+v", got)
+	}
+	s.graph, _ = canPerformServer(t)
+	for role, may := range map[string]bool{"wiki_reader": true, "wiki_viewer": false} {
+		if got := rowsFrom[searchChoices](t, s.searchOptions, plugin.WithCallerToken(as(cam), role), `{"rows":true}`); got.Report != may {
+			t.Errorf("%s is offered to report: %v", role, got.Report)
+		}
 	}
 }
 
@@ -146,15 +152,15 @@ func TestAnswerRows(t *testing.T) {
 }
 
 // A question that the pages do not answer is noted once the page asked, and not when a
-// program did, which says so itself.
+// program did, which says so itself. Who may not report anything leaves no note either.
 func TestSearchAnswer_NotesTheUnanswered(t *testing.T) {
 	s, _ := searchServer(t, nil, "wiki-repo", map[string]any{"confidence": "none"})
 	s.loaded = true
+	s.graph, _ = canPerformServer(t)
 	var kept []string
 	s.keepFeedback = func(_ context.Context, r feedbackRow) error { kept = append(kept, r.Kind+" "+r.Query); return nil }
-	ctx := callerCtx(context.Background())
-	for _, body := range []string{`{"question":"Why?"}`, `{"question":"Who?","rows":true}`} {
-		if _, err := s.searchAnswer(ctx, []byte(body)); err != nil {
+	for _, c := range [][2]string{{"wiki_reader", `{"question":"Why?"}`}, {"wiki_reader", `{"question":"Who?","rows":true}`}, {"wiki_viewer", `{"question":"When?","rows":true}`}} {
+		if _, err := s.searchAnswer(plugin.WithCallerToken(context.Background(), c[0]), []byte(c[1])); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1649,7 +1649,8 @@ and the commands `searched`, with the same values after each search, `open` (`hr
 `rows`: `wiki.search.options { rows: true }` has the guides to choose from,
 `wiki.search.query { rows: "ways" | "writer" | "hits" }` the ways that are on, whether an
 answer is written, and a window of what one way found, and `wiki.search.answer { rows: true }`
-the answer with its places. It also notes a question that the pages do not answer.
+the answer with its places. For a caller who may use `wiki.search.feedback` it also notes a
+question that the pages do not answer, and only they are offered to report the results.
 
 ### The history page
 

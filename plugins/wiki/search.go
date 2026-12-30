@@ -456,7 +456,7 @@ func (s *server) searchAnswer(ctx context.Context, body []byte) ([]byte, error) 
 		resp.Parts[i].Sources = to
 	}
 	if req.Rows {
-		if resp.Confidence == "none" {
+		if resp.Confidence == "none" && s.offered(asker).Report {
 			s.noteUnanswered(asker, req.Question)
 		}
 		return json.Marshal(answerRows(resp.Confidence, resp.Text, sources))
