@@ -278,6 +278,21 @@ func (r *Repo) syncMainLocked() error {
 			return fmt.Errorf("gitrepo: reset main to origin: %w", rerr)
 		}
 	}
+	return r.dropUnlandedLocked()
+}
+
+// dropUnlandedLocked takes a merge that origin does not have out of the main checkout: a
+// program that ended between a publish's merge and its push leaves one, and the next publish
+// would take it along. See publishLocked's invariant for why nothing is lost. The caller
+// holds r.mu and has fetched origin.
+func (r *Repo) dropUnlandedLocked() error {
+	trunk := "refs/remotes/origin/" + r.defaultBranch
+	if r.isAncestorLocked("HEAD", trunk) {
+		return nil
+	}
+	if _, err := run(r.mainDir, "reset", "-q", "--hard", trunk); err != nil {
+		return fmt.Errorf("gitrepo: reset main to origin: %w", err)
+	}
 	return nil
 }
 

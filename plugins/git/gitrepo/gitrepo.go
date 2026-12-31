@@ -229,6 +229,9 @@ func (r *Repo) Pull() (changed bool, err error) {
 	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
 		return false, fmt.Errorf("gitrepo: ff main: %w", err)
 	}
+	if err := r.dropUnlandedLocked(); err != nil {
+		return false, err
+	}
 	after, _ := run(r.mainDir, "rev-parse", "HEAD")
 	return strings.TrimSpace(before) != strings.TrimSpace(after), nil
 }

@@ -372,3 +372,30 @@ func TestPublish_KeepsDraftWithoutDeleteAfter(t *testing.T) {
 		t.Error("Merge with deleteAfter kept the draft or details")
 	}
 }
+
+// A publish that the plugin did not live to push is not published: readers do not keep it,
+// and somebody else's publish does not take it along.
+func TestPublish_EndedBeforeThePush(t *testing.T) {
+	for _, pull := range []bool{true, false} {
+		r, origin := commitFixture(t)
+		alpha := mustDraft(t, r, "a.md", "a\n", "Alpha page")
+		beta := mustDraft(t, r, "b.md", "b\n", "Beta page")
+		if _, err := runAuthored(r.mainDir, "", "", "merge", "--no-ff", "-m", "Merge", r.draftPrefix+"/"+alpha); err != nil {
+			t.Fatal(err)
+		}
+		if pull {
+			if changed, err := r.Pull(); err != nil || !changed || mainHead(t, r) != originRef(t, origin, "main") {
+				t.Errorf("the pull says %v, %v", changed, err)
+			}
+		}
+		if res, err := r.Publish(PublishRequest{Worktree: beta, ExpectHead: draftHead(t, r, beta)}); err != nil || res.Status != PublishPublished {
+			t.Fatalf("says %+v, %v", res, err)
+		}
+		if _, err := run(origin, "cat-file", "-e", "main:a.md"); err == nil {
+			t.Error("the other draft was published with it")
+		}
+		if !draftExists(t, r, alpha) {
+			t.Error("the other draft is gone")
+		}
+	}
+}
