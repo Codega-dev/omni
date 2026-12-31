@@ -156,6 +156,8 @@ type CommitResult struct {
 // **On any failure after the worktree changed** (an op, the commit, the
 // details write or the push): a new draft's worktree, branch and details
 // branch are deleted; an existing draft is reset to its old HEAD and cleaned. The error says nothing was saved.
+// **On a push refused because origin's draft is ahead:** the draft is brought to origin's
+// commit and nothing is saved: StatusMoved with ExpectHead, an error without.
 // **With MergeTrunk:** after the checks above, `merge --no-commit --no-ff`
 // of that trunk commit runs in the draft's worktree, still under the lock.
 // A trunk commit that is not on trunk answers StatusTrunkMoved; conflicted
@@ -399,7 +401,21 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 	}
 	if _, perr := run(dir, pushArgs...); perr != nil {
 		if got, err := r.originHeadLocked(branch); err != nil || got != head {
-			return fail(fmt.Errorf("gitrepo: push draft branch: %w", perr))
+			res, ferr := fail(fmt.Errorf("gitrepo: push draft branch: %w", perr))
+			if created || err != nil || got == "" || got == start {
+				return res, ferr
+			}
+			at := r.levelWithOriginLocked(branch, start)
+			if at == "" {
+				return res, ferr
+			}
+			if _, err := run(dir, "merge", "-q", "--ff-only", at); err != nil {
+				return res, ferr
+			}
+			if req.ExpectHead != "" {
+				return CommitResult{Status: StatusMoved, Worktree: id, Head: at}, nil
+			}
+			return CommitResult{}, fmt.Errorf("gitrepo: origin had a commit of draft %q that was not here; it is now, so try again (nothing was saved)", id)
 		}
 	}
 
@@ -416,6 +432,22 @@ func (r *Repo) commitLocked(req CommitRequest, allowRename bool) (CommitResult, 
 		Status: StatusCommitted, Worktree: id, Branch: branch, Commit: head,
 		Created: created, Pushed: true, Versions: versions, Merged: merging,
 	}, nil
+}
+
+// levelWithOriginLocked fetches branch, whose commit here is local, and is the commit that
+// origin has it at when that is a later one of the same history, else "". Origin is ahead
+// where a push landed and nobody could say so at the time: it was undone here, and every
+// push after it would be refused.
+func (r *Repo) levelWithOriginLocked(branch, local string) string {
+	ref := "refs/remotes/origin/" + branch
+	if err := fetch(r.mainDir, "-q", "origin", "+refs/heads/"+branch+":"+ref); err != nil {
+		return ""
+	}
+	at, err := r.refShaLocked(ref)
+	if err != nil || at == local || !r.isAncestorLocked(local, at) {
+		return ""
+	}
+	return at
 }
 
 // checkMergeTrunkLocked reports whether sha is on trunk (local, or origin's

@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -80,7 +81,7 @@ type PublishResult struct {
 // **On error:** an unknown draft, a failed fetch, a merge failing for a reason
 // other than content conflicts, or a push failure (main is reset to origin,
 // the draft and its details are kept; nothing landed, or the error says that origin could
-// not be asked).
+// not be asked or may still take it).
 func (r *Repo) Publish(req PublishRequest) (PublishResult, error) {
 	if req.ExpectHead == "" {
 		return PublishResult{}, fmt.Errorf("gitrepo: publish needs expect_head")
@@ -158,6 +159,9 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 		}
 		if ferr != nil {
 			return PublishResult{}, fmt.Errorf("gitrepo: origin did not say whether the publish landed (draft %q kept; the next pull shows it): push %s: %w", id, r.defaultBranch, err)
+		}
+		if errors.Is(err, errTooLong) { // origin may still be at it, in a hook for instance
+			return PublishResult{}, fmt.Errorf("gitrepo: the publish had not landed when origin was asked (draft %q kept; the next pull shows it if it still does): push %s: %w", id, r.defaultBranch, err)
 		}
 		return PublishResult{}, fmt.Errorf("gitrepo: publish did not land (draft %q kept, main reset to origin): push %s: %w", id, r.defaultBranch, err)
 	}

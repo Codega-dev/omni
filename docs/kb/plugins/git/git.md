@@ -204,7 +204,10 @@ names the setting, and what a fetch had received so far is removed.
 - A pull is tried again at the next interval. Where every one is stopped, the origin is
   too slow for the setting: raise it. `git.status` has the error of the last pull.
 - A save or a publish that was stopped is undone, unless origin turns out to have it: then
-  it counts.
+  it counts. Where origin cannot be asked, or takes it only later, it is there all the
+  same: the next pull shows such a publish. The next save of such a draft brings the draft
+  to where origin has it and answers `moved` (an error without `expect_head`), and the one
+  after that is saved; its details do the same, with `stale`.
 - A plugin that is told to end (Ctrl-C, SIGTERM) stops the git that runs in the same way.
 - A pull that was stopped while it wrote files can leave the clone's own checkout half
   way, and later pulls refuse. A publish puts it right, and so does `git.pull` with `reset`.

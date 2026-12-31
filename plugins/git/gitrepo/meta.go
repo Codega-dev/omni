@@ -175,7 +175,8 @@ func checkMetaName(name string) error {
 // **On stale base:** base (the version the caller read, "" = no branch yet)
 // differs from the branch's commit: StatusStale, nothing written.
 // **On push failure:** the local branch is put back to its old commit and an
-// error says nothing was saved.
+// error says nothing was saved. Where origin's branch is ahead, the local one is brought to
+// it; with a base the answer is StatusStale then.
 // **On error:** a malformed request, an unknown draft or a git failure.
 func (r *Repo) WriteMeta(id string, base *string, ops []MetaOp, authorName, authorEmail string) (MetaWriteResult, error) {
 	r.mu.Lock()
@@ -276,7 +277,20 @@ func (r *Repo) writeMetaLocked(id string, base *string, ops []MetaOp, authorName
 			} else {
 				_, _ = run(r.mainDir, "update-ref", ref, old, next)
 			}
-			return MetaWriteResult{}, fmt.Errorf("gitrepo: push draft details: %w (nothing was saved)", perr)
+			if err != nil || got == "" || got == old || old == "" {
+				return MetaWriteResult{}, fmt.Errorf("gitrepo: push draft details: %w (nothing was saved)", perr)
+			}
+			at := r.levelWithOriginLocked(branch, old)
+			if at == "" {
+				return MetaWriteResult{}, fmt.Errorf("gitrepo: push draft details: %w (nothing was saved)", perr)
+			}
+			if _, err := run(r.mainDir, "update-ref", ref, at, old); err != nil {
+				return MetaWriteResult{}, err
+			}
+			if base != nil {
+				return MetaWriteResult{Status: StatusStale, Version: at}, nil
+			}
+			return MetaWriteResult{}, fmt.Errorf("gitrepo: origin had details of draft %q that were not here; they are now, so try again (nothing was saved)", id)
 		}
 	}
 	return MetaWriteResult{Status: StatusWritten, Version: next}, nil

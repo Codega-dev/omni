@@ -256,3 +256,109 @@ func TestAProgramThatEnds(t *testing.T) {
 	}
 	Stop() // with nothing to stop
 }
+
+// landsUnheard has the next push of r land on origin although nobody here can hear of it:
+// the push is stopped, and origin cannot be asked. The answer lets it be asked again.
+func landsUnheard(t *testing.T, r *Repo, origin string) (over func()) {
+	t.Helper()
+	h := newHang(t, "")
+	hook(t, origin, "post-receive", h.script)
+	gitOut(t, r.mainDir, "config", "remote.origin.uploadpack", "false")
+	return func() {
+		h.gone(t)
+		gitOut(t, r.mainDir, "config", "--unset", "remote.origin.uploadpack")
+	}
+}
+
+// A save that landed unheard was undone here. The next one brings the draft to where origin
+// has it, and the one after that is saved.
+func TestASaveThatLandedUnheard(t *testing.T) {
+	for _, expect := range []bool{true, false} {
+		r, origin := commitFixture(t)
+		id := mustDraft(t, r, "a.md", "a\n", "Alpha page")
+		head := draftHead(t, r, id)
+		save := func(file string) (CommitResult, error) {
+			req := CommitRequest{Worktree: id, Message: "More", Ops: []CommitOp{wr(file, "b\n")}}
+			if expect {
+				req.ExpectHead = draftHead(t, r, id)
+			}
+			return r.Commit(req)
+		}
+		over := landsUnheard(t, r, origin)
+		if _, err := save("b.md"); !errors.Is(err, errTooLong) || draftHead(t, r, id) != head {
+			t.Fatalf("says %v", err)
+		}
+		over()
+		landed := originRef(t, origin, r.draftPrefix+"/"+id)
+		res, err := save("c.md")
+		if expect && (err != nil || res.Status != StatusMoved || res.Head != landed) {
+			t.Errorf("the next save says %+v, %v; origin is at %s", res, err, landed)
+		}
+		if !expect && (err == nil || !strings.Contains(err.Error(), "try again")) {
+			t.Errorf("the next save says %+v, %v", res, err)
+		}
+		if now := draftHead(t, r, id); landed == head || now != landed {
+			t.Errorf("the draft is at %s, on origin at %s", now, landed)
+		}
+		draftClean(t, r, id)
+		if res, err := save("c.md"); err != nil || res.Status != StatusCommitted {
+			t.Errorf("the save after says %+v, %v", res, err)
+		}
+	}
+}
+
+// The same for a draft's details.
+func TestDetailsThatLandedUnheard(t *testing.T) {
+	for _, based := range []bool{true, false} {
+		r, origin := commitFixture(t)
+		id := mustDraft(t, r, "a.md", "a\n", "Alpha page")
+		write := func() (MetaWriteResult, error) {
+			var base *string
+			if based {
+				base = strp(localRef(t, r, metaRef(id)))
+			}
+			return r.WriteMeta(id, base, []MetaOp{{Op: MetaAppend, Name: "log", Content: []byte("x\n")}}, "", "")
+		}
+		over := landsUnheard(t, r, origin)
+		if _, err := write(); !errors.Is(err, errTooLong) {
+			t.Fatalf("says %v", err)
+		}
+		over()
+		landed := originRef(t, origin, metaRef(id))
+		res, err := write()
+		if based && (err != nil || res != (MetaWriteResult{Status: StatusStale, Version: landed})) {
+			t.Errorf("the next write says %+v, %v; origin is at %s", res, err, landed)
+		}
+		if !based && (err == nil || !strings.Contains(err.Error(), "try again")) {
+			t.Errorf("the next write says %+v, %v", res, err)
+		}
+		if now := localRef(t, r, metaRef(id)); now != landed {
+			t.Errorf("the details are at %s, on origin at %s", now, landed)
+		}
+		if res, err := write(); err != nil || res.Status != StatusWritten {
+			t.Errorf("the write after says %+v, %v", res, err)
+		}
+	}
+}
+
+// A push that origin had not taken when it was stopped may still land.
+func TestAPublishThatIsStoppedBeforeItLands(t *testing.T) {
+	r, origin := commitFixture(t)
+	id := mustDraft(t, r, "a.md", "a\n", "Alpha page")
+	h := newHang(t, "")
+	hook(t, origin, "pre-receive", h.script)
+	publish := func() (PublishResult, error) {
+		return r.Publish(PublishRequest{Worktree: id, ExpectHead: draftHead(t, r, id)})
+	}
+	trunk := mainHead(t, r)
+	if res, err := publish(); !errors.Is(err, errTooLong) || !strings.Contains(err.Error(), "had not landed when") {
+		t.Errorf("says %+v, %v", res, err)
+	}
+	h.gone(t)
+	if now := mainHead(t, r); now != trunk {
+		t.Errorf("main is at %s, was at %s", now, trunk)
+	}
+	if res, err := publish(); err != nil || res.Status != PublishPublished || originRef(t, origin, "main") != res.Commit {
+		t.Errorf("the next publish says %+v, %v", res, err)
+	}
+}
