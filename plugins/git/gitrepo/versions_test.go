@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -374,5 +375,63 @@ func TestWorktreeIDIsAPlainName(t *testing.T) {
 	}
 	if b, err := r.Read(res.Worktree, "a.md"); err != nil || string(b) != "x" {
 		t.Errorf("the real draft: %q, %v", b, err)
+	}
+}
+
+// A file is read from the worktree's own files, also through a symbolic link.
+func TestRead_TheWorktreesFiles(t *testing.T) {
+	r, origin := commitFixture(t)
+	outside := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(outside, []byte("not the wiki's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(t.TempDir(), "seed3")
+	gitOut(t, filepath.Dir(seed), "clone", "-q", origin, seed)
+	for name, to := range map[string]string{"in.txt": "docs/a.md", "folder": "docs", "out.txt": outside, "conf.txt": ".git/config", "up": ".."} {
+		if err := os.Symlink(to, filepath.Join(seed, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitOut(t, seed, "add", ".")
+	gitOut(t, seed, "commit", "-q", "-m", "Links")
+	gitOut(t, seed, "push", "-q", "origin", "main")
+	if _, err := r.Pull(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := r.Read("", "docs/a.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"in.txt", "folder/a.md"} {
+		if got, err := r.Read("", p); err != nil || string(got) != string(want) {
+			t.Errorf("%s is %q, %v", p, got, err)
+		}
+	}
+	for _, p := range []string{"out.txt", "conf.txt", ".git/config", ".git"} {
+		if got, err := r.Read("", p); err == nil {
+			t.Errorf("%s is %q", p, got)
+		}
+	}
+	for _, p := range []string{"up", ".git", "none"} {
+		if got, err := r.ReadDir("", p); err == nil {
+			t.Errorf("%s has %v", p, got)
+		}
+	}
+	if got, err := r.ReadDir("", "folder"); err != nil || len(got) == 0 {
+		t.Errorf("folder has %v, %v", got, err)
+	}
+	if _, err := r.Read("", "none.txt"); !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), r.mainDir) {
+		t.Errorf("a file that is not there: %v", err)
+	}
+}
+
+func TestReadUpTo(t *testing.T) {
+	r, _ := commitFixture(t)
+	size := int64(len("Refunds within 14 days.\n"))
+	if got, err := r.ReadUpTo("", "guides/refunds.md", size); err != nil || int64(len(got)) != size {
+		t.Errorf("at the limit: %q, %v", got, err)
+	}
+	if got, err := r.ReadUpTo("", "guides/refunds.md", size-1); !errors.Is(err, ErrTooLarge) || got != nil {
+		t.Errorf("over the limit: %q, %v", got, err)
 	}
 }

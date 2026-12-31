@@ -577,15 +577,12 @@ func (s *server) export(ctx context.Context, body []byte) ([]byte, error) {
 	if s.files == nil {
 		return nil, fmt.Errorf("git: file storage is not configured")
 	}
-	data, err := s.repo.Read(req.Worktree, req.Path)
+	data, err := s.repo.ReadUpTo(req.Worktree, req.Path, maxFileBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return jsonResp(map[string]any{"missing": true})
 		}
 		return nil, err
-	}
-	if len(data) > maxFileBytes {
-		return nil, fmt.Errorf("git: %s is %d bytes, over the %d byte limit", req.Path, len(data), maxFileBytes)
 	}
 	ext := strings.ToLower(filepath.Ext(req.Path))
 	id, err := s.files.export(ctx, req.GroupID, exportName(req.Path, data), mimeForExt(ext), data)
