@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -579,13 +578,9 @@ func convWireMessages(messages []provider.Message) []convWireMessage {
 // stream's cancellable one, so cancel and the idle rule end only the
 // client-facing stream.
 type convProvider struct {
-	endpoint        string
-	apiKey          string
-	userAgent       string
-	header          string
-	reasoningEffort string
-	toolChoice      json.RawMessage // as the client sent it, nil for none
-	http            *http.Client
+	server     provider.Config
+	toolChoice json.RawMessage // as the client sent it, nil for none
+	http       *http.Client
 	// prepare makes the turn's messages what is sent.
 	prepare func(ctx context.Context, messages []provider.Message) ([]provider.Message, error)
 	stream  *openAIStream // nil for a non-streamed request
@@ -619,34 +614,16 @@ func (p *convProvider) Chat(ctx context.Context, model string, messages []provid
 		ToolChoice:      p.toolChoice,
 		Stream:          true,
 		StreamOptions:   map[string]bool{"include_usage": true},
-		ReasoningEffort: provider.SentReasoningEffort(p.reasoningEffort),
+		ReasoningEffort: provider.SentReasoningEffort(p.server.ReasoningEffort),
 	})
 	if err != nil {
 		return fail(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.endpoint, "/")+"/chat/completions", bytes.NewReader(reqBody))
-	if err != nil {
-		return fail(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if p.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	}
-	if p.userAgent != "" {
-		req.Header.Set("User-Agent", p.userAgent)
-	}
-	if p.header != "" && sessionID != "" {
-		req.Header.Set(p.header, sessionID)
-	}
-	resp, err := p.http.Do(req)
+	resp, err := provider.Send(ctx, p.http, p.server, reqBody, sessionID)
 	if err != nil {
 		return fail(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
-		return fail(fmt.Errorf("chat: model endpoint %s: %s", resp.Status, strings.TrimSpace(string(raw))))
-	}
 	res, err := readConvStream(resp.Body, p.stream, onUpdate)
 	if err != nil {
 		p.stream.fail(ctx, err)
@@ -888,13 +865,15 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 		log.Printf("chat: openai conversation %s: ticket model write: %v", replyID, err)
 	}
 	prov := &convProvider{
-		endpoint:        routed.seat.Endpoint,
-		apiKey:          routed.seat.APIKey,
-		userAgent:       s.cfg.UserAgent,
-		header:          routed.seat.SessionHeader,
-		reasoningEffort: routed.seat.ReasoningEffort,
-		toolChoice:      fields["tool_choice"],
-		http:            &http.Client{},
+		server: provider.Config{
+			Endpoint:        routed.seat.Endpoint,
+			APIKey:          routed.seat.APIKey,
+			UserAgent:       s.cfg.UserAgent,
+			SessionHeader:   routed.seat.SessionHeader,
+			ReasoningEffort: routed.seat.ReasoningEffort,
+		},
+		toolChoice: fields["tool_choice"],
+		http:       &http.Client{},
 	}
 	asked, billingGroupID := seat, billingGroupOf(ctx)
 	prov.prepare = func(ctx context.Context, messages []provider.Message) ([]provider.Message, error) {

@@ -26,6 +26,7 @@ type convUpstream struct {
 	started chan struct{}
 	gap     time.Duration // pause before the first payload
 	status  int           // non-zero: answer this HTTP status and no stream
+	busy    int           // answer 429 this many times first
 }
 
 func (u *convUpstream) handler(w http.ResponseWriter, r *http.Request) {
@@ -33,8 +34,14 @@ func (u *convUpstream) handler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/chat/completions" {
 		u.mu.Lock()
 		u.hits++
+		busy := u.hits <= u.busy
 		u.lastBody = body
 		u.mu.Unlock()
+		if busy {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","object":"model"}]}`))
@@ -745,6 +752,24 @@ func TestConvNonStreamedUpstream500(t *testing.T) {
 		t.Fatalf("got %d %s, want 502 upstream_error: %s", status, code, raw)
 	}
 	waitTurnDone(t, ft, "tk-1", "error")
+}
+
+// A saved turn asks a busy server again, streamed or not, with the whole request.
+func TestConvBusyUpstreamIsAskedAgain(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		up := &convUpstream{busy: 2, script: []string{`{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`}}
+		srv, ft, _ := newConvServer(t, up, Config{TurnTimeoutSecs: 60})
+		raw := runNonStreamedWithTimeout(t, srv, convRequest(t, []map[string]any{{"role": "user", "content": "hi"}}, stream))
+		if status, _ := statusOf(t, raw); !stream && status != 200 {
+			t.Errorf("answers %s", raw)
+		}
+		waitTurnDone(t, ft, "tk-1", "done")
+		up.mu.Lock()
+		if up.hits != 3 || !strings.Contains(string(up.lastBody), `"hi"`) {
+			t.Errorf("stream %v: asked %d times, last with %s", stream, up.hits, up.lastBody)
+		}
+		up.mu.Unlock()
+	}
 }
 
 func TestConvNonStreamedUpstreamConnectionFails(t *testing.T) {

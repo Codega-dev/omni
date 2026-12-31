@@ -16,6 +16,13 @@ text, tool calls, token counts and cost, or `error` with the message)
 at the end — and `chat.conversation.stop` cancels the worker and leaves
 the row `stopped` with the text so far.
 
+A server that is busy (429, 502, 503 or 504, before anything of the
+answer streamed) is asked again, up to four times in all. The wait is what
+its `Retry-After` header names, or half a second that doubles each time.
+One that asks for more than 30 seconds is not asked again, and the turn
+fails with what it said. A completion without a saved conversation is passed on
+as it is, status included: its client decides.
+
 A plugin calls omni as itself and bypasses `@personal`. Every handler
 therefore checks that the conversation belongs to the caller and stamps
 `user_id` itself on every row it writes.
