@@ -142,7 +142,7 @@ func TestDraftsList_ErrorCountIsTheGatesAndCachedByHead(t *testing.T) {
 		t.Errorf("the gate disagrees with the list: %+v", out)
 	}
 
-	// Each row reads Changes once; a miss reads it again inside checkDraft.
+	// Each row reads Changes once, and a check goes on from that.
 	calls := func() int { return r.changesCalls["ben-clean"] }
 	base := calls()
 	listDrafts(t, s, ctx, nil)
@@ -151,14 +151,18 @@ func TestDraftsList_ErrorCountIsTheGatesAndCachedByHead(t *testing.T) {
 	}
 	r.land("ben-clean", map[string]*string{"more.md": str(page("More", "[x](missing.md)"))})
 	base = calls()
-	if rows := listDrafts(t, s, ctx, nil); errs(rows[1].Errors) != 1 || calls()-base != 2 {
+	if rows := listDrafts(t, s, ctx, nil); errs(rows[1].Errors) != 1 || calls()-base != 1 {
 		t.Errorf("after a save: errors = %d, calls = %d; want 1 error, a fresh check", errs(rows[1].Errors), calls()-base)
 	}
 	r.land("", map[string]*string{"news.md": str(page("News", ""))})
 	base = calls()
+	r.headCalls = 0
 	listDrafts(t, s, ctx, nil)
-	if got := calls() - base; got != 2 {
-		t.Errorf("after trunk moved: %d Changes calls, want 2 (re-checked)", got)
+	if got := calls() - base; got != 1 || s.checks["ben-clean"].trunk != r.heads[""] {
+		t.Errorf("after trunk moved: %d Changes calls, checked against %q; want 1 and the new trunk", got, s.checks["ben-clean"].trunk)
+	}
+	if r.headCalls != 1 {
+		t.Errorf("after trunk moved: %d questions for a head, want 1, for the new trunk", r.headCalls)
 	}
 	// Discarded drafts leave the cache.
 	callHandler(t, s.draftDiscardAny, map[string]any{"draft": "ben-clean"})

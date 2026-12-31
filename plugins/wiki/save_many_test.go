@@ -31,6 +31,7 @@ type wtRepo struct {
 	drafts      map[string]map[string]string
 	heads       map[string]string // tree id ("" = trunk) → head
 	commitCalls int
+	headCalls   int
 	lastReq     backend.CommitRequest
 	blobs       map[string]string
 	seq         int
@@ -165,6 +166,7 @@ type wtVal struct{ r *wtRepo }
 func (w wtVal) Head(_ context.Context, wt string) (string, error) {
 	w.r.mu.Lock()
 	defer w.r.mu.Unlock()
+	w.r.headCalls++
 	if wt != "" && w.r.drafts[wt] == nil {
 		return "", fmt.Errorf("fake: no worktree %q", wt)
 	}

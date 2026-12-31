@@ -362,16 +362,27 @@ type draftTrees struct {
 // **On error:** an unknown draft, a git failure, or a draft or trunk that kept
 // moving for maxReadAttempts reads.
 func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error) {
-	for range maxReadAttempts {
-		ch, err := s.changes(ctx, draft)
-		if err != nil {
-			return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+	ch, err := s.changes(ctx, draft)
+	if err != nil {
+		return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+	}
+	return s.readTreesOf(ctx, draft, ch)
+}
+
+// readTreesOf is readTrees for a caller who has just read the draft's changes.
+func (s *server) readTreesOf(ctx context.Context, draft string, ch backend.Changes) (draftTrees, error) {
+	for attempt := range maxReadAttempts {
+		if attempt > 0 {
+			var err error
+			if ch, err = s.changes(ctx, draft); err != nil {
+				return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+			}
 		}
-		trunk, err := s.val.Snapshot(ctx, "")
+		trunk, err := s.val.SnapshotAt(ctx, "", ch.Trunk)
 		if err != nil {
 			return draftTrees{}, fmt.Errorf("wiki: read the published pages: %w", err)
 		}
-		tree, err := s.val.Snapshot(ctx, draft)
+		tree, err := s.val.SnapshotAt(ctx, draft, ch.Head)
 		if err != nil {
 			return draftTrees{}, fmt.Errorf("wiki: read draft %s: %w", draft, err)
 		}

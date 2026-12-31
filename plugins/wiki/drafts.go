@@ -298,7 +298,11 @@ func (s *server) draftErrors(ctx context.Context, draft string, ch backend.Chang
 	if ok && c.head == ch.Head && c.trunk == ch.Trunk {
 		return c, nil
 	}
-	chk, err := s.checkDraft(ctx, draft, nil, nil)
+	trees, err := s.readTreesOf(ctx, draft, ch)
+	if err != nil {
+		return checkedDraft{}, err
+	}
+	chk, err := s.checkTrees(ctx, trees, nil, nil)
 	if err != nil {
 		return checkedDraft{}, err
 	}

@@ -239,6 +239,19 @@ func (e *Engine) Snapshot(ctx context.Context, worktree string) (*Snapshot, erro
 	return s, nil
 }
 
+// SnapshotAt is Snapshot for a caller who has just heard that the worktree is at head: an
+// index that is there already costs nothing. The answer is at another commit when the
+// worktree has moved since.
+func (e *Engine) SnapshotAt(ctx context.Context, worktree, head string) (*Snapshot, error) {
+	e.mu.Lock()
+	s := e.snaps[snapKey{worktree, head}]
+	e.mu.Unlock()
+	if s != nil {
+		return s, nil
+	}
+	return e.Snapshot(ctx, worktree)
+}
+
 func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapshot, error) {
 	s := &Snapshot{
 		Worktree: worktree, Head: l.Head,
