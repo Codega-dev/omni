@@ -14,6 +14,7 @@ package gitrepo
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -54,6 +55,11 @@ type Repo struct {
 	defaultBranch string
 
 	mu sync.Mutex
+
+	// What git said about the drafts' commits, for the list of drafts: guarded by mu.
+	changes kept[ChangesResult]
+	ahead   kept[int]
+	details kept[json.RawMessage] // nil where the file is not JSON
 }
 
 // Worktree describes one draft checkout.

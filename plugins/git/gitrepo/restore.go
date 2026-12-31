@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -218,34 +219,60 @@ func (r *Repo) Drafts() ([]DraftInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	trunk := "refs/heads/" + r.defaultBranch
+	refs, err := r.draftRefsLocked()
+	if err != nil {
+		return nil, err
+	}
+	trunk := refs["refs/heads/"+r.defaultBranch].commit
 	out := make([]DraftInfo, 0, len(wts))
 	for _, wt := range wts {
-		ref := "refs/heads/" + wt.Branch
-		line, err := run(r.mainDir, "log", "-1", "--format=%H %cI", ref)
-		if err != nil {
-			return nil, err
+		at, ok := refs["refs/heads/"+wt.Branch]
+		if !ok {
+			return nil, fmt.Errorf("gitrepo: draft %s has no branch %s", wt.ID, wt.Branch)
 		}
-		head, updated, _ := strings.Cut(strings.TrimSpace(line), " ")
-		cnt, err := run(r.mainDir, "rev-list", "--count", trunk+".."+ref)
-		if err != nil {
-			return nil, err
-		}
-		info := DraftInfo{ID: wt.ID, Branch: wt.Branch, Head: head, Updated: updated}
-		fmt.Sscanf(strings.TrimSpace(cnt), "%d", &info.Ahead)
-		if remote, _ := r.refShaLocked("refs/remotes/origin/" + wt.Branch); remote == head {
-			info.Pushed = true
-		}
-		mref := "refs/heads/" + r.metaBranch(wt.ID)
-		if info.MetaVersion, err = r.refShaLocked(mref); err != nil {
+		info := DraftInfo{ID: wt.ID, Branch: wt.Branch, Head: at.commit, Updated: at.date,
+			Pushed:      refs["refs/remotes/origin/"+wt.Branch].commit == at.commit,
+			MetaVersion: refs["refs/heads/"+r.metaBranch(wt.ID)].commit}
+		if info.Ahead, err = r.ahead.get(wt.ID, at.commit+" "+trunk, func() (int, error) {
+			n, err := run(r.mainDir, "rev-list", "--count", trunk+".."+at.commit)
+			if err != nil {
+				return 0, err
+			}
+			return strconv.Atoi(strings.TrimSpace(n))
+		}); err != nil {
 			return nil, err
 		}
 		if info.MetaVersion != "" {
-			if raw, err := run(r.mainDir, "cat-file", "blob", mref+":"+draftFile); err == nil && json.Valid([]byte(raw)) {
-				info.Details = json.RawMessage(raw)
-			}
+			// A draft without the file has none; a failure is asked about again.
+			info.Details, _ = r.details.get(wt.ID, info.MetaVersion, func() (json.RawMessage, error) {
+				raw, err := run(r.mainDir, "cat-file", "blob", info.MetaVersion+":"+draftFile)
+				if err != nil || !json.Valid([]byte(raw)) {
+					return nil, err
+				}
+				return json.RawMessage(raw), nil
+			})
 		}
 		out = append(out, info)
 	}
 	return out, nil
+}
+
+// draftRef is where a branch is, and when that commit was made (RFC 3339).
+type draftRef struct{ commit, date string }
+
+// draftRefsLocked is the default branch and the branches of the drafts, here and as origin
+// had them last, by their full names. It is one git command for all.
+func (r *Repo) draftRefsLocked() (map[string]draftRef, error) {
+	out, err := run(r.mainDir, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:iso-strict)",
+		"refs/heads/"+r.defaultBranch, "refs/heads/"+r.draftPrefix+"/", "refs/heads/"+r.metaBranch(""), "refs/remotes/origin/"+r.draftPrefix+"/")
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]draftRef{}
+	for line := range strings.Lines(out) {
+		if f := strings.Fields(line); len(f) == 3 {
+			refs[f[0]] = draftRef{f[1], f[2]}
+		}
+	}
+	return refs, nil
 }
