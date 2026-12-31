@@ -82,6 +82,14 @@ bucket, over the S3 API.
   A visible version is never deleted by this sweep. The state key
   `lastPgBackRestExpire` in `state.json` records the last expire (and so
   the last sweep); both run again 24 hours after it.
+- **List calls:** B2 can cap list calls per day (they are Class C; the
+  counters reset at 00:00 UTC, the account's *Caps & Alerts* page shows
+  them). When the cap is used up, uploads still work but every list call is
+  refused, and pgBackRest lists before it stores a change log segment — so
+  the change log stops until midnight UTC. Nothing the agent does every
+  minute may therefore list: `pgbackrest info` (four list calls) runs only
+  when a base backup looks due, and paused dump tiers prune once an hour. A
+  prune that fails is logged and does not count as a failed dump.
 - **Failure:** any pgBackRest failure is logged and retried with the
   existing back-off. It never stops the dump tiers, the audit archive or
   the path backups, and never keeps the agent from signalling READY. A
@@ -140,8 +148,8 @@ or no usable base backup, nothing is recorded.
 The **proven rule** is the safety net for the frequent dump tiers. Backups
 are *proven* only when a test restore passed within 35 days **and** the
 change log was confirmed within 15 minutes. While proven, the `5min` and
-`hourly` dump tiers pause — they still prune (keeping their newest object),
-but take no new dumps — because pgBackRest's base backups and archived WAL
+`hourly` dump tiers pause — they still prune once an hour (keeping their newest
+object), but take no new dumps — because pgBackRest's base backups and archived WAL
 already cover those intervals. As soon as either condition lapses, the tiers
 resume. Daily, weekly, monthly, yearly and pre-migration dumps are
 unaffected. Anything missing or unparseable counts as not proven.

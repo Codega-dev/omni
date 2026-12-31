@@ -36,10 +36,16 @@ func backupPass(client blobStore, st *localState, backoff *backupBackoff, now ti
 			due = append(due, t)
 		}
 	}
-	// A paused tier still prunes, keeping its newest object.
-	for _, t := range paused {
-		if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil {
-			log.Printf("prune/%s: %v", t.name, err)
+	// A paused tier still prunes, keeping its newest object, but once an
+	// hour: each prune is a list call, and B2 caps those per day. At one a
+	// minute the two tiers alone make 2,880, and a used-up cap stops the
+	// change log too (pgBackRest lists before it stores a segment).
+	if len(paused) > 0 && pausedPruneDue(st, now) {
+		st.LastPausedPrune = now.UTC().Format(time.RFC3339)
+		for _, t := range paused {
+			if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil {
+				log.Printf("prune/%s: %v", t.name, err)
+			}
 		}
 	}
 	if len(due) == 0 || !backoff.allowed(now) {
@@ -59,6 +65,11 @@ func backupPass(client blobStore, st *localState, backoff *backupBackoff, now ti
 		}
 		backoff.recordSuccess()
 	}
+}
+
+// pausedPruneDue reports whether the paused tiers are due their hourly prune.
+func pausedPruneDue(st *localState, now time.Time) bool {
+	return shouldRun(tier{name: "paused-prune", interval: time.Hour}, st.LastPausedPrune, now)
 }
 
 func dumpDB() ([]byte, error) {
@@ -92,6 +103,10 @@ func sha256hex(data []byte) string {
 // it in state. A due tier always stores its own copy, even when the dump
 // is byte-identical to another tier's: the tiers prune independently, so
 // a tier that borrows another's object loses it at that tier's age.
+//
+// A prune that fails is logged, not returned: the dump is stored, and
+// counting it as a failed backup would back off the next dumps and keep the
+// tiers after this one from storing theirs.
 func backupTier(client blobStore, st *localState, t tier, data []byte, now time.Time) error {
 	hash := sha256hex(data)
 	key := fmt.Sprintf("%s/db/%s/%s.dump",
@@ -113,7 +128,10 @@ func backupTier(client blobStore, st *localState, t tier, data []byte, now time.
 	}
 	st.LastBackupKey[t.name] = key
 	st.LastBackupHash[t.name] = hash
-	return pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now)
+	if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil {
+		log.Printf("prune/%s: %v", t.name, err)
+	}
+	return nil
 }
 
 // backupBackoff is the in-memory back-off for the scheduled pass. The

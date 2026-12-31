@@ -47,9 +47,10 @@ func (f *fakeRunner) all() []string {
 
 func withRunner(t *testing.T, r *fakeRunner) {
 	t.Helper()
-	old := runCmd
+	old, oldNewest := runCmd, pgBackRestNewest
 	runCmd = r.run
-	t.Cleanup(func() { runCmd = old })
+	pgBackRestNewest.full, pgBackRestNewest.any = time.Time{}, time.Time{}
+	t.Cleanup(func() { runCmd, pgBackRestNewest = old, oldNewest })
 }
 
 func withCfg(t *testing.T, mutate func(*Config)) {
