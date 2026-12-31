@@ -506,16 +506,39 @@ func pgBackRestTimescaleVersion() string {
 	return strings.TrimSpace(string(out))
 }
 
-// pgBackRestBaseBackup decides whether a base backup is due: a full when
+// pgBackRestNewest holds the times the last `pgbackrest info` named, zero
+// before the first. Only the agent takes base backups, so they stay true
+// until it takes another. Used by the one running pgBackRest pass only.
+var pgBackRestNewest struct{ full, any time.Time }
+
+// pgBackRestDueKind returns the kind of base backup that is due: a full when
 // none exists or the newest full is 7 days old, otherwise an incremental
-// when the newest backup of either kind is 24 hours old. On success it
+// when the newest backup of either kind is 24 hours old, otherwise "".
+func pgBackRestDueKind(lastFull, lastAny, now time.Time) string {
+	switch {
+	case lastFull.IsZero() || now.Sub(lastFull) >= 7*24*time.Hour:
+		return "full"
+	case lastAny.IsZero() || now.Sub(lastAny) >= 24*time.Hour:
+		return "incr"
+	}
+	return ""
+}
+
+// pgBackRestBaseBackup takes a base backup when one is due. On success it
 // sets lastBackupAt["base"].
+//
+// The pass comes every minute and one `pgbackrest info` makes four list
+// calls, which B2 caps per day, so the repository is asked only when the
+// times known from the last answer say that a backup is due.
 func pgBackRestBaseBackup(st *localState, now time.Time, backoff *backupBackoff) {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
 		return
 	}
 	if backoff != nil && !backoff.allowed(now) {
+		return
+	}
+	if pgBackRestDueKind(pgBackRestNewest.full, pgBackRestNewest.any, now) == "" {
 		return
 	}
 	lastFull, lastAny, err := pgBackRestLatestBackups()
@@ -526,13 +549,9 @@ func pgBackRestBaseBackup(st *localState, now time.Time, backoff *backupBackoff)
 		}
 		return
 	}
-	kind := ""
-	switch {
-	case lastFull.IsZero() || now.Sub(lastFull) >= 7*24*time.Hour:
-		kind = "full"
-	case lastAny.IsZero() || now.Sub(lastAny) >= 24*time.Hour:
-		kind = "incr"
-	default:
+	pgBackRestNewest.full, pgBackRestNewest.any = lastFull, lastAny
+	kind := pgBackRestDueKind(lastFull, lastAny, now)
+	if kind == "" {
 		return
 	}
 	version := pgBackRestTimescaleVersion()
