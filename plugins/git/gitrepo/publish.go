@@ -3,6 +3,7 @@ package gitrepo
 import (
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -131,6 +132,14 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 	if msg == "" {
 		msg = "Merge " + branch
 	}
+	if _, err := run(r.mainDir, "update-ref", publishingRef, trunk); err != nil {
+		return PublishResult{}, err
+	}
+	defer func() {
+		if err := r.settleLocked(); err != nil {
+			log.Printf("git plugin: %v", err)
+		}
+	}()
 	if _, err := runAuthored(r.mainDir, req.AuthorName, req.AuthorEmail,
 		"merge", "--no-ff", "-m", msg, branch); err != nil {
 		files := r.conflictFilesLocked()
@@ -170,6 +179,7 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 
 // publishedLocked is publishLocked's end once origin has the merge commit sha.
 func (r *Repo) publishedLocked(req PublishRequest, trunk, sha string) PublishResult {
+	_, _ = run(r.mainDir, "update-ref", "-d", publishingRef)
 	if req.DeleteAfter {
 		id, branch := req.Worktree, r.draftPrefix+"/"+req.Worktree
 		_, _ = run(r.mainDir, "worktree", "remove", "--force", filepath.Join(r.worktreeRoot, id))
@@ -179,6 +189,31 @@ func (r *Repo) publishedLocked(req PublishRequest, trunk, sha string) PublishRes
 		r.dropMetaLocked(id, true)
 	}
 	return PublishResult{Status: PublishPublished, Commit: sha, TrunkBefore: trunk, TrunkAfter: sha}
+}
+
+// publishingRef is there while a publish has a merge in the main checkout that origin may
+// not have, and is the commit that the checkout was at before.
+const publishingRef = "refs/publishing/from"
+
+// settleLocked ends a publish that was cut off, by the end of the program for instance: the
+// main checkout goes back to where it was before the merge, unless origin has the merge.
+// Without such a publish it changes nothing, so a checkout that is not origin's for another
+// reason, a rewritten history, is left as it is. It does not ask origin: if the merge landed
+// unheard, the next pull brings it. The caller holds r.mu.
+func (r *Repo) settleLocked() error {
+	from, err := r.refShaLocked(publishingRef)
+	if err != nil || from == "" {
+		return err
+	}
+	to := from
+	if r.isAncestorLocked("HEAD", "refs/remotes/origin/"+r.defaultBranch) {
+		to = "HEAD"
+	}
+	if _, err := run(r.mainDir, "reset", "-q", "--hard", to); err != nil {
+		return fmt.Errorf("gitrepo: undo a publish that was cut off: %w", err)
+	}
+	_, err = run(r.mainDir, "update-ref", "-d", publishingRef)
+	return err
 }
 
 // endMergeLocked puts the main checkout back at its HEAD when a merge is

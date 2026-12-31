@@ -132,6 +132,10 @@ func Open(cfg Config) (*Repo, error) {
 	if err := os.MkdirAll(r.worktreeRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("gitrepo: mkdir worktrees: %w", err)
 	}
+	// Before anybody reads. A failure is not fatal either: a pull and a publish try again.
+	if err := r.settleLocked(); err != nil {
+		log.Printf("git plugin: %v", err)
+	}
 	// Bring every draft and details branch on origin back to disk. A failure
 	// (origin unreachable, one bad draft) is logged, not fatal: the plugin
 	// still serves what it has, and Restore can run again.
@@ -215,7 +219,8 @@ func (r *Repo) DefaultBranch() string { return r.defaultBranch }
 // Pull fast-forwards the main worktree from origin and reports whether the
 // default branch actually advanced. Assume many editors: this should run on a
 // timer. A non-fast-forward (someone rewrote history on the default branch)
-// returns an error rather than silently resetting.
+// returns an error rather than silently resetting. A merge that a publish left without
+// pushing it is no such case: see settleLocked.
 func (r *Repo) Pull() (changed bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -223,14 +228,14 @@ func (r *Repo) Pull() (changed bool, err error) {
 		return false, err
 	}
 	before, _ := run(r.mainDir, "rev-parse", "HEAD")
+	if err := r.settleLocked(); err != nil {
+		return false, err
+	}
 	if err := fetch(r.mainDir, "origin"); err != nil {
 		return false, fmt.Errorf("gitrepo: fetch: %w", err)
 	}
 	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
 		return false, fmt.Errorf("gitrepo: ff main: %w", err)
-	}
-	if err := r.dropUnlandedLocked(); err != nil {
-		return false, err
 	}
 	after, _ := run(r.mainDir, "rev-parse", "HEAD")
 	return strings.TrimSpace(before) != strings.TrimSpace(after), nil

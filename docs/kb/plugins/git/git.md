@@ -208,6 +208,8 @@ names the setting, and what a fetch had received so far is removed.
   same: the next pull shows such a publish. The next save of such a draft brings the draft
   to where origin has it and answers `moved` (an error without `expect_head`), and the one
   after that is saved; its details do the same, with `stale`.
+- A publish whose plugin died before the push is undone when the plugin starts again, before
+  anybody reads. The draft is still there.
 - A plugin that is told to end (Ctrl-C, SIGTERM) stops the git that runs in the same way.
 - A pull that was stopped while it wrote files can leave the clone's own checkout half
   way, and later pulls refuse. A publish puts it right, and so does `git.pull` with `reset`.
