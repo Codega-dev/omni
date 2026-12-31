@@ -130,6 +130,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, gitrepo.Stop) // also a clone, which the start waits for
 
 	if derr := declareConfig(p, cfg); derr != nil {
 		// Missing schema ini (wrong working directory, undeployed
@@ -222,7 +223,9 @@ func main() {
 	}()
 
 	log.Printf("git plugin: connecting to %s", creds.Endpoint)
-	if err := p.Run(ctx); err != nil && err != context.Canceled {
+	err = p.Run(ctx)
+	gitrepo.Stop()
+	if err != nil && err != context.Canceled {
 		log.Fatalf("git plugin: %v", err)
 	}
 }

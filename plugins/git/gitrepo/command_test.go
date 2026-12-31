@@ -26,15 +26,16 @@ func set[T any](t *testing.T, v *T, to T) {
 // command that starts it is over once it runs; no other command has a limit, so a slow
 // machine changes nothing.
 type hang struct {
-	script string
-	done   chan struct{} // closed when the script, and all it started, is gone
+	script  string
+	started chan struct{} // closed when the script hangs
+	done    chan struct{} // closed when the script, and all it started, is gone
 }
 
 // newHang makes one that first runs the shell commands of before.
 func newHang(t *testing.T, before string) *hang {
 	t.Helper()
 	dir := t.TempDir()
-	h := &hang{script: filepath.Join(dir, "hang"), done: make(chan struct{})}
+	h := &hang{script: filepath.Join(dir, "hang"), started: make(chan struct{}), done: make(chan struct{})}
 	pipe := filepath.Join(dir, "pipe")
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Fatal(err)
@@ -45,7 +46,6 @@ func newHang(t *testing.T, before string) *hang {
 	if err := os.WriteFile(h.script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	started := make(chan struct{})
 	go func() {
 		defer close(h.done)
 		f, err := os.Open(pipe) // waits for the script
@@ -53,7 +53,7 @@ func newHang(t *testing.T, before string) *hang {
 			t.Error(err)
 			return
 		}
-		close(started)
+		close(h.started)
 		_, _ = io.Copy(io.Discard, f)
 		_ = f.Close()
 	}()
@@ -64,7 +64,7 @@ func newHang(t *testing.T, before string) *hang {
 		go func() {
 			select {
 			case <-ctx.Done():
-			case <-started:
+			case <-h.started:
 				if over.CompareAndSwap(false, true) {
 					cancel()
 				}
@@ -228,4 +228,31 @@ func TestACloneThatIsStopped(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "main")); !os.IsNotExist(err) {
 		t.Errorf("a part of the clone stays: %v", err)
 	}
+}
+
+// A program that ends stops the git that runs: a clone stops at once then, and is not tried
+// again.
+func TestAProgramThatEnds(t *testing.T) {
+	h := newHang(t, "")
+	set(t, &withTimeout, func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithCancel(ctx)
+	})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-h.started
+		Stop()
+	}()
+	t.Setenv("GIT_SSH_COMMAND", h.script)
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+	dir := t.TempDir()
+	if _, err := Open(Config{URL: "ssh://example.test/wiki.git", Dir: dir}); !errors.Is(err, errStopped) {
+		t.Errorf("says %v", err)
+	}
+	h.gone(t)
+	<-stopped
+	if _, err := os.Stat(filepath.Join(dir, "main")); !os.IsNotExist(err) {
+		t.Errorf("a part of the clone stays: %v", err)
+	}
+	Stop() // with nothing to stop
 }

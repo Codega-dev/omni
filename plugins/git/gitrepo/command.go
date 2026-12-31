@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -52,10 +54,38 @@ type command struct {
 	cancel context.CancelFunc
 	limit  timeLimit
 	kill   *time.Timer // set once it was told to stop
+	ended  atomic.Bool // by Stop, and not at its limit
+	done   chan struct{}
+}
+
+// errStopped is a git command that was stopped because the program ends.
+var errStopped = errors.New("it was stopped: the program ends")
+
+// running are the git commands that run.
+var running = struct {
+	sync.Mutex
+	of map[*command]bool
+}{of: map[*command]bool{}}
+
+// Stop stops the git commands that run, as at their limit, and waits until they are gone.
+// It is for a program that was told to end: a signal from its terminal does not reach git,
+// which is in a session of its own (see ownGroup).
+func Stop() {
+	running.Lock()
+	var told []*command
+	for c := range running.of {
+		c.ended.Store(true)
+		c.cancel()
+		told = append(told, c)
+	}
+	running.Unlock()
+	for _, c := range told {
+		<-c.done
+	}
 }
 
 func gitCommand(limit timeLimit, args ...string) *command {
-	c := &command{limit: limit}
+	c := &command{limit: limit, done: make(chan struct{})}
 	c.ctx, c.cancel = withTimeout(context.Background(), limit.time)
 	c.Cmd = exec.CommandContext(c.ctx, "git", args...)
 	c.WaitDelay = stopTime
@@ -77,7 +107,12 @@ func (c *command) Run() error {
 
 // Start starts the command. After an error there is nothing to wait for.
 func (c *command) Start() error {
+	running.Lock()
 	err := c.Cmd.Start()
+	if err == nil {
+		running.of[c] = true
+	}
+	running.Unlock()
 	if err == nil {
 		return nil
 	}
@@ -94,7 +129,13 @@ func (c *command) tooLong() error {
 
 // Wait waits for a command that was started.
 func (c *command) Wait() error {
-	defer c.cancel()
+	defer func() {
+		c.cancel()
+		running.Lock()
+		delete(running.of, c)
+		running.Unlock()
+		close(c.done)
+	}()
 	err := c.Cmd.Wait()
 	if c.kill != nil {
 		c.kill.Stop()
@@ -104,6 +145,9 @@ func (c *command) Wait() error {
 		return nil
 	case c.ctx.Err() != nil:
 		killGroup(c.Cmd)
+		if c.ended.Load() {
+			return errStopped
+		}
 		return c.tooLong()
 	case errors.Is(err, exec.ErrWaitDelay):
 		// git itself is done, and well; a program that it left running, such as an ssh that

@@ -150,7 +150,7 @@ func Open(cfg Config) (*Repo, error) {
 // so the initial checkout obeys it.
 //
 // **Ensures:** on success mainDir is a complete (non-shallow) clone.
-// **On error:** both clone attempts failed, or the first took too long; mainDir is
+// **On error:** both clone attempts failed, or the first was stopped; mainDir is
 // removed.
 func cloneMain(url, mainDir, sshCommand string) error {
 	args := []string{"-c", "core.autocrlf=false"}
@@ -163,7 +163,7 @@ func cloneMain(url, mainDir, sshCommand string) error {
 		return nil
 	}
 	_ = os.RemoveAll(mainDir)
-	if errors.Is(err, errTooLong) { // a full clone takes longer still
+	if errors.Is(err, errTooLong) || errors.Is(err, errStopped) { // a full clone takes longer still
 		return fmt.Errorf("gitrepo: clone: %w", err)
 	}
 	if _, err := runFor(cloneLimit, "", append([]string{"clone"}, args...)...); err != nil {
@@ -200,7 +200,7 @@ func convertShallow(mainDir string) error {
 		return nil
 	}
 	err = fetchFor(cloneLimit, mainDir, "--unshallow", "--filter=blob:none", "origin")
-	if err != nil && !errors.Is(err, errTooLong) {
+	if err != nil && !errors.Is(err, errTooLong) && !errors.Is(err, errStopped) {
 		err = fetchFor(cloneLimit, mainDir, "--unshallow", "origin")
 	}
 	if err != nil {

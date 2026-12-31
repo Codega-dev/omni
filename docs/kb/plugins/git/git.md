@@ -205,6 +205,7 @@ names the setting, and what a fetch had received so far is removed.
   too slow for the setting: raise it. `git.status` has the error of the last pull.
 - A save or a publish that was stopped is undone, unless origin turns out to have it: then
   it counts.
+- A plugin that is told to end (Ctrl-C, SIGTERM) stops the git that runs in the same way.
 - A pull that was stopped while it wrote files can leave the clone's own checkout half
   way, and later pulls refuse. A publish puts it right, and so does `git.pull` with `reset`.
 
