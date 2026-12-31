@@ -17,6 +17,10 @@ const (
 	defaultEndpoint     = "http://localhost:8080/query"
 	defaultRepoDir      = "./.garnish-git"
 	defaultPullInterval = 5 * time.Minute
+	// Everybody else waits while a git command runs, but nobody for a clone: until it is
+	// there nothing can be asked of the repository.
+	defaultCommandTimeout = 2 * time.Minute
+	defaultCloneTimeout   = 30 * time.Minute
 )
 
 // gitConfigProd is the RPM-installed file. gitOverlayPaths are the
@@ -75,6 +79,10 @@ type Config struct {
 	SSHKey       string
 	DraftPrefix  string
 	PullInterval time.Duration
+	// CommandTimeout and CloneTimeout stop a git command that takes longer: see
+	// gitrepo.SetLimits.
+	CommandTimeout time.Duration
+	CloneTimeout   time.Duration
 	// GroupID is GIT_GROUP_ID, the first repository's group, and Repositories
 	// the others, GIT_REPOSITORIES, which RepositoriesList has as written.
 	GroupID          string
@@ -107,13 +115,20 @@ func loadGitConfigFrom(values map[string]string) (Config, string) {
 	if repoDir == "" {
 		repoDir = defaultRepoDir
 	}
-	interval := defaultPullInterval
-	if raw := get("GIT_PULL_INTERVAL"); raw != "" {
+	interval, commandTimeout, cloneTimeout := defaultPullInterval, defaultCommandTimeout, defaultCloneTimeout
+	for _, s := range []struct {
+		key string
+		d   *time.Duration
+	}{{"GIT_PULL_INTERVAL", &interval}, {"GIT_COMMAND_TIMEOUT", &commandTimeout}, {"GIT_CLONE_TIMEOUT", &cloneTimeout}} {
+		raw := get(s.key)
+		if raw == "" {
+			continue
+		}
 		d, err := time.ParseDuration(raw)
 		if err != nil || d <= 0 {
-			return Config{Endpoint: endpoint}, "GIT_PULL_INTERVAL must be a positive Go duration (e.g. 5m)"
+			return Config{Endpoint: endpoint}, s.key + " must be a positive Go duration (e.g. 5m)"
 		}
-		interval = d
+		*s.d = d
 	}
 	if get("GIT_REPO_URL") == "" {
 		return Config{Endpoint: endpoint}, "GIT_REPO_URL is required"
@@ -134,6 +149,9 @@ func loadGitConfigFrom(values map[string]string) (Config, string) {
 		SSHKey:       get("GIT_SSH_KEY"),
 		DraftPrefix:  get("GIT_DRAFT_PREFIX"),
 		PullInterval: interval,
+
+		CommandTimeout: commandTimeout,
+		CloneTimeout:   cloneTimeout,
 	}, ""
 }
 
@@ -192,6 +210,9 @@ func declareValues(cfg Config) map[string]any {
 		"GIT_PULL_INTERVAL": cfg.PullInterval.String(),
 		"GIT_GROUP_ID":      cfg.GroupID,
 		"GIT_REPOSITORIES":  cfg.RepositoriesList,
+
+		"GIT_COMMAND_TIMEOUT": cfg.CommandTimeout.String(),
+		"GIT_CLONE_TIMEOUT":   cfg.CloneTimeout.String(),
 	}
 }
 

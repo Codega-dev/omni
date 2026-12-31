@@ -259,7 +259,7 @@ func (r *Repo) Merge(id string, deleteAfter bool, authorName, authorEmail string
 // origin's default branch; if it cannot fast-forward it resets the checkout
 // to origin's branch (see publishLocked's invariant). The caller holds r.mu.
 func (r *Repo) syncMainLocked() error {
-	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+	if err := fetch(r.mainDir, "origin"); err != nil {
 		return fmt.Errorf("gitrepo: fetch: %w", err)
 	}
 	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {

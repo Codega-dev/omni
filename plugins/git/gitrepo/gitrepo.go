@@ -14,10 +14,10 @@ package gitrepo
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -144,18 +144,23 @@ func Open(cfg Config) (*Repo, error) {
 // so the initial checkout obeys it.
 //
 // **Ensures:** on success mainDir is a complete (non-shallow) clone.
-// **On error:** both clone attempts failed; mainDir is removed.
+// **On error:** both clone attempts failed, or the first took too long; mainDir is
+// removed.
 func cloneMain(url, mainDir, sshCommand string) error {
 	args := []string{"-c", "core.autocrlf=false"}
 	if sshCommand != "" {
 		args = append(args, "-c", "core.sshCommand="+sshCommand)
 	}
 	args = append(args, url, mainDir)
-	if _, err := run("", append([]string{"clone", "--filter=blob:none"}, args...)...); err == nil {
+	_, err := runFor(cloneLimit, "", append([]string{"clone", "--filter=blob:none"}, args...)...)
+	if err == nil {
 		return nil
 	}
 	_ = os.RemoveAll(mainDir)
-	if _, err := run("", append([]string{"clone"}, args...)...); err != nil {
+	if errors.Is(err, errTooLong) { // a full clone takes longer still
+		return fmt.Errorf("gitrepo: clone: %w", err)
+	}
+	if _, err := runFor(cloneLimit, "", append([]string{"clone"}, args...)...); err != nil {
 		_ = os.RemoveAll(mainDir)
 		return fmt.Errorf("gitrepo: clone: %w", err)
 	}
@@ -188,10 +193,11 @@ func convertShallow(mainDir string) error {
 	if err != nil || strings.TrimSpace(out) != "true" {
 		return nil
 	}
-	if _, err := run(mainDir, "fetch", "--unshallow", "--filter=blob:none", "origin"); err == nil {
-		return nil
+	err = fetchFor(cloneLimit, mainDir, "--unshallow", "--filter=blob:none", "origin")
+	if err != nil && !errors.Is(err, errTooLong) {
+		err = fetchFor(cloneLimit, mainDir, "--unshallow", "origin")
 	}
-	if _, err := run(mainDir, "fetch", "--unshallow", "origin"); err != nil {
+	if err != nil {
 		return fmt.Errorf("gitrepo: convert shallow clone: %w", err)
 	}
 	return nil
@@ -211,7 +217,7 @@ func (r *Repo) Pull() (changed bool, err error) {
 		return false, err
 	}
 	before, _ := run(r.mainDir, "rev-parse", "HEAD")
-	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+	if err := fetch(r.mainDir, "origin"); err != nil {
 		return false, fmt.Errorf("gitrepo: fetch: %w", err)
 	}
 	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
@@ -232,18 +238,21 @@ func (r *Repo) dirFor(worktree string) string {
 
 // run executes `git [-C dir] args...` and returns trimmed stdout. On a
 // non-zero exit the error carries the combined output so callers can
-// surface git's own message.
-func run(dir string, args ...string) (string, error) {
+// surface git's own message. As every git command here it has a limit.
+func run(dir string, args ...string) (string, error) { return runFor(commandLimit, dir, args...) }
+
+// runFor is run with another limit.
+func runFor(limit timeLimit, dir string, args ...string) (string, error) {
 	full := args
 	if dir != "" {
 		full = append([]string{"-C", dir}, args...)
 	}
-	cmd := exec.Command("git", full...)
+	cmd := gitCommand(limit, full...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("git %s: %v: %s",
+		return out.String(), fmt.Errorf("git %s: %w: %s",
 			strings.Join(redactArgs(args), " "), err, RedactURL(strings.TrimSpace(errb.String())))
 	}
 	return out.String(), nil
@@ -267,12 +276,12 @@ func runAuthored(dir, name, email string, args ...string) (string, error) {
 		"-c", "user.name=" + name,
 		"-c", "user.email=" + email,
 		"-c", "merge.directoryRenames=false"}
-	cmd := exec.Command("git", append(pre, args...)...)
+	cmd := gitCommand(commandLimit, append(pre, args...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("git %s: %v: %s",
+		return out.String(), fmt.Errorf("git %s: %w: %s",
 			strings.Join(redactArgs(args), " "), err, RedactURL(strings.TrimSpace(errb.String())))
 	}
 	return out.String(), nil

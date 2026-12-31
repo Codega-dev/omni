@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -155,8 +156,8 @@ func runPaths(dir string, paths []string, args ...string) (failed int, err error
 		return 0, err
 	}
 	full = append(full, "--pathspec-from-file=-", "--pathspec-file-nul")
-	if _, err := runInput(dir, strings.Join(paths, "\x00"), full...); err == nil {
-		return 0, nil
+	if _, err := runInput(dir, strings.Join(paths, "\x00"), full...); err == nil || errors.Is(err, errTooLong) {
+		return 0, err
 	}
 	mid := len(paths) / 2
 	if failed, err := runPaths(dir, paths[:mid], args...); err != nil {

@@ -43,7 +43,7 @@ func (r *Repo) Contains(commit string) (ContainsResult, error) {
 	if err != nil || res.Status == ContainsYes {
 		return res, err
 	}
-	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+	if err := fetch(r.mainDir, "origin"); err != nil {
 		return ContainsResult{}, fmt.Errorf("gitrepo: fetch: %w", err)
 	}
 	return r.containsLocked(commit, "refs/remotes/origin/"+r.defaultBranch)

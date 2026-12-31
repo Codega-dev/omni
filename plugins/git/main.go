@@ -150,6 +150,7 @@ func main() {
 		}
 		return
 	}
+	gitrepo.SetLimits(cfg.CommandTimeout, cfg.CloneTimeout)
 	files := pluginFileStore{p: p}
 	repos := newRepositories(cfg, p.Client.CallerMayInvoke)
 	// The first repository is the plugin's reason to run: without it a restart

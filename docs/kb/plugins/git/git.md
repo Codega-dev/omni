@@ -190,6 +190,30 @@ Conflicts fail rather than resolve. Drafts are public — no per-user scoping
 yet (identity is still recorded as commit author). No garbage collection of
 stale worktrees yet.
 
+## A git command that hangs
+
+The plugin runs one git command at a time for a repository, so one that hangs, on an
+origin that stopped answering for instance, would hold up everybody. `GIT_COMMAND_TIMEOUT`
+(2 minutes) is how long one may take, and `GIT_CLONE_TIMEOUT` (30 minutes) how long the
+first clone may. After that git is told to stop, together with the ssh or https helper it
+started, and killed if it does not within 5 seconds. The call fails with an error that
+names the setting, and what a fetch had received so far is removed.
+
+- git and ssh never ask a question: where one needs a password or a passphrase, the call
+  fails at once. Use a deploy key without a passphrase, an ssh agent or a credential helper.
+- A pull is tried again at the next interval. Where every one is stopped, the origin is
+  too slow for the setting: raise it. `git.status` has the error of the last pull.
+- A save or a publish that was stopped is undone, unless origin turns out to have it: then
+  it counts.
+- A pull that was stopped while it wrote files can leave the clone's own checkout half
+  way, and later pulls refuse. A publish puts it right, and so does `git.pull` with `reset`.
+
+A git that is told to stop takes its lock files with it. One that dies with the machine, or
+for want of memory, can leave a `*.lock` file, and then every command that needs it
+fails with git's own message, which names the file. Remove it once no git runs in the
+repository directory. The plugin does not: it cannot tell whether somebody else's git holds
+the lock.
+
 ## Several repositories
 
 `GIT_REPO_URL` is the first repository. `GIT_REPOSITORIES` lists others, as a JSON

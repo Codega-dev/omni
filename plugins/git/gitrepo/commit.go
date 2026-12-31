@@ -436,7 +436,7 @@ func (r *Repo) checkMergeTrunkLocked(sha, id, head string) (CommitResult, bool) 
 	if onTrunk() {
 		return CommitResult{}, true
 	}
-	_, _ = run(r.mainDir, "fetch", "origin") // best effort: trunk may be ahead of this clone
+	_ = fetch(r.mainDir, "origin") // best effort: trunk may be ahead of this clone
 	if onTrunk() {
 		return CommitResult{}, true
 	}

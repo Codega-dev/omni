@@ -216,6 +216,8 @@ Keys:
 | `GIT_REPO_DIR` | no | `./.garnish-git` | local clone + worktree root |
 | `GIT_DRAFT_PREFIX` | no | `garnish-draft` | origin branch prefix for drafts |
 | `GIT_PULL_INTERVAL` | no | `5m` | fast-forward pull cadence |
+| `GIT_COMMAND_TIMEOUT` | no | `2m` | a git command that takes longer is stopped |
+| `GIT_CLONE_TIMEOUT` | no | `30m` | the same for the first clone |
 
 **Origin credentials** (push access for drafts/merges): prefer an **SSH
 deploy key** — an SSH `GIT_REPO_URL` (`git@host:org/repo.git`) plus

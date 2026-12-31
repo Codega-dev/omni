@@ -34,7 +34,7 @@ func (r *Repo) Restore() error {
 // restoreLocked is Restore with r.mu held.
 func (r *Repo) restoreLocked() error {
 	p, mp := r.draftPrefix, r.draftPrefix+"-meta"
-	if _, err := run(r.mainDir, "fetch", "-q", "--prune", "origin",
+	if err := fetch(r.mainDir, "-q", "--prune", "origin",
 		"+refs/heads/"+p+"/*:refs/remotes/origin/"+p+"/*",
 		"+refs/heads/"+mp+"/*:refs/remotes/origin/"+mp+"/*"); err != nil {
 		return fmt.Errorf("gitrepo: restore: fetch drafts: %w", err)

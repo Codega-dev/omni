@@ -73,12 +73,14 @@ type PublishResult struct {
 //     different one answers "trunk_moved" with nothing done.
 //   - A conflict answers "conflict" with three versions per file, the merge
 //     aborted and main clean; the draft is kept.
-//   - "published" only after the push landed; DeleteAfter then removes the
+//   - "published" only after the push landed, also when origin has it although the
+//     push failed, as one that was stopped may; DeleteAfter then removes the
 //     draft, its worktree, its details branch and both origin branches.
 //
 // **On error:** an unknown draft, a failed fetch, a merge failing for a reason
 // other than content conflicts, or a push failure (main is reset to origin,
-// the draft and its details are kept, nothing landed).
+// the draft and its details are kept; nothing landed, or the error says that origin could
+// not be asked).
 func (r *Repo) Publish(req PublishRequest) (PublishResult, error) {
 	if req.ExpectHead == "" {
 		return PublishResult{}, fmt.Errorf("gitrepo: publish needs expect_head")
@@ -147,20 +149,32 @@ func (r *Repo) publishLocked(req PublishRequest) (PublishResult, error) {
 	if _, err := run(r.mainDir, "push", "origin", r.defaultBranch); err != nil {
 		// Undo the local merge so main matches origin again. Refresh the
 		// remote-tracking ref first (best effort): the push may have lost a race.
-		_, _ = run(r.mainDir, "fetch", "origin")
+		ferr := fetch(r.mainDir, "origin")
+		if r.isAncestorLocked(sha, "refs/remotes/origin/"+r.defaultBranch) {
+			return r.publishedLocked(req, trunk, sha), nil // it landed, and only the answer did not come
+		}
 		if _, rerr := run(r.mainDir, "reset", "--hard", "origin/"+r.defaultBranch); rerr != nil {
 			return PublishResult{}, fmt.Errorf("gitrepo: publish did not land: push %s: %v; reset main failed: %w", r.defaultBranch, err, rerr)
 		}
+		if ferr != nil {
+			return PublishResult{}, fmt.Errorf("gitrepo: origin did not say whether the publish landed (draft %q kept; the next pull shows it): push %s: %w", id, r.defaultBranch, err)
+		}
 		return PublishResult{}, fmt.Errorf("gitrepo: publish did not land (draft %q kept, main reset to origin): push %s: %w", id, r.defaultBranch, err)
 	}
+	return r.publishedLocked(req, trunk, sha), nil
+}
+
+// publishedLocked is publishLocked's end once origin has the merge commit sha.
+func (r *Repo) publishedLocked(req PublishRequest, trunk, sha string) PublishResult {
 	if req.DeleteAfter {
+		id, branch := req.Worktree, r.draftPrefix+"/"+req.Worktree
 		_, _ = run(r.mainDir, "worktree", "remove", "--force", filepath.Join(r.worktreeRoot, id))
 		_, _ = run(r.mainDir, "branch", "-D", branch)
 		_, _ = run(r.mainDir, "push", "origin", "--delete", branch)
 		// The draft is published: its details (comments, assignee) go with it.
 		r.dropMetaLocked(id, true)
 	}
-	return PublishResult{Status: PublishPublished, Commit: sha, TrunkBefore: trunk, TrunkAfter: sha}, nil
+	return PublishResult{Status: PublishPublished, Commit: sha, TrunkBefore: trunk, TrunkAfter: sha}
 }
 
 // endMergeLocked puts the main checkout back at its HEAD when a merge is
