@@ -227,7 +227,8 @@ func (v dataSrc) Capabilities() []backend.Capability {
 }
 
 func TestDataRead(t *testing.T) {
-	s, r := wtServer(t, map[string]string{"guides/a.md": page("A", "x"), "guides/x.json": "{}", ".x.json": "{}", "guides/b.md": page("B", "x")})
+	s, r := wtServer(t, map[string]string{"guides/a.md": page("A", "x"), "guides/x.json": "{}", ".x.json": "{}", "guides/b.md": page("B", "x"),
+		"guides/Plan of the quay.pdf": "%PDF", "guides/run.sh": "#!", "pdf/old.pdf": "%PDF"})
 	git := &fakeImageGit{exportID: "f-1"}
 	s.src, s.files = dataSrc{r.at(""), git}, &fakeFiles{}
 	call := func(req obj) (out map[string]any) {
@@ -245,8 +246,15 @@ func TestDataRead(t *testing.T) {
 	if e := git.exports[0]; e.path != "guides/x.json" || e.groupID != "g1" || e.worktree != "" {
 		t.Errorf("export: %+v", e)
 	}
+	for _, req := range []obj{{"path": "guides/Plan of the quay.pdf"}, {"link": "Plan%20of%20the%20quay.pdf", "from": "guides/a.md"},
+		{"link": "/guides/Plan of the quay.pdf#page=2"}} {
+		if got := call(req); got["path"] != "guides/Plan of the quay.pdf" || got["name"] != "Plan of the quay.pdf" || got["url"] == nil {
+			t.Errorf("%v: %v", req, got)
+		}
+	}
 	n := len(git.exports)
-	for _, req := range []obj{{}, {"path": "guides/a.md"}, {"path": ".x.json"}, {"path": "../x.json"}, {"path": "guides/x.png"}, {"link": "/guides/b"},
+	for _, req := range []obj{{}, {"path": "guides/a.md"}, {"path": ".x.json"}, {"path": "../x.json"}, {"path": "guides/run.sh"}, {"link": "/guides/b"},
+		{"link": "/guides/run.sh"}, {"link": "/pdf/old.pdf"}, {"path": "pdf/old.pdf"}, {"path": "static/x.png"}, {"link": "/guides/none.pdf"},
 		{"link": "/.x.json"}, {"path": "guides/x.json", "link": "x.json"}} {
 		if err := callHandlerErr(t, asCaller(s.dataRead), req); err == nil {
 			t.Errorf("%v was answered", req)

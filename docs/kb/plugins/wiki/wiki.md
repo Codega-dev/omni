@@ -530,8 +530,8 @@ plugin for storage, with the server authenticating the hop.
 - `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
   page, already? }`: the caller takes back their own signature.
 - `wiki.data.read { path | link, from?, draft? }` — `{ path, name, file_id, url,
-  expires_at }` or `{ path, missing: true }`: a short link to a [data file](#data-files),
-  from the default branch or the draft named by `draft`, for a reader who follows a link
+  expires_at }` or `{ path, missing: true }`: a short link to a [data file or an
+  attachment](#data-files), from the default branch or the draft named by `draft`, for a reader who follows a link
   to it. `link` and `from` are resolved as `wiki.page` resolves them. A GET of `url`, with
   no credential, answers the bytes until `expires_at`. Any other kind of file is refused.
   Requires the git backend. Every wiki role may call it.
@@ -650,6 +650,13 @@ check covers it.
   with a dot, or in `static`, `pdf` or `_drafts` at the root, is refused and not listed:
   those are the repository's. A file over 1 MiB is not saved or opened as text, and one
   that is not UTF-8 is not opened; both can be downloaded.
+
+A page can also link to a file that is no text, an **attachment**: `.pdf`, `.doc`,
+`.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp`, `.rtf`, `.png`, `.jpg`,
+`.jpeg`, `.gif`, `.webp`, `.bmp`, `.svg`, `.mp3`, `.mp4` or `.zip`, in the same places as a data
+file. `wiki.data.read` answers a link to download it, and that is all: it is in no listing
+and is not opened, saved or moved. Files of any other kind are not given out, so a
+repository that holds more than its wiki shows readers no more than that.
 
 The roles are those of pages: who may read pages reads and downloads data files, and who
 may save pages saves them.

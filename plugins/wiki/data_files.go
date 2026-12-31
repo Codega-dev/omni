@@ -36,15 +36,45 @@ func isDataFile(p string) bool {
 	return false
 }
 
+// isAttachment reports whether p has the extension of a file that a page can link to and
+// that is no text: a document, a picture, a recording, an archive. Such a file is only
+// downloaded. The list is closed, so that a repository that keeps its pages beside other
+// things gives its readers none of those.
+func isAttachment(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
+		".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".mp3", ".mp4", ".zip":
+		return true
+	}
+	return false
+}
+
 // checkDataPath refuses a path that no data file of the wiki can have.
 //
-// **Ensures:** nil means p is clean and relative, has a data file's extension, has no
-// file or folder whose name starts with a dot (a repository's own settings), and is
-// in none of the repository's folders beside the pages.
+// **Ensures:** nil means p has a data file's extension and passes checkBesidePages.
 func checkDataPath(p string) error {
 	if !isDataFile(p) {
 		return fmt.Errorf("wiki: %q is not a data file (.json, .yaml, .yml, .csv or .txt)", p)
 	}
+	return checkBesidePages(p)
+}
+
+// checkDownloadPath refuses a path that is neither a data file's nor an attachment's.
+//
+// **Ensures:** nil means p has the extension of one and passes checkBesidePages.
+func checkDownloadPath(p string) error {
+	if !isDataFile(p) && !isAttachment(p) {
+		return fmt.Errorf("wiki: %q is not a kind of file that the wiki gives out", p)
+	}
+	return checkBesidePages(p)
+}
+
+// checkBesidePages refuses a file that is not among the wiki's pages.
+//
+// **Ensures:** nil means p is clean and relative, has no file or folder whose name
+// starts with a dot (a repository's own settings), and is in none of the repository's
+// folders beside the pages.
+func checkBesidePages(p string) error {
 	if err := checkRelPath(p); err != nil {
 		return err
 	}
@@ -148,15 +178,15 @@ func isDataLink(link string) bool {
 	return isDataFile(strings.TrimSpace(link))
 }
 
-// linkedData is linkedPage for a link written to a data file, which the page set does
-// not hold.
+// linkedData is linkedPage for a link written to a data file or an attachment, which the
+// page set does not hold.
 func (s *server) linkedData(ctx context.Context, draft, from, link string) (string, error) {
 	snap, err := s.filesAt(ctx, draft)
 	if err != nil {
 		return "", err
 	}
 	has := func(p string) bool {
-		return snap.Files()[p] != "" && (strings.HasSuffix(p, ".md") || checkDataPath(p) == nil)
+		return snap.Files()[p] != "" && (strings.HasSuffix(p, ".md") || checkDownloadPath(p) == nil)
 	}
 	file, _ := validate.ResolveLink(languagesOf(s.scope), has, from, strings.TrimSpace(link))
 	if file == "" {
@@ -277,16 +307,17 @@ func addFinding(res *validate.Result, p string, f validate.Finding) {
 	}
 }
 
-// dataRead is wiki.data.read: a short link to a data file, published or in a draft, for
-// somebody who follows a link to it and wants the file.
+// dataRead is wiki.data.read: a short link to a data file or an attachment, published or
+// in a draft, for somebody who follows a link to it and wants the file.
 //
 // Request: { path | link, from?, draft? }. A link is resolved as wiki.page resolves one.
 // Answer: { path, name, file_id, url, expires_at }, or { path, missing: true }. A GET of
 // url answers the bytes until expires_at, to whoever sends it and with no grant on
 // Files, as wiki.image.read's does.
 //
-// **invariant:** only a path checkDataPath accepts is exported, so who may invoke this
-// handler reaches the data files and nothing else of the repository or of Files.
+// **invariant:** only a path checkDownloadPath accepts is exported, so who may invoke this
+// handler reaches the data files and attachments beside the pages, and nothing else of the
+// repository or of Files.
 //
 // **Requires:** the git backend; an identity naming at least one group.
 func (s *server) dataRead(ctx context.Context, body []byte) ([]byte, error) {
@@ -304,12 +335,17 @@ func (s *server) dataRead(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, errors.New("wiki: send exactly one of path and link")
 	}
 	if file == "" {
+		if from := strings.TrimSpace(req.From); from != "" {
+			if err := checkRelPath(from); err != nil {
+				return nil, err
+			}
+		}
 		var err error
-		if file, _, err = s.linkedPage(ctx, draft, req.From, req.Link); err != nil {
+		if file, err = s.linkedData(ctx, draft, strings.TrimSpace(req.From), req.Link); err != nil {
 			return nil, err
 		}
 	}
-	if err := checkDataPath(file); err != nil {
+	if err := checkDownloadPath(file); err != nil {
 		return nil, err
 	}
 	blobs, err := s.blobs()
