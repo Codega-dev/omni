@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -90,5 +92,39 @@ func TestWindow_Time(t *testing.T) {
 		if got := (Window{Zone: c.zone}).Time(at).Format("2006-01-02 15:04"); got != c.want {
 			t.Errorf("%s in %q: %s, want %s", c.at, c.zone, got, c.want)
 		}
+	}
+}
+
+func TestZoneCache(t *testing.T) {
+	var c zoneCache
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for _, name := range []string{"Europe/Paris", "Asia/Kathmandu", "Nowhere/Town", "../zone", ""} {
+				c.get(name)
+			}
+		})
+	}
+	wg.Wait()
+	first := c.get("Europe/Paris")
+	if again := c.get("Europe/Paris"); first.String() != "Europe/Paris" || again != first {
+		t.Errorf("Paris is %v and then %v", first, again)
+	}
+	if len(c.of) != 3 {
+		t.Errorf("keeps %v", c.of)
+	}
+	for i := range maxZones {
+		c.of[strconv.Itoa(i)] = time.UTC
+	}
+	kept := len(c.of)
+	if at := c.get("Asia/Tokyo"); at.String() != "Asia/Tokyo" || len(c.of) != kept {
+		t.Errorf("one too many is %v; keeps %d, had %d", at, len(c.of), kept)
+	}
+}
+
+func BenchmarkWindow_Time(b *testing.B) {
+	at, w := time.Now(), Window{Zone: "Europe/Paris"}
+	for b.Loop() {
+		w.Time(at)
 	}
 }

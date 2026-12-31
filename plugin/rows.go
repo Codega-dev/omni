@@ -1,6 +1,9 @@
 package plugin
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 // The rows of a list in a served page. A page's Bindings name the handler that fills a
 // list (docs/kb/plugins/views.md); it is asked for a window at a time and answers rows
@@ -25,11 +28,47 @@ type Window struct {
 // would be, is nobody's who asks. A program that uses it imports time/tzdata, since its host
 // may have no zones.
 func (w Window) Time(t time.Time) time.Time {
-	at, err := time.LoadLocation(w.Zone)
-	if err != nil || at == time.Local {
+	return t.In(zones.get(w.Zone))
+}
+
+// zoneCache keeps the time zones that were asked for: the time package reads one from its
+// file at each request, and a list asks for every row. The zero value is ready.
+type zoneCache struct {
+	mu sync.RWMutex
+	of map[string]*time.Location
+}
+
+// maxZones is more than there are. The names come from whoever asks, and a host whose files
+// have no upper and lower case knows a zone by many.
+const maxZones = 1000
+
+var zones zoneCache
+
+// get is the zone called name, or UTC as Window.Time says. A name that is no zone, or one
+// too many, is not kept.
+func (c *zoneCache) get(name string) *time.Location {
+	c.mu.RLock()
+	at := c.of[name]
+	c.mu.RUnlock()
+	if at != nil {
+		return at
+	}
+	at, err := time.LoadLocation(name)
+	if err != nil {
+		return time.UTC
+	}
+	if at == time.Local {
 		at = time.UTC
 	}
-	return t.In(at)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.of == nil {
+		c.of = map[string]*time.Location{}
+	}
+	if len(c.of) < maxZones {
+		c.of[name] = at
+	}
+	return at
 }
 
 // Rows is the answer for a window. A handler embeds it beside other fields, which the
