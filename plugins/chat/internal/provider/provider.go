@@ -253,7 +253,7 @@ func Send(ctx context.Context, client *http.Client, cfg Config, body []byte, ses
 			return nil, refused
 		}
 		wait, again := retryWait(attempt, resp.Header.Get("Retry-After"), time.Now())
-		if !again {
+		if end, ends := ctx.Deadline(); !again || ends && time.Until(end) <= wait {
 			return nil, refused
 		}
 		if err := sleep(ctx, wait); err != nil {

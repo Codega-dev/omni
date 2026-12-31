@@ -80,6 +80,17 @@ type stopWhenRead struct {
 
 func (b stopWhenRead) Close() error { defer b.stop(); return b.ReadCloser.Close() }
 
+// A turn whose time is over before it could ask again fails with what the server said.
+func TestChat_ATurnWithoutTimeToWait(t *testing.T) {
+	p, asked := busyServer(t, 429, 9, "20")
+	ctx, stop := context.WithTimeout(context.Background(), 19*time.Second)
+	defer stop()
+	_, err := p.Chat(ctx, "m", []Message{{Role: "user", Content: "good day"}}, nil, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "429") || ctx.Err() != nil || *asked != 1 {
+		t.Errorf("says %v, asked %d times, the turn: %v", err, *asked, ctx.Err())
+	}
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

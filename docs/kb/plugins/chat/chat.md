@@ -19,8 +19,8 @@ the row `stopped` with the text so far.
 A server that is busy (429, 502, 503 or 504, before anything of the
 answer streamed) is asked again, up to four times in all. The wait is what
 its `Retry-After` header names, or half a second that doubles each time.
-One that asks for more than 30 seconds is not asked again, and the turn
-fails with what it said. A completion without a saved conversation is passed on
+One that asks for more than 30 seconds, or for longer than the turn may
+still take, is not asked again, and the turn fails with what it said. A completion without a saved conversation is passed on
 as it is, status included: its client decides.
 
 A plugin calls omni as itself and bypasses `@personal`. Every handler
