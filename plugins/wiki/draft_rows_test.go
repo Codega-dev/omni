@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -175,5 +177,32 @@ func TestDraftCards(t *testing.T) {
 		if !known[m[1]] {
 			t.Errorf("the page wants %q, which no answer has", m[1])
 		}
+	}
+}
+
+// A deck of slides is a page: it goes by its title and can be opened; other files cannot.
+func TestDraftChanges_NameADeckByItsTitle(t *testing.T) {
+	s, r := wtServer(t, map[string]string{"home.md": page("Home", "Hi.")})
+	r.newDraft("d1", "ana@example.com", map[string]*string{
+		"tour.ss": str("---\ntitle: Tour of the yard\n---\n\n# One\n"), "tides.md": str(page("Tides", "x")), "levels.csv": str("a\n"),
+	})
+	var got struct {
+		Rows []struct {
+			Label  string `json:"label"`
+			Record struct {
+				Path string `json:"path"`
+				Page bool   `json:"page"`
+			} `json:"record"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(callHandler(t, s.draftDetails, obj{"rows": "changes", "draft": "d1"}), &got); err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{}
+	for _, r := range got.Rows {
+		rows[r.Record.Path] = fmt.Sprintf("%s %v", r.Label, r.Record.Page)
+	}
+	if want := map[string]string{"tour.ss": "Tour of the yard true", "tides.md": "Tides true", "levels.csv": "levels.csv false"}; !maps.Equal(rows, want) {
+		t.Errorf("rows %v, want %v", rows, want)
 	}
 }

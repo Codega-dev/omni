@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -163,7 +163,7 @@ func (s *server) titled(ctx context.Context, draft string) func(file string) str
 		return func(file string) string { return file }
 	}
 	return func(file string) string {
-		if _, there := snap.Files()[file]; !there || path.Ext(file) != ".md" {
+		if _, there := snap.Files()[file]; !there || !wikitree.IsPage(file) {
 			return file
 		}
 		return s.titleOf(ctx, snap, file)
@@ -198,7 +198,7 @@ func changeRows(draft string, changes []changeOut, title func(string) string, w 
 		}
 		out.Rows.Rows[i] = plugin.Row{Key: c.Path, Label: title(c.Path), Detail: as[0] + " · " + c.Path, Icon: as[1], Record: map[string]any{
 			"draft": draft, "path": c.Path, "status": c.Status, "version": c.Version, "before": c.OldVersion,
-			"title": title(c.Path), "page": c.Status != "D" && path.Ext(c.Path) == ".md", "undo": undo && c.Status != "D", "back": undo && c.Status == "D",
+			"title": title(c.Path), "page": c.Status != "D" && wikitree.IsPage(c.Path), "undo": undo && c.Status != "D", "back": undo && c.Status == "D",
 		}}
 		if front != nil && max(w.Offset, 0)+i == first {
 			out.Rows.Rows[i].Selected = true
