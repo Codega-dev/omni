@@ -56,6 +56,11 @@ func (search *Search) Build() {
 	wiki_search_how.SetLayout(layout.NewWrapLayout(theme.Active().Tokens.Space(theme.GapUnitDefault), theme.Active().Tokens.Space(theme.GapUnitTight)))
 	wiki_search_how.SetStyle(&render.Style{Padding: render.Box{Left: theme.Active().Tokens.Space(theme.InsetUnitLg), Right: theme.Active().Tokens.Space(theme.InsetUnitLg), Bottom: theme.Active().Tokens.Space(theme.InsetUnitMd)}})
 	wiki_search_how.SetStretch(1, 0)
+	wiki_search_repos := inputs.NewContainer("wiki-search-repos")
+	catalog.ApplyVariant(wiki_search_repos, "Container", "Plain")
+	wiki_search_repos.SetVisible(false)
+	wiki_search_repos.SetLayout(layout.NewVerticalLayout(0))
+	wiki_search_how.AddChild(wiki_search_repos)
 	wiki_search_smart := inputs.NewChip("wiki-search-smart", "By meaning")
 	catalog.ApplyVariant(wiki_search_smart, "Chip", "Filter")
 	wiki_search_smart.SetTooltip("Finds what you mean, in other words too")
@@ -274,7 +279,10 @@ func (search *Search) more()             {}
 // row with query, smart, word, title and in, and hears of each search that a person makes
 // (searched), for the address and for next time. wiki.search.query makes a card for each
 // way that is on, and the hits in it; the card with the answer is one of a list that is
-// empty where no model writes. answers opens the host's list of questions.
+// empty where no model writes. answers opens the host's list of questions. In a wiki of
+// several repositories the host can put the choice of the one to search in the slot
+// repositories, and says with repositories in its row that it does: without it the slot
+// takes no room.
 const SearchBindings = `{
   "Title": "Search",
   "Lists": [
@@ -329,6 +337,7 @@ const SearchBindings = `{
     },
     {"Target": "wiki-hit-places", "Card": "wiki-place", "Column": "places", "First": 3, "More": 1000}
   ],
+  "Slots": [{"Target": "wiki-search-repos", "Name": "repositories"}],
   "Records": [
     {
       "Target": "search-root",
@@ -337,7 +346,8 @@ const SearchBindings = `{
         {"Target": "wiki-search-smart", "Column": "smart", "Property": "Checked"},
         {"Target": "wiki-search-word", "Column": "word", "Property": "Checked"},
         {"Target": "wiki-search-title", "Column": "title", "Property": "Checked"},
-        {"Target": "wiki-search-scope", "Column": "in", "Property": "Values"}
+        {"Target": "wiki-search-scope", "Column": "in", "Property": "Values"},
+        {"Target": "wiki-search-repos", "Column": "repositories", "Property": "Visible"}
       ]
     },
     {

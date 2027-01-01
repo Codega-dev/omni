@@ -1660,6 +1660,9 @@ answer is written, and a window of what one way found, and `wiki.search.answer {
 the answer with its places. For a caller who may use `wiki.search.feedback` it also notes a
 question that the pages do not answer, and only they are offered to report the results. The
 button for `answers` is there for who may have [a list of questions](#the-list-of-questions).
+A wiki of several repositories is searched one at a time. A host that lets the person choose
+which fills the slot `repositories`, before the ways to search, and has `repositories` true in
+its row. Without that the slot takes no room.
 
 ### The list of questions
 
