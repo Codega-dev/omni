@@ -102,25 +102,28 @@ func loadGitConfigFrom(values map[string]string) (Config, string) {
 	if repoDir == "" {
 		repoDir = defaultRepoDir
 	}
-	interval := defaultPullInterval
-	if raw := get("GIT_PULL_INTERVAL"); raw != "" {
-		d, err := time.ParseDuration(raw)
-		if err != nil || d <= 0 {
-			return Config{Endpoint: endpoint}, "GIT_PULL_INTERVAL must be a positive Go duration (e.g. 5m)"
-		}
-		interval = d
-	}
-	if get("GIT_REPO_URL") == "" {
-		return Config{Endpoint: endpoint}, "GIT_REPO_URL is required"
-	}
-	return Config{
+	cfg := Config{
 		Endpoint:     endpoint,
 		RepoURL:      get("GIT_REPO_URL"),
 		RepoDir:      repoDir,
 		SSHKey:       get("GIT_SSH_KEY"),
 		DraftPrefix:  get("GIT_DRAFT_PREFIX"),
-		PullInterval: interval,
-	}, ""
+		PullInterval: defaultPullInterval,
+	}
+	// A fault names one value; the others still go back as they are. The
+	// Plugins page shows them and a save writes them all to the file, so a
+	// blank here would replace a good value with an empty one.
+	if raw := get("GIT_PULL_INTERVAL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return cfg, "GIT_PULL_INTERVAL must be a positive Go duration (e.g. 5m)"
+		}
+		cfg.PullInterval = d
+	}
+	if cfg.RepoURL == "" {
+		return cfg, "GIT_REPO_URL is required"
+	}
+	return cfg, ""
 }
 
 // declareConfig announces the values this plugin owns so the plugins

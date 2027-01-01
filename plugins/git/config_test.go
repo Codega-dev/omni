@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"example.com/omni/plugin"
 )
@@ -46,5 +47,32 @@ func TestDeclareValues_MatchIniSchema(t *testing.T) {
 		if _, ok := vals[name]; !ok {
 			t.Errorf("schema field %q has no values entry (the form would show the default, not the running value)", name)
 		}
+	}
+}
+
+// TestAFaultKeepsTheOtherSettings: the Plugins page shows what the config
+// holds and a save writes every value back, so a missing repository URL must
+// not blank the rest. It did: the first save stored "0s" and the plugin
+// refused its own file.
+func TestAFaultKeepsTheOtherSettings(t *testing.T) {
+	values := map[string]string{
+		"GIT_REPO_DIR": "/var/cache/omni-git", "GIT_SSH_KEY": "/etc/omni/git-deploy-key",
+		"GIT_DRAFT_PREFIX": "garnish-draft", "GIT_PULL_INTERVAL": "7m",
+	}
+	cfg, reason := loadGitConfigFrom(values)
+	if reason != "GIT_REPO_URL is required" {
+		t.Fatalf("reason = %q", reason)
+	}
+	if cfg.RepoDir != "/var/cache/omni-git" || cfg.SSHKey != "/etc/omni/git-deploy-key" ||
+		cfg.DraftPrefix != "garnish-draft" || cfg.PullInterval != 7*time.Minute {
+		t.Errorf("config with no URL = %+v, want the other settings kept", cfg)
+	}
+	values["GIT_REPO_URL"], values["GIT_PULL_INTERVAL"] = "https://example.com/r.git", "0s"
+	cfg, reason = loadGitConfigFrom(values)
+	if reason == "" {
+		t.Fatal("0s was accepted")
+	}
+	if cfg.RepoURL != "https://example.com/r.git" || cfg.PullInterval != defaultPullInterval {
+		t.Errorf("config with a bad interval = %+v, want the URL and the default interval", cfg)
 	}
 }
