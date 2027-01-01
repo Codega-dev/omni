@@ -378,6 +378,7 @@ func TestPgBackRestWALCheck_AdvancesOnArchivedAndStaysOnMissing(t *testing.T) {
 	oldSwitch, oldArch, oldInt, oldDl := walSwitchFunc, walArchivedFunc, walPollInterval, walDeadline
 	t.Cleanup(func() {
 		walSwitchFunc, walArchivedFunc, walPollInterval, walDeadline = oldSwitch, oldArch, oldInt, oldDl
+		walPending.segment = ""
 	})
 	walPollInterval = time.Millisecond
 	walDeadline = 5 * time.Millisecond

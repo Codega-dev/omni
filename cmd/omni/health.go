@@ -23,6 +23,10 @@ const backupStaleAfter = 15 * time.Minute
 // than dumps, so the window is two days.
 const baseBackupStaleAfter = 48 * time.Hour
 
+// standInStaleAfter is how old the newest hourly copy may be to still count as
+// standing in for a stopped change log: two missed ones.
+const standInStaleAfter = 2 * time.Hour
+
 // defaultBackupStateFile mirrors omni-backup's STATE_FILE default. The backup
 // daemon writes its progress there; the server only reads it, so the two
 // processes agree on backup freshness through that one shared file.
@@ -116,6 +120,8 @@ type backupResult struct {
 	tier            string
 	newest          time.Time
 	newestAge       time.Duration
+	judged          time.Time // the backup time the decision went by: the change log's where there is one
+	standIn         bool      // the change log has stopped and a full copy is taken every hour meanwhile
 	ok              bool
 	stale           bool
 	reason          string
@@ -131,9 +137,8 @@ type backupResult struct {
 // existence themselves.
 //
 // When the state records a wal time (the change log is in B2 up to this
-// time), freshness is the newer of wal and 5min within backupStaleAfter,
-// whatever the other tiers say: a fresh daily dump must not hide a change
-// log that has stopped. When the state records a base time (the newest full
+// time), freshness is wal within backupStaleAfter, whatever the dump tiers
+// say: a fresh dump must not hide a change log that has stopped. When the state records a base time (the newest full
 // or incremental copy), backups are also stale once base is over
 // baseBackupStaleAfter old. A state with neither keeps the original rule:
 // the newest time of any tier within backupStaleAfter.
@@ -164,19 +169,20 @@ func evaluateBackupResult(stateFile string, now time.Time) (backupResult, error)
 		tier:            tier,
 		newest:          newest,
 		newestAge:       age,
+		judged:          newest,
 		ok:              true,
 		restoreCheckErr: st.RestoreCheckErr,
 	}
 	if wal, hasWal := parseTierTime(st.LastBackupAt["wal"]); hasWal {
-		// The newer of wal and 5min decides; other tiers are ignored
-		// for freshness (but still reported as newest for display).
-		freshest := wal
-		if five, hasFive := parseTierTime(st.LastBackupAt["5min"]); hasFive && five.After(wal) {
-			freshest = five
-		}
-		if now.Sub(freshest) > backupStaleAfter {
+		// The change log decides alone. The full copies that stand in for
+		// it come once an hour and are no sign that it is back: counting
+		// them made one outage read as stopped, running, stopped, running.
+		res.judged = wal
+		if now.Sub(wal) > backupStaleAfter {
 			res.stale = true
 			res.reason = "The change log has not been archived for over 15 minutes."
+			hourly, hasHourly := parseTierTime(st.LastBackupAt["hourly"])
+			res.standIn = hasHourly && now.Sub(hourly) <= standInStaleAfter
 		}
 	} else if age > backupStaleAfter {
 		res.stale = true
@@ -186,6 +192,7 @@ func evaluateBackupResult(stateFile string, now time.Time) (backupResult, error)
 	if base, hasBase := parseTierTime(st.LastBackupAt["base"]); hasBase && now.Sub(base) > baseBackupStaleAfter {
 		res.stale = true
 		res.reason = "The newest full or incremental backup is over 48 hours old."
+		res.judged, res.standIn = base, false
 	}
 	return res, nil
 }

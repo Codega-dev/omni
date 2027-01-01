@@ -420,3 +420,45 @@ func TestBackupAlert_ReasonDiffersByCause(t *testing.T) {
 		t.Fatal("wal and base notices have the same body")
 	}
 }
+
+// TestBackupAlert_StandInCopiesAreNotARecovery: on 2027-01-01 the change log
+// was stopped for 18 hours, and every full copy that stood in for it wrote a
+// "running again" notice and a new "stopped" one after it, 15 minutes apart.
+func TestBackupAlert_StandInCopiesAreNotARecovery(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	f := &alertFake{users: []string{uuid.NewString()}}
+	titles := func() []string {
+		var out []string
+		for _, r := range f.rows {
+			out = append(out, r.title)
+		}
+		return out
+	}
+	check := func(now, wal time.Time) {
+		f.now = now
+		hourly := now.Truncate(time.Hour).Format(time.RFC3339)
+		state := writeState(t, dir, `{"lastBackupAt":{"wal":"`+wal.Format(time.RFC3339)+`","hourly":"`+hourly+`"}}`)
+		newAlerter(f, state, now).check(context.Background())
+	}
+	for m := 0; m < 18*60; m++ {
+		check(start.Add(time.Duration(m)*time.Minute), start)
+	}
+	if got := titles(); len(got) != 1 || got[0] != backupErrorTitle {
+		t.Fatalf("notices during the outage = %q, want one that it stopped", got)
+	}
+	if body := f.rows[0].body; !strings.Contains(body, "change log") || !strings.Contains(body, "every hour") {
+		t.Errorf("body = %q, want the change log and the hourly copies named", body)
+	}
+	back := start.Add(18 * time.Hour)
+	check(back, back)
+	check(back.Add(time.Minute), back)
+	if got := titles(); len(got) != 2 || got[1] != backupSuccessTitle {
+		t.Fatalf("notices after it came back = %q, want one more, that it runs", got)
+	}
+	// A second outage is told again.
+	check(back.Add(time.Hour), back)
+	if got := titles(); len(got) != 3 || got[2] != backupErrorTitle {
+		t.Errorf("notices at the second outage = %q, want a new one", got)
+	}
+}

@@ -392,9 +392,23 @@ func backupsProven(st *localState, now time.Time) bool {
 	if err != nil || now.Sub(checked) > 35*24*time.Hour {
 		return false
 	}
+	wal, ok := changeLogTime(st)
+	return ok && now.Sub(wal) <= changeLogStoppedAfter
+}
+
+// changeLogStoppedAfter is the age at which the last confirmed time of the
+// change log says that it no longer arrives: three missed checks.
+const changeLogStoppedAfter = 15 * time.Minute
+
+// changeLogTime is the time up to which the change log is known to be in B2;
+// false where none was ever confirmed (no pgBackRest, or not set up yet).
+func changeLogTime(st *localState) (time.Time, bool) {
 	wal, err := time.Parse(time.RFC3339, newestWAL(st))
-	if err != nil || now.Sub(wal) > 15*time.Minute {
-		return false
-	}
-	return true
+	return wal, err == nil
+}
+
+// changeLogStopped reports whether a change log that did arrive has stopped.
+func changeLogStopped(st *localState, now time.Time) bool {
+	wal, ok := changeLogTime(st)
+	return ok && now.Sub(wal) > changeLogStoppedAfter
 }

@@ -15,15 +15,19 @@ import (
 // off; a tier that succeeds resets the wait. Audit archive and path backups
 // still run afterwards — they are not part of the tier back-off.
 //
+// Where a change log is kept and has stopped, the hourly tier stands in for it
+// and the five-minute one pauses: a full dump every five minutes is hundreds
+// of megabytes an hour, sent just when B2 or the line is in trouble.
+//
 // A tier with a time in LastBackupAt but no key in LastBackupKey has no
 // stored copy of its own (an older build skipped its upload as identical
 // to another tier's) and is due now, whatever its interval says.
 func backupPass(client blobStore, st *localState, backoff *backupBackoff, now time.Time) {
-	proven := backupsProven(st, now)
+	proven, stopped := backupsProven(st, now), changeLogStopped(st, now)
 	var due []tier
 	var paused []tier
 	for _, t := range gfsTiers {
-		if proven && (t.name == "5min" || t.name == "hourly") {
+		if t.name == "5min" && (proven || stopped) || t.name == "hourly" && proven {
 			paused = append(paused, t)
 			continue
 		}
@@ -40,12 +44,10 @@ func backupPass(client blobStore, st *localState, backoff *backupBackoff, now ti
 	// hour: each prune is a list call, and B2 caps those per day. At one a
 	// minute the two tiers alone make 2,880, and a used-up cap stops the
 	// change log too (pgBackRest lists before it stores a segment).
-	if len(paused) > 0 && pausedPruneDue(st, now) {
+	if len(paused) > 0 && pausedPruneDue(st, now) && !b2Limit.reached(now) {
 		st.LastPausedPrune = now.UTC().Format(time.RFC3339)
 		for _, t := range paused {
-			if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil {
-				log.Printf("prune/%s: %v", t.name, err)
-			}
+			pruneLogged(client, t, now)
 		}
 	}
 	if len(due) == 0 || !backoff.allowed(now) {
@@ -128,10 +130,19 @@ func backupTier(client blobStore, st *localState, t tier, data []byte, now time.
 	}
 	st.LastBackupKey[t.name] = key
 	st.LastBackupHash[t.name] = hash
-	if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil {
+	pruneLogged(client, t, now)
+	return nil
+}
+
+// pruneLogged prunes the tier's dumps, unless B2 takes no more calls today;
+// what is left over goes with the next prune.
+func pruneLogged(client blobStore, t tier, now time.Time) {
+	if b2Limit.reached(now) {
+		return
+	}
+	if err := pruneDBTier(client, t, cfg.B2Prefix+"/db/"+t.name+"/", now); err != nil && !b2Limit.note(err, now) {
 		log.Printf("prune/%s: %v", t.name, err)
 	}
-	return nil
 }
 
 // backupBackoff is the in-memory back-off for the scheduled pass. The
