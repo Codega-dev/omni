@@ -237,6 +237,27 @@ func storedGroupID(values map[string]any) any {
 	return nil
 }
 
+// noGroup stands for the group of a row that is known to have none. It is a
+// value of its own so the anchor cache can tell "no group" (every such row of
+// a table anchors alike, as rows of one group do) from "group not known".
+type noGroup struct{}
+
+func (noGroup) String() string { return "\x00none" }
+
+// rowGroup returns a row's group for the anchor cache: its group_id, noGroup
+// when the row carries an empty one, nil when it carries no group_id at all.
+//
+// **invariant:** a row without a group costs no more _access queries than a
+// row with one. Reading nil as "not known" made a list of twenty notifications
+// look its anchor up for every column of every row: 1,362 queries.
+func rowGroup(row map[string]any) any {
+	g, ok := row["group_id"]
+	if ok && g == nil {
+		return noGroup{}
+	}
+	return g
+}
+
 func patchKey(values map[string]any) string {
 	if len(values) == 0 {
 		return ""
@@ -428,7 +449,7 @@ func (c *accessDecisionCache) decideWithStored(ctx context.Context, eng *permiss
 		}
 		return authorizeDecision(ctx, eng, action, t.Name, "", rows)
 	}
-	paths, err := c.cachedTargetPaths(ctx, scope, ds, t, id, values, stored["group_id"])
+	paths, err := c.cachedTargetPaths(ctx, scope, ds, t, id, values, rowGroup(stored))
 	if err != nil {
 		return false, err
 	}
@@ -642,7 +663,7 @@ func (r *rowAccessResolver) delete() (bool, error) {
 	if r.b.perms == nil || r.b.ds == nil {
 		return false, nil
 	}
-	ok, err := authorizeWriteDecisionCachedForRow(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionDelete, "delete", r.id, nil, r.row["group_id"])
+	ok, err := authorizeWriteDecisionCachedForRow(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionDelete, "delete", r.id, nil, rowGroup(r.row))
 	if err != nil {
 		return false, nil // fail closed: a check error refuses, like the write path errors
 	}
@@ -809,7 +830,7 @@ func (r *rowAccessResolver) columnWritable(f ir.FieldDef) (bool, error) {
 	if isTicketUpdateTable(r.t) {
 		return decideTicketUpdateWithStored(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, r.id, patch, r.row), nil
 	}
-	ok, err := authorizeWriteDecisionCachedForRow(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionWrite, "update", r.id, patch, r.row["group_id"])
+	ok, err := authorizeWriteDecisionCachedForRow(r.ctx, r.b.perms, r.b.rowAccessDeps.scope(), r.b.ds, r.t, permissions.ActionWrite, "update", r.id, patch, rowGroup(r.row))
 	if err != nil {
 		return false, nil
 	}

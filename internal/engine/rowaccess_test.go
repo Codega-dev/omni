@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -94,6 +95,15 @@ table Notes {
   body       text
   @personal(user_id)
 }
+
+table Notices {
+  id         uuid pk default(gen_random_uuid())
+  user_id    uuid ->Users.id filter
+  group_id   uuid ? ->Groups.id filter
+  title      text
+  body       text ?
+  @personal(user_id)
+}
 `
 
 // accessEngine builds a permissions engine from a rule function keyed on
@@ -129,7 +139,7 @@ func (s accessGroupScope) TargetPaths(ctx context.Context, table string, id any,
 		*s.n++
 	}
 	if id != nil && s.ds != nil {
-		for _, t := range []string{"Invoices", "Bugs", "Tickets", "Groups"} {
+		for _, t := range []string{"Invoices", "Bugs", "Tickets", "Groups", "Notices"} {
 			for _, row := range s.ds.rows[t] {
 				if fmt.Sprint(row["id"]) == fmt.Sprint(id) {
 					switch row["group_id"] {
@@ -812,13 +822,27 @@ func TestRowAccess_GuardFails(t *testing.T) {
 }
 
 func TestRowAccess_QueryCounting(t *testing.T) {
+	t.Run("rows of one group", func(t *testing.T) {
+		rowAccessQueryCounting(t, "Invoices", "invoices", map[string]any{"group_id": "g1", "amount": 10})
+	})
+	// A person's notifications: each row is theirs and names no group.
+	t.Run("rows of no group", func(t *testing.T) {
+		rowAccessQueryCounting(t, "Notices", "notices", map[string]any{"group_id": nil, "user_id": "u1", "title": "t", "body": nil})
+	})
+}
+
+// rowAccessQueryCounting compares a list of 10 rows of table with one of 100,
+// every row carrying row's values.
+func rowAccessQueryCounting(t *testing.T, table, field string, row map[string]any) {
+	t.Helper()
 	mkRows := func(n int) map[string][]map[string]any {
 		rows := accessRows()
 		invs := make([]map[string]any, n)
 		for i := range invs {
-			invs[i] = map[string]any{"id": fmt.Sprintf("i%02d", i), "group_id": "g1", "amount": 10}
+			invs[i] = map[string]any{"id": fmt.Sprintf("i%02d", i)}
+			maps.Copy(invs[i], row)
 		}
-		rows["Invoices"] = invs
+		rows[table] = invs
 		return rows
 	}
 	// Count permission (rule-resolution) queries, membership
@@ -850,7 +874,7 @@ func TestRowAccess_QueryCounting(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
-		res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ invoices { id _access { writable delete } } }`, Context: withAccessState(accessCtx("u1"))})
+		res := graphql.Do(graphql.Params{Schema: sch, RequestString: `{ ` + field + ` { id _access { writable delete } } }`, Context: withAccessState(accessCtx("u1"))})
 		if len(res.Errors) > 0 {
 			t.Fatalf("n=%d: %v", n, res.Errors)
 		}
