@@ -130,7 +130,12 @@ func TestLocalStorage_DeclaredSizeAndInertBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := "<script>alert(1)</script>"
-	for body, want := range map[string]int{page + "!": http.StatusInternalServerError, page: http.StatusOK} {
+	// The refused upload comes second: it must leave the stored file alone.
+	for _, try := range []struct {
+		body string
+		want int
+	}{{page, http.StatusOK}, {page + "!", http.StatusInternalServerError}} {
+		body, want := try.body, try.want
 		req := httptest.NewRequest(http.MethodPut, up.URL, strings.NewReader(body))
 		req.Header.Set("Content-Type", "image/png")
 		rec := httptest.NewRecorder()
@@ -147,6 +152,9 @@ func TestLocalStorage_DeclaredSizeAndInertBytes(t *testing.T) {
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, down.URL, nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'none'") {
 		t.Errorf("GET: %d %v", rec.Code, rec.Header())
+	}
+	if got := rec.Body.String(); got != page {
+		t.Errorf("stored = %q, want the accepted upload", got)
 	}
 }
 
