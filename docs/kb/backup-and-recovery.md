@@ -90,6 +90,15 @@ bucket, over the S3 API.
   minute may therefore list: `pgbackrest info` (four list calls) runs only
   when a base backup looks due, and paused dump tiers prune once an hour. A
   prune that fails is logged and does not count as a failed dump.
+  A healthy day makes under 500 calls, the change log's one per segment
+  included; `listcalls_test.go` holds the agent to it.
+- **When B2 says the cap is used up** (`transaction_cap_exceeded`), the agent
+  leaves prunes, `pgbackrest` runs and the audit archive alone for an hour and
+  then asks again (`b2limit.go`). Uploads go on. PostgreSQL itself keeps trying
+  to archive, so the change log comes back as soon as B2 takes it. Meanwhile
+  the agent finishes no further segments: each takes 16 MB of the server's
+  disk until it is stored, and pgBackRest drops the change log when more than
+  4 GB wait.
 - **Failure:** any pgBackRest failure is logged and retried with the
   existing back-off. It never stops the dump tiers, the audit archive or
   the path backups, and never keeps the agent from signalling READY. A
@@ -123,7 +132,11 @@ the newest object of a tier, whatever its age.
 | `monthly` | 1 month (30 days) | 1 year (365 days) |
 | `yearly` | 1 year (365 days) | 7 years |
 
-With the `5min` tier, the worst-case data loss (recovery-point objective) is roughly
+Where a change log is kept and has stopped for 15 minutes, the `hourly` tier
+stands in for it and the `5min` tier pauses, so an outage can lose up to an
+hour. Where none is kept, the `5min` tier runs.
+
+With the `5min` tier or the change log, the worst-case data loss (recovery-point objective) is roughly
 five minutes.
 
 ## Test restore and the proven rule
@@ -150,8 +163,8 @@ are *proven* only when a test restore passed within 35 days **and** the
 change log was confirmed within 15 minutes. While proven, the `5min` and
 `hourly` dump tiers pause — they still prune once an hour (keeping their newest
 object), but take no new dumps — because pgBackRest's base backups and archived WAL
-already cover those intervals. As soon as either condition lapses, the tiers
-resume. Daily, weekly, monthly, yearly and pre-migration dumps are
+already cover those intervals. When the test restore lapses, both resume; when the
+change log stops, only `hourly` does. Daily, weekly, monthly, yearly and pre-migration dumps are
 unaffected. Anything missing or unparseable counts as not proven.
 
 ## Pre-migration backups
@@ -255,8 +268,8 @@ being taken.
 
 **`GET /health/backup`** reads `state.json` and reports whether backups are
 fresh. When the state records a `wal` time (the change log is in B2 up to this
-time), freshness is the newer of `wal` and `5min` within **15 minutes** — a
-fresh daily dump does not hide a change log that has stopped. When the state
+time), freshness is `wal` within **15 minutes** — a
+fresh dump of any tier does not hide a change log that has stopped. When the state
 records a `base` time (the newest full or incremental copy), backups are also
 stale once `base` is over **48 hours** old. A state with neither keeps the
 original rule: the newest time of any tier within 15 minutes. `200` when
@@ -278,7 +291,10 @@ gets a `Backups have stopped` notification (one row per recipient, shared
 `broadcast_id`, `source` = `system`, `resource_type` = `backups`) — once per
 outage: dismissing it or restarting the server does not bring it back. The
 notice body uses the same `reason` as the health route, so a stopped change
-log reads differently from a missing base backup. When backups are fresh again, the open error copies are dismissed and the admins get
+log reads differently from a missing base backup, and says that a full copy is
+taken every hour meanwhile. Those copies are no recovery: one outage is one
+notice, and `Backups are running again` comes when the change log itself has
+caught up. When backups are fresh again, the open error copies are dismissed and the admins get
 `Backups are running again`. A machine with no state file at all (no backup
 agent, e.g. development) stays silent.
 

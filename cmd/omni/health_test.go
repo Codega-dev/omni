@@ -107,12 +107,13 @@ func TestEvaluateBackup(t *testing.T) {
 			stale: true,
 		},
 		{
+			// The copies that stand in for a stopped change log do not hide it.
 			name: "wal old with fresh 5min dump",
 			state: map[string]string{
 				"wal":  rfc(now.Add(-time.Hour)),
 				"5min": rfc(now.Add(-2 * time.Minute)),
 			},
-			stale: false,
+			stale: true,
 		},
 		{
 			name: "base 47 hours old",

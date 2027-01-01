@@ -80,9 +80,9 @@ func (a *backupAlerter) check(ctx context.Context) {
 		if result.ok || err != nil {
 			// ok means we know the last success; err means we cannot tell
 			// (unreadable file) and there is nothing fresher to quote.
-			a.alertStale(ctx, result.newest, result.ok, err != nil, result.reason)
+			a.alertStale(ctx, result, err != nil)
 		} else {
-			a.alertStale(ctx, time.Time{}, false, false, "")
+			a.alertStale(ctx, backupResult{}, false)
 		}
 		return
 	}
@@ -135,7 +135,11 @@ func (a *backupAlerter) latestNotice(ctx context.Context, severity string) (time
 	return *ts, true, nil
 }
 
-func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known bool, unreadable bool, reason string) {
+// alertStale writes one notice per outage. A backup newer than the last notice
+// means a new outage only when it is of the kind the decision went by
+// (backupResult.judged): the hourly copies taken during an outage are not.
+func (a *backupAlerter) alertStale(ctx context.Context, res backupResult, unreadable bool) {
+	newest, known, reason := res.newest, res.ok, res.reason
 	var lastErr time.Time
 	var hasErr bool
 	if t, found, err := a.latestNotice(ctx, "error"); err != nil {
@@ -144,7 +148,7 @@ func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known 
 	} else if found {
 		lastErr, hasErr = t, true
 	}
-	if hasErr && (!known || lastErr.After(newest)) {
+	if hasErr && (!known || lastErr.After(res.judged)) {
 		// This outage already has its notice unless a recovery
 		// (a success notice) was written after it.
 		if lastSuccess, hasSuccess, err := a.latestNotice(ctx, "success"); err != nil {
@@ -164,7 +168,10 @@ func (a *backupAlerter) alertStale(ctx context.Context, newest time.Time, known 
 	}
 	title := backupErrorTitle
 	body := backupErrorBodyNone
-	if reason != "" {
+	if res.standIn {
+		body = fmt.Sprintf("%s A full copy is taken every hour until it is; the last one is from %s UTC.",
+			reason, newest.UTC().Format("2006-01-02 15:04"))
+	} else if reason != "" {
 		// Same sentence the health route reports, so the notice and
 		// the route tell the same story (a stopped change log vs. an
 		// old base backup vs. a missing dump).
