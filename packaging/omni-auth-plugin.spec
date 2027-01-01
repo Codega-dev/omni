@@ -82,6 +82,9 @@ u omni-auth - "Omni auth (identity issuance) plugin" /var/lib/omni-auth /sbin/no
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-auth: %{_sysconfdir}/omni/auth-plugin.ini || :
 systemctl daemon-reload || :
 
 case "${1:-1}" in

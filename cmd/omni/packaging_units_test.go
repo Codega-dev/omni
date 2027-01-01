@@ -264,3 +264,47 @@ func TestSpecsRequireWhatDeployNeeds(t *testing.T) {
 		t.Error("both PGDG sections must carry priority=1")
 	}
 }
+
+// TestPluginPackagesLetThePluginSaveItsSettings holds every plugin package to
+// what the Plugins page needs: a unit that names its ini in ReadWritePaths has
+// a package whose %post gives that file to the unit's user. rpm unpacks files
+// as root, so without it every save fails with "permission denied".
+func TestPluginPackagesLetThePluginSaveItsSettings(t *testing.T) {
+	packagingDir := filepath.Join("..", "..", "packaging")
+	units, err := filepath.Glob(filepath.Join(packagingDir, "omni-*-plugin.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, unit := range units {
+		text, err := os.ReadFile(unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(?m)^User=(\S+)$`).FindSubmatch(text)
+		if m == nil {
+			t.Errorf("%s: no User=", filepath.Base(unit))
+			continue
+		}
+		user := string(m[1])
+		for _, w := range regexp.MustCompile(`(?m)^ReadWritePaths=(/etc/omni/\S+\.ini)$`).FindAllSubmatch(text, -1) {
+			path := string(w[1])
+			checked++
+			spec := strings.TrimSuffix(unit, ".service") + ".spec"
+			raw, err := os.ReadFile(spec)
+			if err != nil {
+				t.Errorf("%s: %v", filepath.Base(unit), err)
+				continue
+			}
+			_, post, _ := strings.Cut(string(raw), "\n%post\n")
+			post, _, _ = strings.Cut(post, "\n%preun\n")
+			want := "\nchown " + user + ": %{_sysconfdir}" + strings.TrimPrefix(path, "/etc") + " || :\n"
+			if !strings.Contains("\n"+post, want) {
+				t.Errorf("%s: %%post does not run %q, so the plugin cannot save its settings", filepath.Base(spec), strings.TrimSpace(want))
+			}
+		}
+	}
+	if checked < 9 {
+		t.Errorf("checked %d plugin settings files, want the nine plugins' at least", checked)
+	}
+}

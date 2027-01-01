@@ -72,6 +72,9 @@ u omni-comms - "Omni comms (outbound email) plugin" /var/lib/omni-comms /sbin/no
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-comms: %{_sysconfdir}/omni/comms-plugin.ini || :
 systemctl daemon-reload || :
 
 case "${1:-1}" in

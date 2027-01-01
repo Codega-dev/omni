@@ -74,6 +74,9 @@ u omni-wiki - "Omni wiki plugin" /var/lib/omni-wiki /sbin/nologin
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-wiki: %{_sysconfdir}/omni/wiki-plugin.ini || :
 systemd-tmpfiles --create %{_tmpfilesdir}/omni-wiki.conf || :
 systemctl daemon-reload || :
 

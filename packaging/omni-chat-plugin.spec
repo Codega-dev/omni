@@ -89,6 +89,9 @@ u omni-chat - "Omni chat plugin" /var/lib/omni-chat /sbin/nologin
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-chat: %{_sysconfdir}/omni/chat-plugin.ini || :
 systemctl daemon-reload || :
 
 case "${1:-1}" in

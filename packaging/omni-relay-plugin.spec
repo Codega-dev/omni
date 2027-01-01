@@ -83,6 +83,9 @@ u omni-relay - "Omni relay (durable execution) plugin" /var/lib/omni-relay /sbin
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-relay: %{_sysconfdir}/omni/relay-plugin.ini || :
 # Create the Postgres role and database. Idempotent — safe on an
 # already-initialised cluster. Skipped if PostgreSQL is not running.
 # Binaries come from PGDG: the runuser login shell's PATH does not include

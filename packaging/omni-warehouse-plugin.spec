@@ -67,6 +67,9 @@ u omni-warehouse - "Omni warehouse metrics sync plugin" /var/lib/omni-warehouse 
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-warehouse: %{_sysconfdir}/omni/warehouse-plugin.ini || :
 systemd-tmpfiles --create %{_tmpfilesdir}/omni-warehouse.conf || :
 systemctl daemon-reload || :
 cat <<'EOF'

@@ -65,6 +65,9 @@ u omni-accounting - "Omni accounting (money loop) plugin" /var/lib/omni-accounti
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-accounting: %{_sysconfdir}/omni/accounting-plugin.ini || :
 systemd-tmpfiles --create %{_tmpfilesdir}/omni-accounting.conf || :
 systemctl daemon-reload || :
 cat <<'EOF'

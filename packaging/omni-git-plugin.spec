@@ -77,6 +77,9 @@ u omni-git - "Omni git plugin" /var/cache/omni-git /sbin/nologin
 EOF
 
 %post
+# The plugin saves its own settings from the Plugins page, so its service
+# user owns the file. Every install and upgrade: rpm unpacks it as root.
+chown omni-git: %{_sysconfdir}/omni/git-plugin.ini || :
 systemd-tmpfiles --create %{_tmpfilesdir}/omni-git.conf || :
 systemctl daemon-reload || :
 
