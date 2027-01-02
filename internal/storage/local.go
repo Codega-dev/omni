@@ -224,18 +224,27 @@ func (s *LocalStorage) servePut(w http.ResponseWriter, r *http.Request, key stri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := os.Create(full)
+	// Written beside the stored file and moved over it when whole: an upload
+	// that is refused or breaks off leaves the file that was there.
+	part := full + ".part"
+	f, err := os.Create(part)
 	if err != nil {
 		http.Error(w, "create: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	defer f.Close()
 	body := r.Body
 	if max > 0 {
 		body = http.MaxBytesReader(w, body, max)
 	}
-	if _, err := io.Copy(f, body); err != nil {
-		_ = os.Remove(full)
+	_, err = io.Copy(f, body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(part, full)
+	}
+	if err != nil {
+		_ = os.Remove(part)
 		http.Error(w, "write: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

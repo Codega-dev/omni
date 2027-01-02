@@ -3,11 +3,14 @@ package validate
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
+	"example.com/omni-plugin-wiki/internal/wikitree"
 )
 
 // File is one tracked file of a tree with its blob id.
@@ -57,9 +60,16 @@ func (p *Parsed) entry(r Ref) Link {
 type Snapshot struct {
 	Worktree, Head string
 
+	all    everything
+	policy Policy
 	schema *Schema
 	langs  Languages
 	base   map[string][]string // lowercased base name -> non-page paths
+	addrs  addresses
+	moved  *Redirects
+
+	kinds  []FileKind
+	others map[string]other // files of kinds, by path
 
 	files   map[string]string // path -> blob id
 	fold    map[string][]string
@@ -74,22 +84,29 @@ func (s *Snapshot) foldMatches(p string) []string {
 }
 func (s *Snapshot) byName(name string) []string { return s.base[name] }
 func (s *Snapshot) languages() Languages        { return s.langs }
+func (s *Snapshot) byAddress(key string) []string {
+	return s.addrs[key]
+}
+func (s *Snapshot) redirects() *Redirects { return s.moved }
 
 // Files lists the tree's paths with their blob ids.
 func (s *Snapshot) Files() map[string]string { return s.files }
 
 // Engine builds snapshots and answers questions about them.
 //
-// Parsing is by blob id: a page is parsed once, whatever tree or draft it
+// Parsing is by blob id and kind of page: a page is parsed once, whatever tree or draft it
 // appears in, so a draft costs only the blobs it changed. A snapshot is
 // cached by (worktree, head) and its link index is built once.
 type Engine struct {
 	src    Source
+	policy Policy
 	schema *Schema
 	langs  Languages
+	kinds  []FileKind
 
 	mu     sync.Mutex
 	parsed map[string]*Parsed
+	read   map[string]other // files of kinds, by blob id
 	snaps  map[snapKey]*Snapshot
 	order  []snapKey
 }
@@ -117,7 +134,7 @@ func WithLanguages(l Languages) Option {
 
 // NewEngine returns an engine reading trees from src.
 func NewEngine(src Source, opts ...Option) *Engine {
-	e := &Engine{src: src, parsed: map[string]*Parsed{}, snaps: map[snapKey]*Snapshot{}}
+	e := &Engine{src: src, parsed: map[string]*Parsed{}, read: map[string]other{}, snaps: map[snapKey]*Snapshot{}}
 	for _, o := range opts {
 		o(e)
 	}
@@ -126,17 +143,18 @@ func NewEngine(src Source, opts ...Option) *Engine {
 
 // Prime records the parse of a page the caller has already read, so a snapshot
 // that holds that blob never fetches it.
-func (e *Engine) Prime(version string, raw []byte) {
+func (e *Engine) Prime(path, version string, raw []byte) {
 	if version == "" {
 		return
 	}
+	version = parseKey(path, version)
 	e.mu.Lock()
 	_, ok := e.parsed[version]
 	e.mu.Unlock()
 	if ok {
 		return
 	}
-	e.put(version, Parse(raw))
+	e.put(version, ParseFile(path, raw))
 }
 
 // Read returns the bytes of the file with this blob id.
@@ -159,9 +177,10 @@ func (e *Engine) put(version string, p *Parsed) {
 	e.parsed[version] = p
 }
 
-func (e *Engine) parsedFor(ctx context.Context, version string) (*Parsed, error) {
+func (e *Engine) parsedFor(ctx context.Context, path, version string) (*Parsed, error) {
+	key := parseKey(path, version)
 	e.mu.Lock()
-	p, ok := e.parsed[version]
+	p, ok := e.parsed[key]
 	e.mu.Unlock()
 	if ok {
 		return p, nil
@@ -170,8 +189,8 @@ func (e *Engine) parsedFor(ctx context.Context, version string) (*Parsed, error)
 	if err != nil {
 		return nil, err
 	}
-	p = Parse(raw)
-	e.put(version, p)
+	p = ParseFile(path, raw)
+	e.put(key, p)
 	return p, nil
 }
 
@@ -220,6 +239,19 @@ func (e *Engine) Snapshot(ctx context.Context, worktree string) (*Snapshot, erro
 	return s, nil
 }
 
+// SnapshotAt is Snapshot for a caller who has just heard that the worktree is at head: an
+// index that is there already costs nothing. The answer is at another commit when the
+// worktree has moved since.
+func (e *Engine) SnapshotAt(ctx context.Context, worktree, head string) (*Snapshot, error) {
+	e.mu.Lock()
+	s := e.snaps[snapKey{worktree, head}]
+	e.mu.Unlock()
+	if s != nil {
+		return s, nil
+	}
+	return e.Snapshot(ctx, worktree)
+}
+
 func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapshot, error) {
 	s := &Snapshot{
 		Worktree: worktree, Head: l.Head,
@@ -227,28 +259,43 @@ func (e *Engine) build(ctx context.Context, worktree string, l Listing) (*Snapsh
 		fold:    map[string][]string{},
 		parsed:  map[string]*Parsed{},
 		inbound: map[string][]Ref{},
+		policy:  e.policy,
 		schema:  e.schema,
 		langs:   e.langs,
+		kinds:   e.kinds,
 		base:    map[string][]string{},
 	}
 	for _, f := range l.Files {
 		s.files[f.Path] = f.Version
 		lc := strings.ToLower(f.Path)
 		s.fold[lc] = append(s.fold[lc], f.Path)
-		if !strings.HasSuffix(f.Path, ".md") {
+		if !wikitree.IsPage(f.Path) {
 			b := strings.ToLower(path.Base(f.Path))
 			s.base[b] = append(s.base[b], f.Path)
 		}
 	}
 	for _, f := range l.Files {
-		if !strings.HasSuffix(f.Path, ".md") {
+		if !wikitree.IsPage(f.Path) {
+			if err := e.readOther(ctx, s, f); err != nil {
+				return nil, fmt.Errorf("validate: read %s: %w", f.Path, err)
+			}
 			continue
 		}
-		p, err := e.parsedFor(ctx, f.Version)
+		p, err := e.parsedFor(ctx, f.Path, f.Version)
 		if err != nil {
 			return nil, fmt.Errorf("validate: read %s: %w", f.Path, err)
 		}
 		s.parsed[f.Path] = p
+	}
+	pages := slices.Collect(maps.Keys(s.parsed))
+	slices.Sort(pages)
+	s.addrs = s.langs.addressesOf(pages)
+	if v, ok := s.files[RedirectsFile]; ok {
+		raw, err := e.src.Blob(ctx, v)
+		if err != nil {
+			return nil, fmt.Errorf("validate: read %s: %w", RedirectsFile, err)
+		}
+		s.moved, _ = ParseRedirects(raw)
 	}
 	for from, p := range s.parsed {
 		for i, lk := range p.Links {
@@ -308,8 +355,7 @@ func linkedFile(fs fileSet, from, target string) (file string, named bool) {
 //
 // **Ensures:** named is false for a link that names no file of the wiki (another
 // site, any scheme, only a #anchor); otherwise file is what it leads to, "" when
-// the tree holds none. It is the answer the broken_link rule uses, so a link that
-// opens is a link that passes, and the other way round.
+// the tree holds none.
 func ResolveLink(l Languages, has func(path string) bool, from, target string) (file string, named bool) {
 	return linkedFile(langSet{has, l}, from, target)
 }
@@ -321,6 +367,48 @@ type langSet struct {
 }
 
 func (s langSet) languages() Languages { return s.l }
+
+// Site is a wiki's pages and redirects, for finding what an address leads to without
+// a Snapshot.
+type Site struct {
+	langSet
+	addrs addresses
+	moved *Redirects
+}
+
+// NewSite makes one from the paths of the pages and the redirects, nil for none.
+func NewSite(l Languages, pages []string, moved *Redirects) *Site {
+	have := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		have[p] = true
+	}
+	return &Site{langSet{func(p string) bool { return have[p] }, l}, l.addressesOf(pages), moved}
+}
+
+func (s *Site) byAddress(key string) []string { return s.addrs[key] }
+func (s *Site) redirects() *Redirects         { return s.moved }
+
+// Resolve is ResolveLink with the wiki's redirects and the pages found by their
+// address as a site generator writes it. away is the address of the application a
+// redirect gives, when there is one and no file.
+//
+// **Ensures:** it is the answer the broken_link rule uses, so a link that passes is a
+// link that opens. A link that does not pass and has one repair, which the rule names
+// (its letter case, or a "/" in front), opens what that leads to: a reader is not
+// turned away for it.
+func (s *Site) Resolve(from, target string) (file, away string) {
+	if target == "" || external(target) {
+		return "", ""
+	}
+	if written, _, _ := splitTarget(target); written == "" {
+		return "", ""
+	}
+	r := resolve(s, from, target)
+	if r.File == "" && len(r.Fixes) == 1 {
+		r = resolve(s, from, r.Fixes[0].Replace)
+	}
+	return r.File, r.Away
+}
 
 // linkedImage resolves an image that names a file; see linkedFile.
 func linkedImage(fs fileSet, from, target string) (file string, named bool) {
@@ -336,6 +424,10 @@ type View struct {
 	snap    *Snapshot
 	overlay map[string]*Parsed
 	removed map[string]bool
+	others  map[string]other // the overlay's files of kinds
+
+	checked sync.Once
+	checks  map[string][]Finding // of the files of kinds
 
 	once  sync.Once
 	extra map[string][]Ref // links that resolve in this view but not in the snapshot's index
@@ -343,19 +435,29 @@ type View struct {
 
 // NewView lays overlay (path to source) and removed over a snapshot.
 func NewView(s *Snapshot, overlay map[string]string, removed []string) *View {
-	v := &View{snap: s, overlay: map[string]*Parsed{}, removed: map[string]bool{}}
+	v := &View{snap: s, overlay: map[string]*Parsed{}, removed: map[string]bool{}, others: map[string]other{}}
+	v.lay(overlay, removed)
+	return v
+}
+
+// lay puts overlay and removed on top of the view.
+func (v *View) lay(overlay map[string]string, removed []string) {
 	for _, r := range removed {
+		delete(v.overlay, r)
+		delete(v.others, r)
 		v.removed[r] = true
 	}
 	for p, src := range overlay {
 		delete(v.removed, p)
-		if strings.HasSuffix(p, ".md") {
-			v.overlay[p] = Parse([]byte(src))
-		} else {
-			v.overlay[p] = nil
+		if wikitree.IsPage(p) {
+			v.overlay[p] = ParseFile(p, []byte(src))
+			continue
+		}
+		v.overlay[p] = nil
+		if k, ok := kindOf(v.snap.kinds, p); ok {
+			v.others[p] = k.read([]byte(src))
 		}
 	}
-	return v
 }
 
 // DraftView is what publishing a draft would produce when git merges it
@@ -373,26 +475,18 @@ func NewView(s *Snapshot, overlay map[string]string, removed []string) *View {
 // sides changed is taken from the draft; git merges such a file three ways
 // (or reports a conflict), so lines trunk added to it are not checked here.
 func DraftView(trunk, draft *Snapshot, changed []string, overlay map[string]string, removed []string) *View {
-	v := &View{snap: trunk, overlay: map[string]*Parsed{}, removed: map[string]bool{}}
+	v := &View{snap: trunk, overlay: map[string]*Parsed{}, removed: map[string]bool{}, others: map[string]other{}}
 	for _, p := range changed {
 		if _, ok := draft.files[p]; ok {
 			v.overlay[p] = draft.parsed[p] // nil for a file that is not a page
+			if o, ok := draft.others[p]; ok {
+				v.others[p] = o
+			}
 		} else {
 			v.removed[p] = true
 		}
 	}
-	for _, r := range removed {
-		delete(v.overlay, r)
-		v.removed[r] = true
-	}
-	for p, src := range overlay {
-		delete(v.removed, p)
-		if strings.HasSuffix(p, ".md") {
-			v.overlay[p] = Parse([]byte(src))
-		} else {
-			v.overlay[p] = nil
-		}
-	}
+	v.lay(overlay, removed)
 	return v
 }
 
@@ -408,6 +502,23 @@ func (v *View) has(p string) bool {
 
 func (v *View) languages() Languages { return v.snap.langs }
 
+func (v *View) redirects() *Redirects { return v.snap.moved }
+
+func (v *View) byAddress(key string) []string {
+	var out []string
+	for _, p := range v.snap.byAddress(key) {
+		if v.has(p) {
+			out = append(out, p)
+		}
+	}
+	for o, pp := range v.overlay {
+		if pp != nil && !slices.Contains(out, o) && v.languages().pageKey(o) == key {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 func (v *View) byName(name string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -418,7 +529,7 @@ func (v *View) byName(name string) []string {
 		}
 	}
 	for o, pp := range v.overlay {
-		if pp == nil && !seen[o] && !strings.HasSuffix(o, ".md") && strings.ToLower(path.Base(o)) == name {
+		if pp == nil && !seen[o] && !wikitree.IsPage(o) && strings.ToLower(path.Base(o)) == name {
 			out = append(out, o)
 		}
 	}

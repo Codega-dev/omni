@@ -26,6 +26,7 @@ type convUpstream struct {
 	started chan struct{}
 	gap     time.Duration // pause before the first payload
 	status  int           // non-zero: answer this HTTP status and no stream
+	busy    int           // answer 429 this many times first
 }
 
 func (u *convUpstream) handler(w http.ResponseWriter, r *http.Request) {
@@ -33,8 +34,14 @@ func (u *convUpstream) handler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/chat/completions" {
 		u.mu.Lock()
 		u.hits++
+		busy := u.hits <= u.busy
 		u.lastBody = body
 		u.mu.Unlock()
+		if busy {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","object":"model"}]}`))
@@ -462,6 +469,10 @@ func TestConvOmniFileImage(t *testing.T) {
 	if !strings.Contains(string(up.lastBody), "more than 8 images") {
 		t.Errorf("ninth image note missing in upstream body: %s", up.lastBody)
 	}
+	// The first question's picture goes with it, though this request left it out.
+	if n := strings.Count(string(up.lastBody), ";base64,"); n != 9 {
+		t.Errorf("%d pictures sent, want the first question's and eight of nine", n)
+	}
 }
 
 func TestConvNoConversationWritesNothing(t *testing.T) {
@@ -743,6 +754,24 @@ func TestConvNonStreamedUpstream500(t *testing.T) {
 	waitTurnDone(t, ft, "tk-1", "error")
 }
 
+// A saved turn asks a busy server again, streamed or not, with the whole request.
+func TestConvBusyUpstreamIsAskedAgain(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		up := &convUpstream{busy: 2, script: []string{`{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`}}
+		srv, ft, _ := newConvServer(t, up, Config{TurnTimeoutSecs: 60})
+		raw := runNonStreamedWithTimeout(t, srv, convRequest(t, []map[string]any{{"role": "user", "content": "hi"}}, stream))
+		if status, _ := statusOf(t, raw); !stream && status != 200 {
+			t.Errorf("answers %s", raw)
+		}
+		waitTurnDone(t, ft, "tk-1", "done")
+		up.mu.Lock()
+		if up.hits != 3 || !strings.Contains(string(up.lastBody), `"hi"`) {
+			t.Errorf("stream %v: asked %d times, last with %s", stream, up.hits, up.lastBody)
+		}
+		up.mu.Unlock()
+	}
+}
+
 func TestConvNonStreamedUpstreamConnectionFails(t *testing.T) {
 	up := &convUpstream{script: []string{`{"choices":[{"delta":{"content":"x"}}]}`}}
 	srv, ft, srvUp := newConvServer(t, up, Config{TurnTimeoutSecs: 10})
@@ -821,5 +850,111 @@ func TestConvRequestRowReusedAndFinishReason(t *testing.T) {
 	}
 	if second.FinishReason != "length" {
 		t.Errorf("second finish_reason = %q, want length", second.FinishReason)
+	}
+}
+
+// A saved conversation goes to the model with what the client asked of it: the system text
+// behind the configured one, the effort, and whether tools may be called.
+func TestConvClientsWishesReachTheModel(t *testing.T) {
+	up := &convUpstream{script: []string{`{"choices":[{"delta":{"content":"ok"}}]}`}}
+	srv, ft, _ := newConvServer(t, up, Config{SystemPrompt: "configured", Default: Seat{ReasoningEffort: "low"}})
+	body, _ := json.Marshal(map[string]any{"conversation": "tk-1", "request": map[string]any{
+		"model": "m1", "tool_choice": "none", "reasoning_effort": "high",
+		"messages": []map[string]any{{"role": "system", "content": "from the client"}, {"role": "user", "content": "hi"}},
+	}})
+	if _, err := srv.openAICompletions(convCtx(), body); err != nil {
+		t.Fatal(err)
+	}
+	waitTurnDone(t, ft, "tk-1", "done")
+	var sent struct {
+		ToolChoice string                           `json:"tool_choice"`
+		Effort     string                           `json:"reasoning_effort"`
+		Messages   []struct{ Role, Content string } `json:"messages"`
+	}
+	if err := json.Unmarshal(up.lastBody, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.ToolChoice != "none" || sent.Effort != "high" {
+		t.Errorf("tool choice %q, effort %q", sent.ToolChoice, sent.Effort)
+	}
+	if m := sent.Messages; len(m) != 3 || m[0].Content != "configured" || m[1].Role != "system" || m[1].Content != "from the client" || m[2].Role != "user" {
+		t.Errorf("messages %+v", m)
+	}
+	if n := len(ft.commentsSnapshot()); n != 2 {
+		t.Errorf("%d comments, want the question and the answer", n)
+	}
+}
+
+// A streamed turn that fails tells why and ends, where its client would else poll on.
+func TestConvStreamedFailureEndsTheStream(t *testing.T) {
+	for name, up := range map[string]*convUpstream{
+		"refused":       {status: 500},
+		"in the middle": {script: []string{`{"choices":[{"delta":{"content":"half"}}]}`, `{"error":{"message":"overloaded"}}`}},
+	} {
+		srv, ft, _ := newConvServer(t, up, Config{})
+		raw, err := srv.openAICompletions(convCtx(), convRequest(t, []map[string]any{{"role": "user", "content": "hi"}}, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var start struct {
+			StreamID string `json:"stream_id"`
+		}
+		_ = json.Unmarshal(raw, &start)
+		var events []string
+		done := false
+		for after, i := 0, 0; !done && i < 10; i++ {
+			body, _ := json.Marshal(map[string]any{"stream_id": start.StreamID, "after": after})
+			raw, err := srv.openAICompletionsNext(convCtx(), body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var next struct {
+				Events []string `json:"events"`
+				Next   int      `json:"next"`
+				Done   bool     `json:"done"`
+			}
+			_ = json.Unmarshal(raw, &next)
+			events, after, done = append(events, next.Events...), next.Next, next.Done
+		}
+		if !done || len(events) == 0 || !strings.Contains(events[len(events)-1], "upstream_error") {
+			t.Errorf("%s: done %v, events %v", name, done, events)
+		}
+		waitTurnDone(t, ft, "tk-1", "error")
+	}
+}
+
+// A client whose tool is quick asks the next round as soon as the stream ends: the
+// conversation is not busy then.
+func TestConvIsFreeWhenTheStreamEnds(t *testing.T) {
+	up := &convUpstream{script: []string{`{"choices":[{"delta":{"content":"Hello"}}]}`}}
+	srv, ft, _ := newConvServer(t, up, Config{})
+	raw, err := srv.openAICompletions(convCtx(), convRequest(t, []map[string]any{{"role": "user", "content": "hi"}}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var begun struct {
+		StreamID string `json:"stream_id"`
+	}
+	if err := json.Unmarshal(raw, &begun); err != nil || begun.StreamID == "" {
+		t.Fatalf("no stream: %s", raw)
+	}
+	for after, done := 0, false; !done; {
+		body, _ := json.Marshal(map[string]any{"stream_id": begun.StreamID, "after": after})
+		raw, err := srv.openAICompletionsNext(convCtx(), body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next struct {
+			Next int  `json:"next"`
+			Done bool `json:"done"`
+		}
+		if err := json.Unmarshal(raw, &next); err != nil {
+			t.Fatal(err)
+		}
+		after, done = next.Next, next.Done
+	}
+	busy, _, err := ft.TurnState(t.Context(), "tk-1")
+	if err != nil || busy {
+		t.Errorf("busy %v, %v", busy, err)
 	}
 }

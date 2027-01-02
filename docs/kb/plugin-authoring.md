@@ -319,7 +319,8 @@ Every item traces to a section above:
   one name.
 - Handler prefix: every `Handle` name follows `<name>.<verb>`, and
   `roles.txt` wildcards and the `<name>.views.describe` handler follow
-  it.
+  it. No name begins with `omni.`: those are the server's own, and it refuses the
+  registration of a plugin that has one ([the server's own pages](plugins/views.md#the-servers-own-pages)).
 - Manifest: `permissions.txt` parses (`ParsePermissions`), names only
   grants beyond the plugin's own fragment tables, and matches what the
   handlers' GraphQL documents need (`mci perms check`).

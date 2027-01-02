@@ -250,6 +250,7 @@ func registerHandlersWith(handle func(string, plugin.HandleFunc), srv *server, v
 	handle("chat.openai.completions.next", srv.openAICompletionsNext)
 	handle("chat.openai.completions.cancel", srv.openAICompletionsCancel)
 	handle("chat.conversation.stop", srv.conversationStop)
+	handle("chat.conversation.usage", srv.conversationUsage)
 	if voice != nil && voice.TranscribePending() {
 		handle("transcribe", voice.TranscribeHandler)
 	}

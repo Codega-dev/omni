@@ -709,6 +709,14 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 		"`mutation($input: RequestUploadFilesInput!, $ttl: Int) { requestUploadFiles(input: $input, expiresIn: $ttl) { id presignedURL method headers { name value } } }`": true,
 		"`mutation($id: ID!) { confirmUploadFiles(id: $id) { id } }`":                                                                                                      true,
 	}
+	// The scheduled publishes are a table of their own, with rows that go.
+	schedules := map[string]bool{
+		"`" + scheduleCreateDoc + "`": true, "`" + scheduleUpdateDoc + "`": true, "`" + scheduleDeleteDoc + "`": true,
+	}
+	// What a reader says about a search, in a table of its own (search_feedback.go).
+	const searchFeedback = "`mutation($input: WikiSearchFeedbackCreateInput!) { createWikiSearchFeedback(input: $input) { id } }`"
+	// What the wiki remembers of its translations is a table of its own (WikiTranslations).
+	const translationInsert = "`mutation($input: WikiTranslationsCreateInput!) { createWikiTranslations(input: $input) { id } }`"
 	changes := regexp.MustCompile(`(?i)(update|delete|upsert|truncate|drop)[\s"'+` + "`" + `]*(from\s*)?wiki_?signatures`)
 	mutation := regexp.MustCompile(`\bmutation\b\s*[({\w]`)
 	mutations := 0
@@ -731,6 +739,15 @@ func TestSignaturesAreInsertOnly(t *testing.T) {
 				}
 				if mutation.MatchString(lit.Value) {
 					if path == "files.go" && (lit.Value == stagingDelete || filesStores[lit.Value]) {
+						return true
+					}
+					if path == "schedule_store.go" && schedules[lit.Value] {
+						return true
+					}
+					if path == "search_feedback.go" && lit.Value == searchFeedback {
+						return true
+					}
+					if path == "translation_store.go" && lit.Value == translationInsert {
 						return true
 					}
 					mutations++

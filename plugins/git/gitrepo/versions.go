@@ -4,6 +4,7 @@ import (
 	"crypto/sha1" //nolint:gosec // git object ids are SHA-1; this is not a security use
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -87,7 +88,8 @@ func (r *Repo) checkWorktree(worktree string) (string, error) {
 
 // Ls lists every tracked file at the worktree's HEAD (`git ls-tree -r -l`),
 // restricted to paths under prefix when prefix is set. Submodule entries are
-// skipped. An empty worktree is the default branch.
+// skipped. An empty worktree is the default branch. No path has a NUL byte in it, so a
+// prefix with one asks for the head alone, which costs next to nothing.
 //
 // **Ensures:** Files is never nil; each Version is the blob id of the bytes
 // committed at HEAD, so it equals Version of that file's content.
@@ -102,6 +104,9 @@ func (r *Repo) Ls(worktree, prefix string) (LsResult, error) {
 	head, err := run(dir, "rev-parse", "HEAD")
 	if err != nil {
 		return LsResult{}, err
+	}
+	if strings.Contains(prefix, "\x00") {
+		return LsResult{Head: strings.TrimSpace(head), Files: []LsFile{}}, nil
 	}
 	out, err := run(dir, "ls-tree", "-r", "-l", "-z", "HEAD")
 	if err != nil {
@@ -163,15 +168,18 @@ func (r *Repo) Changes(worktree string) (ChangesResult, error) {
 	if err != nil {
 		return ChangesResult{}, err
 	}
-	head, err := run(dir, "rev-parse", "HEAD")
+	at, err := run(dir, "rev-parse", "HEAD", "refs/heads/"+r.defaultBranch)
 	if err != nil {
 		return ChangesResult{}, err
 	}
-	trunk, err := run(r.mainDir, "rev-parse", "refs/heads/"+r.defaultBranch)
-	if err != nil {
-		return ChangesResult{}, err
-	}
-	head, trunk = strings.TrimSpace(head), strings.TrimSpace(trunk)
+	head, trunk, _ := strings.Cut(strings.TrimSpace(at), "\n")
+	res, err := r.changes.get(worktree, head+" "+trunk, func() (ChangesResult, error) { return changesBetween(dir, head, trunk) })
+	res.Files = slices.Clone(res.Files) // the caller's own
+	return res, err
+}
+
+// changesBetween is Changes for the draft commit head in dir.
+func changesBetween(dir, head, trunk string) (ChangesResult, error) {
 	base, err := run(dir, "merge-base", trunk, head)
 	if err != nil {
 		return ChangesResult{}, fmt.Errorf("gitrepo: merge-base: %w", err)

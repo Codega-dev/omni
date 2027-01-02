@@ -627,7 +627,7 @@ func (s *server) planSaveReviews(ctx context.Context, job saveJob, files map[str
 	for _, f := range job.files {
 		_, had := files[f.path]
 		created := files != nil && !had && canReview(f.path)
-		if f.review == nil && f.movedFrom == "" {
+		if f.review == nil && (f.movedFrom == "" || isDataFile(f.path)) { // a data file has none to bring
 			if created {
 				made = append(made, f.path)
 			}
@@ -742,6 +742,8 @@ func (s *server) saveReviews(ctx context.Context, draft string, r savedReviews, 
 type pendingPage struct {
 	Path  string `json:"path"`
 	Count int    `json:"count"`
+	// Published is how many of Count a sync made of published text (draftSync).
+	Published int `json:"published,omitempty"`
 	// Unreadable: the page's stored review cannot be read, so it may have some.
 	Unreadable bool `json:"unreadable,omitempty"`
 }
@@ -751,6 +753,13 @@ type reviewTally struct {
 	version string
 	open    int
 	pending []pendingPage // sorted by path
+	pages   []reviewPage  // those with anything open, sorted by path
+}
+
+// reviewPage is what is open on one page of a draft, in wiki.draft.details.
+type reviewPage struct {
+	Path string `json:"path"`
+	rowReview
 }
 
 // rowReview is a draft's reviews in wiki.drafts.list.
@@ -778,22 +787,40 @@ func (s *server) tallyReviews(ctx context.Context, draft string) (reviewTally, e
 			continue // more than was asked for
 		}
 		p := pendingPage{Path: strings.TrimSuffix(file, ".json")}
+		page := reviewPage{Path: p.Path}
 		r, err := review.Parse(raw)
 		if err != nil {
 			log.Printf("wiki: draft %s: the review of %s cannot be read: %v", draft, p.Path, err)
-			p.Unreadable = true
+			p.Unreadable, page.Unreadable = true, 1
 		}
 		for _, t := range r.Comments {
 			if t.Open {
-				out.open++
+				page.CommentsOpen++
+			}
+		}
+		out.open += page.CommentsOpen
+		for _, g := range r.Suggestions {
+			if g.By == publishedBy {
+				p.Published++
 			}
 		}
 		if p.Count = len(r.Suggestions); p.Count > 0 || p.Unreadable {
 			out.pending = append(out.pending, p)
 		}
+		if page.Suggestions = p.Count; page.rowReview != (rowReview{}) {
+			out.pages = append(out.pages, page)
+		}
 	}
+	slices.SortFunc(out.pages, func(a, b reviewPage) int { return strings.Compare(a.Path, b.Path) })
 	slices.SortFunc(out.pending, func(a, b pendingPage) int { return strings.Compare(a.Path, b.Path) })
 	return out, nil
+}
+
+// openOn is what is open on each page of a draft, as reviewOf last read it.
+func (s *server) openOn(draft string) []reviewPage {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	return append([]reviewPage{}, s.reviews[draft].pages...)
 }
 
 // reviewOf is d's rowReview, read again only when the draft's details have

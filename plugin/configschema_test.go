@@ -143,7 +143,7 @@ func TestConfigSet_RefusesSecretsAndKeepsThemOutOfIni(t *testing.T) {
 }
 
 // TestUnconfigured_KeepsOnlyConfigHandlers: a broken process claims no
-// WORK handlers, but keep the conventional config pair so the plugins
+// WORK handlers, but keep its log and the conventional config pair so the plugins
 // page can configure it into service (describe reads the schema, set
 // validates and persists to the ini file, restart applies). Its schema
 // still rides the register frame so the UI can show what is missing.
@@ -160,8 +160,8 @@ func TestUnconfigured_KeepsOnlyConfigHandlers(t *testing.T) {
 	if err := p.RunUnconfigured(ctx, "EARS_MODEL_DIR is not set"); err != context.Canceled {
 		t.Fatalf("RunUnconfigured with cancelled context = %v, want context.Canceled", err)
 	}
-	if got := p.HandlerCount(); got != 2 {
-		t.Fatalf("HandlerCount = %d unconfigured, want 2 (describe + set only)", got)
+	if got := p.HandlerCount(); got != 3 {
+		t.Fatalf("HandlerCount = %d unconfigured, want 3 (describe, set and the log)", got)
 	}
 	describe, set := configHandlerNames("ears")
 	p.mu.Lock()

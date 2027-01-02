@@ -433,6 +433,11 @@ func (r *PluginRouter) Register(conn PluginConn, p RegisterPayload) error {
 	if conn.Identity() == "" {
 		return fmt.Errorf("plugin router: registration requires an authenticated identity")
 	}
+	for _, h := range p.Handlers {
+		if isOwn(h) {
+			return fmt.Errorf("plugin router: handler %q: names with %q are the server's own", h, OwnPrefix)
+		}
+	}
 
 	r.mu.Lock()
 	if err := r.checkTools(p); err != nil {
@@ -675,6 +680,15 @@ func (r *PluginRouter) pickEntryLocked(handler string) *handlerEntry {
 		}
 	}
 	return best
+}
+
+// Owner is the account of the plugin that serves handler, "" when none does or
+// its connection has none.
+func (r *PluginRouter) Owner(handler string) string {
+	if e := r.pickEntry(handler); e != nil {
+		return e.identity
+	}
+	return ""
 }
 
 // HandlerStats reports current registration state. Used by tests and

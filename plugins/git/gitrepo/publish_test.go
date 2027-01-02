@@ -1,8 +1,11 @@
 package gitrepo
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -370,5 +373,106 @@ func TestPublish_KeepsDraftWithoutDeleteAfter(t *testing.T) {
 	}
 	if draftExists(t, r, id2) || hasLocalRef(r, r.metaBranch(id2)) {
 		t.Error("Merge with deleteAfter kept the draft or details")
+	}
+}
+
+// TestPublisherThatDies is not a test but the program that diesInAPublish starts.
+func TestPublisherThatDies(t *testing.T) {
+	dir := os.Getenv("DIES_IN")
+	if dir == "" {
+		t.Skip("run by diesInAPublish")
+	}
+	r, err := Open(Config{URL: os.Getenv("DIES_URL"), Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := "#!/bin/sh\nrm -f \"$0\"\nkill -9 " + strconv.Itoa(os.Getpid()) + "\nexit 1\n"
+	if err := os.MkdirAll(filepath.Join(r.mainDir, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.mainDir, ".git", "hooks", "pre-push"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := os.Getenv("DIES_DRAFT")
+	res, err := r.Publish(PublishRequest{Worktree: id, ExpectHead: draftHead(t, r, id)})
+	t.Fatalf("lived to say %+v, %v", res, err)
+}
+
+// diesInAPublish has another program publish draft id from r's clone and be killed when
+// it has merged and is about to push.
+func diesInAPublish(t *testing.T, r *Repo, origin, id string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPublisherThatDies$")
+	cmd.Env = append(os.Environ(), "DIES_IN="+filepath.Dir(r.mainDir), "DIES_URL=file://"+origin, "DIES_DRAFT="+id)
+	out, err := cmd.CombinedOutput()
+	if mainHead(t, r) == originRef(t, origin, "main") || strings.Contains(string(out), "lived") {
+		t.Fatalf("no merge was left: %v\n%s", err, out)
+	}
+}
+
+// A publish that the plugin did not live to push is not published: readers do not keep it,
+// and somebody else's publish does not take it along, also when origin has moved on.
+func TestPublish_EndedBeforeThePush(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		for _, then := range []string{"start", "pull", "publish"} {
+			t.Run(fmt.Sprintf("%s, origin moved %v", then, moved), func(t *testing.T) {
+				r, origin := commitFixture(t)
+				alpha := mustDraft(t, r, "a.md", "a\n", "Alpha page")
+				beta := mustDraft(t, r, "b.md", "b\n", "Beta page")
+				diesInAPublish(t, r, origin, alpha)
+				if moved {
+					advanceOrigin(t, origin, "news.md", "news\n")
+				}
+				switch then {
+				case "start":
+					var err error
+					if r, err = Open(Config{URL: "file://" + origin, Dir: filepath.Dir(r.mainDir)}); err != nil {
+						t.Fatal(err)
+					}
+					if got, err := r.Read("", "a.md"); err == nil {
+						t.Errorf("the first reader is given %q", got)
+					}
+				case "pull":
+					if changed, err := r.Pull(); err != nil || !changed || mainHead(t, r) != originRef(t, origin, "main") {
+						t.Errorf("the pull says %v, %v", changed, err)
+					}
+				}
+				if res, err := r.Publish(PublishRequest{Worktree: beta, ExpectHead: draftHead(t, r, beta)}); err != nil || res.Status != PublishPublished {
+					t.Fatalf("says %+v, %v", res, err)
+				}
+				if _, err := run(origin, "cat-file", "-e", "main:a.md"); err == nil {
+					t.Error("the other draft was published with it")
+				}
+				if res, err := r.Publish(PublishRequest{Worktree: alpha, ExpectHead: draftHead(t, r, alpha)}); err != nil || res.Status != PublishPublished {
+					t.Errorf("the other draft: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+}
+
+// Where origin's history was rewritten a pull changes nothing, however often it runs.
+func TestPull_OriginRewritten(t *testing.T) {
+	r, origin := commitFixture(t)
+	id := mustDraft(t, r, "a.md", "a\n", "Alpha page")
+	if res, err := r.Publish(PublishRequest{Worktree: id, ExpectHead: draftHead(t, r, id)}); err != nil || res.Status != PublishPublished {
+		t.Fatalf("says %+v, %v", res, err)
+	}
+	was := mainHead(t, r)
+	gitOut(t, origin, "update-ref", "refs/heads/main", was+"^1")
+	for range 2 {
+		_, _ = r.Pull()
+		if now := mainHead(t, r); now != was {
+			t.Fatalf("main is at %s, was at %s", now, was)
+		}
+	}
+	advanceOrigin(t, origin, "news.md", "news\n")
+	for range 2 {
+		if _, err := r.Pull(); err == nil || mainHead(t, r) != was {
+			t.Errorf("says %v; main is at %s, was at %s", err, mainHead(t, r), was)
+		}
+	}
+	if err := r.Follow(); err != nil || mainHead(t, r) != originRef(t, origin, "main") {
+		t.Errorf("follow says %v", err)
 	}
 }

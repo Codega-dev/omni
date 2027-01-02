@@ -103,6 +103,7 @@ person, like their messages.
 | `chat.models` | `{}` | `{ default, models: [{id, label}], tiers, vision, vision_tiers }` — `tiers` is `["strong"]` when the strong seat is configured, `[]` otherwise; `vision` is the configured `CHAT_VISION_MODELS` ids and `vision_tiers` the tiers whose seat's model takes images, both always arrays; `voice` (bool) and `voice_message` (string) say whether `transcribe` is registered and, when not, why |
 | `chat.conversation.create` | `{ title?, model?, group_id? }` | as the caller: ensures the caller's personal group (named by `group_id` when given) and creates a Conversations ticket in it, default title `New chat`; returns `{ ticket_id }`. Refuses `NOT_ALLOWED` without a caller token or to a non-human identity |
 | `chat.conversation.stop` | `{ ticket_id }` | stops the running turn on the ticket (body from the last draft, row `stopped`, state back to `idle`); answers `{}` when no turn is running |
+| `chat.conversation.usage` | `{ ticket_id }` | how full the caller's conversation is and what the last question and all of them took: `{ context_tokens, context_limit, compact_at, compactions, turn, conversation }`, the last two `{ input_tokens, cached_input_tokens, output_tokens, calls, cost_usd }` with `cost_usd` null without a price |
 | `chat.conversations.import` | `{ group_id? }` | as the caller: ensures the caller's personal group (named by `group_id` when given) and copies the caller's old chat sessions into Conversations tickets in it, once per session — see [Conversations import](#conversations-import); returns `{ copied, skipped, failed: [{session_id, messages, copied}] }`. Refuses `NOT_ALLOWED` without a caller token or to a non-human identity |
 | `chat.conversations.pending` | `{}` | the operator's report on the import: `{ people: [{user_id, sessions, copied, pending}] }`, listing only the people with sessions still pending; reads under the plugin's own key. Not in `roles.txt`: operators run it |
 | `transcribe` | `{ wav }` (base64 of a 16 kHz mono 16-bit PCM WAV, at most 8 MiB) | `{ text, seconds, model, words }`; `words` is an array of `{ text, start_ms, end_ms }`, always present (`[]` when nothing was heard); refuses a missing `wav` (`wav is required`) and any `file_id` (`inline audio only`). Registered only when the speech model loaded |
@@ -265,6 +266,11 @@ conversation, `chat.openai.completions.cancel` and the 60 second idle
 rule end only the stream; `chat.conversation.stop` (`{"ticket_id"}`)
 stops the running turn (body from the last draft, row `stopped`, state
 back to `idle`), and answers `{}` when no turn is running.
+
+A conversation that reaches three quarters of `CHAT_MAX_CONTEXT_TOKENS` has
+its older messages summarised by the model before the next question is
+answered. The thread keeps them; see "Long conversations" in
+`docs/kb/plugins/chat/chat.md`.
 
 ## Images
 

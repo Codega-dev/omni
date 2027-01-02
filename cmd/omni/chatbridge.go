@@ -51,31 +51,23 @@ type chatBridge struct {
 	handlers chatHandlers
 }
 
-// chatBridgeFrom adapts *engine.PluginHTTPHandler to chatBridge. It
-// also gives every registered provider's <prefix>.openai.completions
-// the 10-minute budget (a non-streamed completion waits for the whole
-// answer); providers registered later get their budget when a
-// completion for them is routed.
+// completionBudget is how long a completion may take: a non-streamed one
+// waits for the whole answer.
+const completionBudget = 10 * time.Minute
+
+// chatBridgeFrom adapts *engine.PluginHTTPHandler to chatBridge. A call to
+// any provider's <prefix>.openai.completions gets completionBudget; every
+// other handler keeps its own.
 func chatBridgeFrom(h *engine.PluginHTTPHandler) chatBridge {
 	return chatBridge{
 		call: func(ctx context.Context, handler string, body []byte) ([]byte, error) {
 			if strings.HasSuffix(handler, ".openai.completions") {
-				if h.Timeouts == nil {
-					h.Timeouts = map[string]time.Duration{}
-				}
-				if _, ok := h.Timeouts[handler]; !ok {
-					h.Timeouts[handler] = 10 * time.Minute
-				}
+				return h.CallWithin(ctx, handler, body, completionBudget)
 			}
 			return h.Call(ctx, handler, body)
 		},
 		handlers: h.Router.HandlerStats,
 	}
-}
-
-// chatBridgeCall adapts *engine.PluginHTTPHandler.Call to chatCall.
-func chatBridgeCall(h *engine.PluginHTTPHandler) chatCall {
-	return h.Call
 }
 
 // openaiProviders returns the provider prefixes, sorted, with chat first.

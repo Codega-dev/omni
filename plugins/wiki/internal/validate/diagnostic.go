@@ -31,6 +31,15 @@ const (
 	// CodeUnprintableCharacter is a character of a page's text no bundled font
 	// can draw, which prints as an empty box (warning).
 	CodeUnprintableCharacter = "unprintable_character"
+	// CodeConflictMarkers is a merge left unfinished in the text (error).
+	CodeConflictMarkers = "conflict_markers"
+	// CodeTranslationDiffers is a translation with other blocks, items, columns,
+	// links or images than the default language's page (warning).
+	CodeTranslationDiffers = "translation_differs"
+	// CodeNotADeck is a deck file that cannot be read as a deck (error), and
+	// CodeDeckMarkup a part of a deck that does not come out as meant (warning).
+	CodeNotADeck   = "not_a_deck"
+	CodeDeckMarkup = "deck_markup"
 )
 
 // Anchor kinds. AnchorLink, AnchorImage, AnchorKey (front-matter keys),

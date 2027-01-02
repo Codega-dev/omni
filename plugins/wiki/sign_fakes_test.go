@@ -175,6 +175,18 @@ func (f fakePeople) People(_ context.Context, ids, emails []string) ([]account, 
 	return out, nil
 }
 
+func (f fakePeople) Search(_ context.Context, query string, limit, offset int) ([]account, error) {
+	var out []account
+	for _, a := range f {
+		if a.Kind == "human" && strings.Contains(strings.ToLower(a.Name+"\n"+a.Email), strings.ToLower(query)) {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b account) int { return strings.Compare(a.Name, b.Name) })
+	out = out[min(offset, len(out)):]
+	return out[:min(limit, len(out))], nil
+}
+
 // fakeMail records emails, and fails for the addresses in broken.
 type fakeMail struct {
 	mu     sync.Mutex

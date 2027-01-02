@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +76,30 @@ func TestAFaultKeepsTheOtherSettings(t *testing.T) {
 	}
 	if cfg.RepoURL != "https://example.com/r.git" || cfg.PullInterval != defaultPullInterval {
 		t.Errorf("config with a bad interval = %+v, want the URL and the default interval", cfg)
+	}
+}
+
+func TestLoadGitConfig_Durations(t *testing.T) {
+	url := map[string]string{"GIT_REPO_URL": "git@example.com:org/repo.git"}
+	cfg, reason := loadGitConfigFrom(url)
+	if reason != "" || cfg.PullInterval != 5*time.Minute || cfg.CommandTimeout != 2*time.Minute || cfg.CloneTimeout != 30*time.Minute {
+		t.Errorf("without settings: %+v, %q", cfg, reason)
+	}
+	for key, of := range map[string]func(Config) time.Duration{
+		"GIT_PULL_INTERVAL":   func(c Config) time.Duration { return c.PullInterval },
+		"GIT_COMMAND_TIMEOUT": func(c Config) time.Duration { return c.CommandTimeout },
+		"GIT_CLONE_TIMEOUT":   func(c Config) time.Duration { return c.CloneTimeout },
+	} {
+		values := maps.Clone(url)
+		values[key] = "90s"
+		if cfg, reason := loadGitConfigFrom(values); reason != "" || of(cfg) != 90*time.Second {
+			t.Errorf("%s = 90s: %+v, %q", key, cfg, reason)
+		}
+		for _, wrong := range []string{"0", "-1m", "soon"} {
+			values[key] = wrong
+			if _, reason := loadGitConfigFrom(values); !strings.Contains(reason, key) {
+				t.Errorf("%s = %s: %q", key, wrong, reason)
+			}
+		}
 	}
 }

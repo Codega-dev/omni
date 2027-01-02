@@ -103,3 +103,17 @@ func setRepoAnchor(t *testing.T, dir string) {
 	repoAnchor = dir
 	t.Cleanup(func() { repoAnchor = old })
 }
+
+// TestLoadWikiConfig_GuideChangeLog: the setting is off unless it says on, and a word
+// that is neither is a fault.
+func TestLoadWikiConfig_GuideChangeLog(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "off": false, "On": true, "true": true} {
+		cfg, reason := loadWikiConfigFrom(map[string]string{"WIKI_GUIDE_CHANGE_LOG": v})
+		if reason != "" || cfg.GuideChangeLog != want {
+			t.Errorf("%q: %v, %q", v, cfg.GuideChangeLog, reason)
+		}
+	}
+	if _, reason := loadWikiConfigFrom(map[string]string{"WIKI_GUIDE_CHANGE_LOG": "maybe"}); reason == "" {
+		t.Error("a word that is neither was taken")
+	}
+}

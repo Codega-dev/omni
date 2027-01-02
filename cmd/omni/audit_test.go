@@ -24,7 +24,7 @@ var explicitInstrumentation = []struct {
 	event string
 }{
 	{"/auth/{provider}/callback", "oidc.go", "func (h *oidcHandler) callback", "login"},
-	{"DELETE /auth/keys/{id}", "revocation.go", "func (s selfService) revokeKey", "apikey.revoke"},
+	{"DELETE /auth/keys/{id}", "revocation.go", "func (s selfService) revokeOwn", "apikey.revoke"},
 	{"POST /auth/signout-everywhere", "revocation.go", "func (s selfService) signOutEverywhere", "signout.everywhere"},
 	{"apikey issuance (server apikey)", "apikey.go", "func ensureAPIKey", "apikey.issue"},
 	{"apikey issuance (SSO desktop)", "oidc.go", "func (h *oidcHandler) mintAPIKey", "apikey.issue"},
@@ -34,7 +34,7 @@ var explicitInstrumentation = []struct {
 	{"/plugins/kill", "pluginkill.go", "func pluginKillHandler", "plugin.kill"},
 	{"/plugins/enable", "pluginlifecycle.go", "func pluginEnableHandler", "plugin.enable"},
 	{"/plugins/disable", "pluginlifecycle.go", "func pluginDisableHandler", "plugin.disable"},
-	{"/plugins/restart", "pluginlifecycle.go", "func pluginRestartHandler", "plugin.restart"},
+	{"/plugins/restart", "pluginlifecycle.go", "func restartPlugin", "plugin.restart"},
 	{"/plugins/approve", "pluginapprove.go", "func pluginApproveHandler", "plugin.verdict"},
 	{"/schema/apply", "schema.go", "func (s *schemaServer) handleApply", "schema.apply"},
 	{"/apps/publish", "apps.go", "func (p *appPublisher) publish", "app.publish"},

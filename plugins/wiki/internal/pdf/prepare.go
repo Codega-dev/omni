@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 
+	"github.com/ricochet2200/glimmer/anchors"
 	"github.com/ricochet2200/glimmer/core"
 	"github.com/ricochet2200/glimmer/editors"
 )
@@ -236,7 +236,7 @@ func (x *linkIndex) resolver(from string) func(string) (string, string) {
 			if decoded, err := url.PathUnescape(fragment); err == nil {
 				fragment = decoded
 			}
-			if place := target + "#" + slug(fragment); x.headings[place] {
+			if place := target + "#" + anchors.Slug(fragment); x.headings[place] {
 				return "", place
 			}
 		}
@@ -248,18 +248,4 @@ func (x *linkIndex) resolver(from string) func(string) (string, string) {
 func hasScheme(s string) bool {
 	first, _, _ := strings.Cut(s, "/")
 	return strings.Contains(first, ":")
-}
-
-// slug is the name glimmer gives a heading's text in a place.
-func slug(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		switch {
-		case r == ' ':
-			b.WriteByte('-')
-		case unicode.IsLetter(r), unicode.IsDigit(r), r == '-', r == '_':
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }

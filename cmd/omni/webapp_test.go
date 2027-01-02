@@ -187,3 +187,47 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// TestWebappHandler_NotFoundPage: an app's 404.html answers a browser that goes to
+// an address without a file, and nothing else changes.
+func TestWebappHandler_NotFoundPage(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("index.html", "app")
+	write("app.js", "code")
+	h := webappHandler(dir, "https://wiki.example.com")
+	get := func(path, accept string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", accept)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const navigates = "text/html,application/xhtml+xml,*/*;q=0.8"
+	if rec := get("/guides/setup/", navigates); rec.Code != 404 || contains(rec.Body.String(), "moved") {
+		t.Errorf("without 404.html: %d %q", rec.Code, rec.Body)
+	}
+	write("404.html", "<script>moved()</script>")
+	for _, path := range []string{"/guides/setup/", "/guides/v1.2/setup.md", "/guides/../old"} {
+		rec := get(path, navigates)
+		if rec.Code != 404 || rec.Body.String() != "<script>moved()</script>" {
+			t.Errorf("%s: %d %q", path, rec.Code, rec.Body)
+		}
+		if csp := rec.Header().Get("Content-Security-Policy"); !contains(csp, cspHash([]byte("moved()"))) {
+			t.Errorf("%s: the page's own script may not run: %s", path, csp)
+		}
+	}
+	if rec := get("/", navigates); rec.Code != 200 || rec.Body.String() != "app" {
+		t.Errorf("/: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get("/app.js", navigates); rec.Code != 200 || rec.Body.String() != "code" {
+		t.Errorf("/app.js: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get("/gone.js", "*/*"); rec.Code != 404 || contains(rec.Body.String(), "moved") {
+		t.Errorf("a script that is not there: %d %q", rec.Code, rec.Body)
+	}
+}

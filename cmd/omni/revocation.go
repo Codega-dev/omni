@@ -155,17 +155,16 @@ type ownKey struct {
 	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	LastUsed  *time.Time `json:"last_used,omitempty"`
+	Limits    *keyLimits `json:"limits,omitempty"`  // nil: all that its owner may
+	Current   bool       `json:"current,omitempty"` // the key this request was made with
 }
 
-// selfService serves GET /auth/keys, DELETE /auth/keys/{id}, and
+// selfService serves GET and POST /auth/keys, DELETE /auth/keys/{id}, and
 // POST /auth/signout-everywhere for the authenticated person. Each acts
 // only on the caller's own credentials, so it needs no grant: the
 // ApiKeys table itself stays a root-only write (writescope.go).
 type selfService struct {
-	db interface {
-		adminAuditDB
-		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	}
+	db  adminQueryDB
 	log *slog.Logger
 	// grants revokes a person's OAuth grants; nil means the Postgres store
 	// over db.
@@ -187,25 +186,34 @@ func (s selfService) listKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "self-service is for signed-in people", http.StatusForbidden)
 		return
 	}
-	rows, err := s.db.Query(r.Context(),
-		`SELECT id::text, name, created_at, expires_at, last_used
-		   FROM apikeys WHERE user_id = $1::uuid ORDER BY created_at DESC`, u.ID)
+	keys, err := s.keysOf(r.Context(), u)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+}
+
+// keysOf is u's own keys, the newest first.
+func (s selfService) keysOf(ctx context.Context, u auth.User) ([]ownKey, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT id::text, name, created_at, expires_at, last_used, limits
+		   FROM apikeys WHERE user_id = $1::uuid ORDER BY created_at DESC`, u.ID)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	keys := []ownKey{}
 	for rows.Next() {
 		var k ownKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.CreatedAt, &k.ExpiresAt, &k.LastUsed); err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
+		if err := rows.Scan(&k.ID, &k.Name, &k.CreatedAt, &k.ExpiresAt, &k.LastUsed, &k.Limits); err != nil {
+			return nil, err
 		}
+		k.Current = k.ID == u.KeyID
 		keys = append(keys, k)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	return keys, rows.Err()
 }
 
 func (s selfService) revokeKey(w http.ResponseWriter, r *http.Request) {
@@ -214,20 +222,28 @@ func (s selfService) revokeKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "self-service is for signed-in people", http.StatusForbidden)
 		return
 	}
-	id := r.PathValue("id")
-	tag, err := s.db.Exec(r.Context(),
-		`DELETE FROM apikeys WHERE id::text = $1 AND user_id = $2::uuid`, id, u.ID)
+	found, err := s.revokeOwn(r.Context(), u, r.PathValue("id"), r.RemoteAddr)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if !found {
 		// Someone else's key and no key at all look the same.
 		http.NotFound(w, r)
 		return
 	}
-	auditAdmin(r.Context(), s.db, s.log, adminAuditEvent{Action: "apikey.revoke", ResourceType: "apikeys", ResourceID: id, Message: "revoked by its owner", Source: "auth", RequestIP: r.RemoteAddr, ActorID: u.ID, ActorKind: u.Kind})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// revokeOwn deletes the key id if it is u's, and reports whether it was.
+func (s selfService) revokeOwn(ctx context.Context, u auth.User, id, ip string) (bool, error) {
+	tag, err := s.db.Exec(ctx,
+		`DELETE FROM apikeys WHERE id::text = $1 AND user_id = $2::uuid`, id, u.ID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	auditAdmin(ctx, s.db, s.log, adminAuditEvent{Action: "apikey.revoke", ResourceType: "apikeys", ResourceID: id, Message: "revoked by its owner", Source: "auth", RequestIP: ip, ActorID: u.ID, ActorKind: u.Kind})
+	return true, nil
 }
 
 // signOutEverywhere ends every session, deletes every API key and revokes

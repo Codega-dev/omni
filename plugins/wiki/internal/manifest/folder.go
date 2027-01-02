@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"example.com/omni-plugin-wiki/internal/pdf"
@@ -9,7 +10,7 @@ import (
 )
 
 // Folder lays out the folder node slug of the sidebar tree as pdf entries in
-// sidebar order: the folder's own page (_index.md or index.md) first at level
+// sidebar order: the folder's own page (_index.md, index.md or _index.ss) first at level
 // 1, then its pages at level 2, then each sub-folder as a section one level
 // deeper whose intro is that sub-folder's own page, with its pages and
 // sub-folders following recursively. Hidden nodes are not in the tree that
@@ -70,7 +71,7 @@ func ownPlace(p *wikitree.Page) string {
 	if p.Path != "" {
 		return p.Path
 	}
-	return p.Slug + ".md"
+	return wikitree.File(p.Slug)
 }
 
 // lookupPage is the page node's entry in pages, matched by slug.
@@ -82,22 +83,18 @@ func lookupPage(node *wikitree.PageNode, pages map[string]*wikitree.Page) *wikit
 }
 
 // ownPage is a folder node's own page, taken from its index page slug or, for
-// a folder without a slug, from index.md or _index.md in its directory.
+// a folder without a slug, from index.md, _index.md or _index.ss in its directory.
 func ownPage(node *wikitree.PageNode, pages map[string]*wikitree.Page) *wikitree.Page {
 	if p := lookupPage(node, pages); p != nil {
 		return p
 	}
 	dir := folderDir(node)
-	if dir == "" {
-		if p := pages["index"]; p != nil {
+	for _, name := range indexSlugs {
+		if p := pages[path.Join(dir, name)]; p != nil {
 			return p
 		}
-		return pages["_index"]
 	}
-	if p := pages[dir+"/index"]; p != nil {
-		return p
-	}
-	return pages[dir+"/_index"]
+	return nil
 }
 
 // isFolderNode reports whether n is a folder in the sidebar tree.
@@ -132,19 +129,16 @@ func folderSlug(s string) string {
 	return s
 }
 
+// indexSlugs are the names of a folder's own page.
+var indexSlugs = []string{"index", "_index", "_index.ss"}
+
 // trimIndexSlug reports whether slug names an index page and gives its folder
 // directory, "" at the top level.
 func trimIndexSlug(slug string) (dir string, ok bool) {
-	if slug == "index" || slug == "_index" {
-		return "", true
+	if !slices.Contains(indexSlugs, path.Base(slug)) {
+		return "", false
 	}
-	switch {
-	case strings.HasSuffix(slug, "/index"):
-		return strings.TrimSuffix(slug, "/index"), true
-	case strings.HasSuffix(slug, "/_index"):
-		return strings.TrimSuffix(slug, "/_index"), true
-	}
-	return "", false
+	return strings.TrimPrefix(path.Dir("/"+slug), "/"), true
 }
 
 // folderDir is the directory path of a folder node. A folder with no own page

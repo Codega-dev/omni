@@ -99,3 +99,30 @@ func TestShippedSignaturesView_ServedAndBound(t *testing.T) {
 		}
 	}
 }
+
+// TestShippedSearch_RoomForRepositoriesOnRequest proves that the slot for the choice of a
+// repository is before the ways to search, and is hidden until the host's row says that it
+// fills it: what is hidden takes no room, not even the gap beside it.
+func TestShippedSearch_RoomForRepositoriesOnRequest(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("pages", "search.glimmer.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reasons := plugin.ValidateGoSource("search.glimmer.go", raw); len(reasons) > 0 {
+		t.Fatalf("search.glimmer.go: %s", strings.Join(reasons, "; "))
+	}
+	src := string(raw)
+	for _, want := range []string{
+		`wiki_search_repos.SetVisible(false)`,
+		`{"Target": "wiki-search-repos", "Name": "repositories"}`,
+		`{"Target": "wiki-search-repos", "Column": "repositories", "Property": "Visible"}`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	slot, ways := strings.Index(src, `wiki_search_how.AddChild(wiki_search_repos)`), strings.Index(src, `wiki_search_how.AddChild(wiki_search_smart)`)
+	if slot < 0 || ways < slot {
+		t.Error("the slot is not before the ways to search")
+	}
+}

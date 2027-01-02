@@ -69,7 +69,7 @@ func (i *Issuer) IssueSigningProof(u User, authTime time.Time, method string, no
 	switch {
 	case u.ID == "":
 		return "", SigningProof{}, errors.New("auth: signing proof needs a subject")
-	case u.Kind != "human" || u.Actor != "" || u.Client != "" || u.Audience != "" || u.GroupBound != "":
+	case u.Kind != "human" || u.Actor != "" || u.Client != "" || u.Audience != "" || u.GroupBound != "" || u.Limit != nil:
 		return "", SigningProof{}, errors.New("auth: signing proofs are issued only to a person, never to an acting or bound credential")
 	case method != SignInOIDC && method != SignInEmail:
 		return "", SigningProof{}, fmt.Errorf("auth: unknown sign-in method %q", method)

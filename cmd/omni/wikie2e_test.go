@@ -232,6 +232,9 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "access", w.testAccess)
 	o.run(t, "read", w.testRead)
 	o.run(t, "screens", w.testScreens)
+	o.run(t, "the server's pages", w.testServerPages)
+	o.run(t, "the page of repositories", w.testGitPage)
+	o.run(t, "the wiki's pages", w.testWikiPages)
 	o.run(t, "people", w.testPeople)
 	o.run(t, "pdf", w.testPDF)
 	o.run(t, "draft", w.testDraft)
@@ -243,16 +246,18 @@ func testWiki(t *testing.T, e *e2eEnv) {
 	o.run(t, "images", w.testImages)
 	o.run(t, "restart", w.testRestart)
 	o.run(t, "signing", w.testSigning)
-	o.run(t, "languages and guides", w.testLanguages) // the last: the wiki is another one after it
+	o.run(t, "search", w.testSearch)
+	o.run(t, "languages and guides", w.testLanguages) // the wiki is another one after it
+	o.run(t, "translating", w.testTranslating)        // the last: it has a chat plugin after it
 }
 
 func (w *world) testAccess(t *testing.T) {
 	for p, want := range map[*person]string{
-		w.rita: `{"read":true,"edit":false,"publish":false}`,
+		w.rita: `{"read":true,"edit":false,"publish":false,"improve":false}`,
 		// Every editor also publishes, by the block in roles.txt that says so.
-		w.eli:  `{"read":true,"edit":true,"publish":true}`,
-		w.emma: `{"read":true,"edit":true,"publish":true}`,
-		w.pat:  `{"read":true,"edit":true,"publish":true}`,
+		w.eli:  `{"read":true,"edit":true,"publish":true,"improve":false}`,
+		w.emma: `{"read":true,"edit":true,"publish":true,"improve":false}`,
+		w.pat:  `{"read":true,"edit":true,"publish":true,"improve":false}`,
 	} {
 		if got := jsonOf(t, p, "wiki.access", nil); got != want {
 			t.Errorf("%s: %s, want %s", p.email, got, want)
@@ -731,9 +736,13 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.save":                 {"draft": draft, "message": "x", "path": path, "source": file["source"], "base_version": pg.Version},
 		"wiki.save_many":            {"draft": draft, "message": "x", "files": []any{file}},
 		"wiki.page_path":            {"title": "New"},
+		"wiki.problems":             {},
 		"wiki.refresh":              {},
 		"wiki.draft.create":         {"name": "Mine"},
+		"wiki.history.restore":      {"draft": draft, "path": path, "version": pg.Version},
 		"wiki.draft.assign":         {"draft": draft, "assignee": w.rita.email},
+		"wiki.draft.rename":         {"draft": draft, "name": "Ours"},
+		"wiki.people":               {"query": "a"},
 		"wiki.draft.discard":        {"draft": draft},
 		"wiki.draft.discard_any":    {"draft": draft},
 		"wiki.draft.publish":        {"draft": draft, "statuses": true},
@@ -745,9 +754,25 @@ func (w *world) testRefusals(t *testing.T) {
 		"wiki.signatures.unrequest": {"draft": draft},
 		"wiki.image.upload":         {"name": "x.png", "type": "image/png", "size": 9},
 		"wiki.image.save":           {"draft": draft, "slug": "guides/watch", "ref": "images/x.png", "file_id": w.rita.id},
+		"wiki.image.import":         {"draft": draft, "slug": "guides/watch", "ref": "images/x", "url": "https://example.com/x.png"},
 	}
-	may := []string{"wiki.access", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_page",
-		"wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.review.comment", "wiki.review.read", "wiki.search",
+	// The rest of an editor's: the refusal comes before the request is read.
+	for _, h := range []string{
+		"wiki.apply_addition", "wiki.apply_additions", "wiki.assist.cancel", "wiki.assist.edit",
+		"wiki.assist.info", "wiki.assist.outline", "wiki.assist.questions", "wiki.assist.save",
+		"wiki.assist.status", "wiki.assist.targets", "wiki.assist.transcribe", "wiki.assist.upload",
+		"wiki.assist.video", "wiki.assist.write", "wiki.autolink", "wiki.check_coverage",
+		"wiki.draft.publish_check", "wiki.draft.revert", "wiki.draft.schedule", "wiki.draft.sync",
+		"wiki.draft.unschedule", "wiki.extract_additions", "wiki.guide.create", "wiki.improve", "wiki.logs.read", "wiki.plan_addition",
+		"wiki.reindex", "wiki.save_page", "wiki.search.reports", "wiki.translate.cancel", "wiki.translate.status", "wiki.translate",
+		"wiki.translation.confirm", "wiki.translation.guidance", "wiki.translations",
+	} {
+		reader[h] = obj{"draft": draft, "path": path}
+	}
+	may := []string{"wiki.access", "wiki.data.read", "wiki.draft.comment", "wiki.draft.comments", "wiki.draft.details", "wiki.draft.pages", "wiki.drafts.list", "wiki.find_pages", "wiki.get_draft", "wiki.get_history", "wiki.get_page", "wiki.grep",
+		"wiki.guide", "wiki.guides", "wiki.history", "wiki.image.read", "wiki.inbound", "wiki.languages", "wiki.list_drafts", "wiki.meta_schema", "wiki.page", "wiki.pdf", "wiki.pdf.outline", "wiki.repos", "wiki.review.comment", "wiki.review.read", "wiki.search",
+		"wiki.search.answer", "wiki.search.feedback", "wiki.search.options", "wiki.search.query",
+		"wiki.sheet.add", "wiki.sheet.ask", "wiki.sheet.edit", "wiki.sheet.file", "wiki.sheet.how", "wiki.sheet.load", "wiki.sheet.remove", "wiki.sheet.rows", "wiki.sheet.stop",
 		"wiki.sign", "wiki.sign.withdraw", "wiki.signatures.history", "wiki.signatures.state", "wiki.tree", "wiki.validate", "wiki.views.describe"}
 	for _, h := range w.plugin(w.op, "wiki").Handlers {
 		body, no := reader[h]
@@ -761,6 +786,10 @@ func (w *world) testRefusals(t *testing.T) {
 		refused(t, w.olga, h, body, "403")
 		refused(t, w.nobody, h, body, "401")
 	}
+
+	// The configuration is the whole plugin's: no wiki role has it.
+	refused(t, w.pat, "wiki.config.describe", obj{}, "403")
+	refused(t, w.pat, "wiki.config.set", reader["wiki.config.set"], "403")
 
 	// The git plugin answers the wiki, and never a person.
 	handlers := w.plugin(w.op, "git").Handlers

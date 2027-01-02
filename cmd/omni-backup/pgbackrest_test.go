@@ -47,9 +47,10 @@ func (f *fakeRunner) all() []string {
 
 func withRunner(t *testing.T, r *fakeRunner) {
 	t.Helper()
-	old := runCmd
+	old, oldNewest := runCmd, pgBackRestNewest
 	runCmd = r.run
-	t.Cleanup(func() { runCmd = old })
+	pgBackRestNewest.full, pgBackRestNewest.any = time.Time{}, time.Time{}
+	t.Cleanup(func() { runCmd, pgBackRestNewest = old, oldNewest })
 }
 
 func withCfg(t *testing.T, mutate func(*Config)) {
@@ -88,7 +89,7 @@ func TestPgBackRestConfig_Renders(t *testing.T) {
 		"[global]", "repo1-type=s3", "repo1-s3-bucket=bucket",
 		"repo1-s3-key=kid", "repo1-s3-key-secret=appkey",
 		"repo1-s3-endpoint=s3.example.com\n", "repo1-s3-region=us-west-004",
-		"repo1-path=backups/dom/pgbackrest", "compress-type=zst",
+		"repo1-path=/backups/dom/pgbackrest", "compress-type=zst",
 		"repo1-bundle=y", "repo1-block=y",
 		"archive-async=y", "spool-path=",
 		"archive-push-queue-max=4294967296",
@@ -359,7 +360,7 @@ func TestPgBackRestBaseBackupSchedule_15Days(t *testing.T) {
 		if b.kind != want[i] {
 			t.Errorf("day %d: kind %q, want %q", i, b.kind, want[i])
 		}
-		if !strings.Contains(b.cmd, "timescaledb:2.32.0") {
+		if !strings.Contains(b.cmd, "timescaledb=2.32.0") {
 			t.Errorf("day %d: no timescaledb annotation: %s", i, b.cmd)
 		}
 	}
@@ -377,6 +378,7 @@ func TestPgBackRestWALCheck_AdvancesOnArchivedAndStaysOnMissing(t *testing.T) {
 	oldSwitch, oldArch, oldInt, oldDl := walSwitchFunc, walArchivedFunc, walPollInterval, walDeadline
 	t.Cleanup(func() {
 		walSwitchFunc, walArchivedFunc, walPollInterval, walDeadline = oldSwitch, oldArch, oldInt, oldDl
+		walPending.segment = ""
 	})
 	walPollInterval = time.Millisecond
 	walDeadline = 5 * time.Millisecond
@@ -513,23 +515,18 @@ func TestPgBackRestScheduleAsync_NoOverlapNoLock(t *testing.T) {
 	oldAvail, oldExists := pgBackRestExists, pgUnitExists
 	pgBackRestExists = func() bool { return true }
 	pgUnitExists = func(string) bool { return true }
-	oldSwitch, oldArch := walSwitchFunc, walArchivedFunc
-	t.Cleanup(func() {
-		pgBackRestExists, pgUnitExists = oldAvail, oldExists
-		walSwitchFunc, walArchivedFunc = oldSwitch, oldArch
-	})
+	t.Cleanup(func() { pgBackRestExists, pgUnitExists = oldAvail, oldExists })
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	var switches int32
-	walSwitchFunc = func() (string, error) {
-		if atomic.AddInt32(&switches, 1) == 1 {
-			close(entered)
-		}
-		<-release
-		return "00000001000000000000000A", nil
-	}
-	walArchivedFunc = func() (string, error) { return "00000001000000000000000A", nil }
+	var backups int32
 	withRunner(t, &fakeRunner{respond: func(name string, args []string) ([]byte, error) {
+		if contains(args, "--type=full") {
+			if atomic.AddInt32(&backups, 1) == 1 {
+				close(entered)
+			}
+			<-release
+			return nil, nil
+		}
 		if contains(args, "--output=json") {
 			return []byte(`[{"name":"omni","backup":[]}]`), nil
 		}
@@ -555,12 +552,12 @@ func TestPgBackRestScheduleAsync_NoOverlapNoLock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if n := atomic.LoadInt32(&switches); n != 1 {
-		t.Errorf("WAL switches = %d, want 1 (no overlap)", n)
+	if n := atomic.LoadInt32(&backups); n != 1 {
+		t.Errorf("base backups = %d, want 1 (no overlap)", n)
 	}
 	backupMu.Lock()
 	defer backupMu.Unlock()
-	if st.LastBackupAt["wal"] != now.Format(time.RFC3339) || st.LastBackupAt["5min"] != "x" {
-		t.Errorf("state = %v, want wal merged and the tier key kept", st.LastBackupAt)
+	if st.LastBackupAt["base"] != now.Format(time.RFC3339) || st.LastBackupAt["5min"] != "x" {
+		t.Errorf("state = %v, want base merged and the tier key kept", st.LastBackupAt)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"path"
 	"strings"
 
@@ -64,6 +65,8 @@ type Config struct {
 	Backend      string
 	GitWorktree  string
 	SearchRepoID string
+	// Content is what pages may hold: see contentConfig.
+	Content contentConfig
 	// ContentDir is WIKI_CONTENT_DIR without slashes at its ends: the folder of
 	// the repository that is the wiki's root, "" for the repository's own.
 	ContentDir string
@@ -72,12 +75,33 @@ type Config struct {
 	// covers every page.
 	LanguageFolders string
 	SignScope       sign.Scope
+	// GuideChangeLog is WIKI_GUIDE_CHANGE_LOG: see changeLogGate.
+	GuideChangeLog bool
 	// BrandDir is WIKI_BRAND_DIR as written: the folder holding brand.json and
 	// its pictures, or empty for no brand.
 	BrandDir string
+	// ImprovePrompt is WIKI_IMPROVE_PROMPT as written: "" for improvePrompt, noImprove
+	// for no wiki.improve.
+	ImprovePrompt string
 	// Brand is the brand loaded from BrandDir. It is the zero Brand when
 	// BrandDir is unset or its folder could not be read.
 	Brand brand.Brand
+	// Name is the repository's name in WIKI_REPOSITORIES, "" for the first one.
+	// Title and Description are for people. GroupID is the group whose wiki roles
+	// reach the repository, "" for everybody's (one repository only).
+	Name, Title, Description, GroupID string
+	// GitRepo is the repository's name in the git plugin, "" for its first.
+	GitRepo string
+	// RulesPage is WIKI_RULES_PAGE: the path of the page whose rules wiki.check_text
+	// holds a text against, "" for none.
+	RulesPage string
+	// Repositories are the others, and RepositoriesList what WIKI_REPOSITORIES says.
+	Repositories     []Config
+	RepositoriesList string
+	// Notify is whether people are mailed about drafts (notify.go); MailName
+	// is what such mail calls the wiki and AppURL its web address, for links.
+	Notify           bool
+	MailName, AppURL string
 }
 
 // loadWikiConfig reads the config file and applies dev defaults. A non-empty
@@ -112,6 +136,10 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if searchRepoID == "" {
 		searchRepoID = defaultSearchRepoID
 	}
+	content, err := parseContentConfig(get)
+	if err != nil {
+		return Config{Endpoint: endpoint}, err.Error()
+	}
 	contentDir, err := parseContentDir(get("WIKI_CONTENT_DIR"))
 	if err == nil && contentDir != "" && backend != "git" {
 		err = errors.New("needs WIKI_BACKEND = git")
@@ -119,10 +147,22 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 	if err != nil {
 		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_CONTENT_DIR: %v", err)
 	}
+	notify, mailName, appURL, err := parseNotices(get("WIKI_NOTIFY"), get("WIKI_MAIL_NAME"), get("WIKI_APP_URL"))
+	if err != nil {
+		return Config{Endpoint: endpoint}, err.Error()
+	}
 	folders := get("WIKI_LANGUAGE_FOLDERS")
 	scope, err := parseLanguageFolders(folders, contentDir)
 	if err != nil {
 		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_LANGUAGE_FOLDERS: %v", err)
+	}
+	changeLog := false
+	switch v := strings.ToLower(get("WIKI_GUIDE_CHANGE_LOG")); v {
+	case "on", "true":
+		changeLog = true
+	case "", "off", "false":
+	default:
+		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_GUIDE_CHANGE_LOG: %q is not on or off", v)
 	}
 	brandDir := get("WIKI_BRAND_DIR")
 	var loadedBrand brand.Brand
@@ -137,17 +177,58 @@ func loadWikiConfigFrom(values map[string]string) (Config, string) {
 			loadedBrand = b
 		}
 	}
-	return Config{
+	rulesPage := strings.TrimPrefix(get("WIKI_RULES_PAGE"), "/")
+	if rulesPage != "" && !strings.HasSuffix(rulesPage, ".md") {
+		return Config{Endpoint: endpoint}, fmt.Sprintf("WIKI_RULES_PAGE: %q is not a page's file path, such as writing/rules.md", rulesPage)
+	}
+	cfg := Config{
+		Title:            get("WIKI_TITLE"),
+		Description:      get("WIKI_DESCRIPTION"),
+		GroupID:          get("WIKI_GROUP_ID"),
+		GitRepo:          get("WIKI_GIT_REPO"),
+		RepositoriesList: get("WIKI_REPOSITORIES"),
+
 		Endpoint:        endpoint,
 		Backend:         backend,
 		GitWorktree:     get("WIKI_GIT_WORKTREE"),
 		SearchRepoID:    searchRepoID,
+		Content:         content,
 		ContentDir:      contentDir,
 		LanguageFolders: folders,
 		SignScope:       scope,
+		GuideChangeLog:  changeLog,
 		BrandDir:        brandDir,
+		RulesPage:       rulesPage,
+		ImprovePrompt:   get("WIKI_IMPROVE_PROMPT"),
 		Brand:           loadedBrand,
-	}, ""
+		Notify:          notify,
+		MailName:        mailName,
+		AppURL:          appURL,
+	}
+	repos, reason := loadRepositories(values, cfg)
+	if reason != "" {
+		return Config{Endpoint: endpoint}, reason
+	}
+	cfg.Repositories = repos
+	return cfg, ""
+}
+
+// parseNotices reads the settings of mail about drafts: off unless WIKI_NOTIFY
+// is "on".
+//
+// **On any other value, or an address that is not an http(s) one:** an error.
+func parseNotices(notify, name, appURL string) (bool, string, string, error) {
+	switch strings.ToLower(notify) {
+	case "", "on", "off":
+	default:
+		return false, "", "", fmt.Errorf("unknown WIKI_NOTIFY %q (expected on or off)", notify)
+	}
+	if appURL != "" {
+		if u, err := url.Parse(appURL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return false, "", "", fmt.Errorf("WIKI_APP_URL: %q is not a web address", appURL)
+		}
+	}
+	return strings.EqualFold(notify, "on"), name, appURL, nil
 }
 
 // parseContentDir reads the folder of the repository that is the wiki's root.
@@ -265,9 +346,24 @@ func declareValues(cfg Config) map[string]any {
 		"WIKI_BACKEND":        cfg.Backend,
 		"WIKI_GIT_WORKTREE":   cfg.GitWorktree,
 		"WIKI_SEARCH_REPO_ID": cfg.SearchRepoID,
+		"WIKI_IMAGE_HOSTS":    cfg.Content.imageHosts,
+		"WIKI_INLINE_IMAGES":  cfg.Content.inlineImages,
+		"WIKI_ICONS_FILE":     cfg.Content.iconsFile,
 
 		"WIKI_CONTENT_DIR":      cfg.ContentDir,
 		"WIKI_LANGUAGE_FOLDERS": cfg.LanguageFolders,
+		"WIKI_GUIDE_CHANGE_LOG": map[bool]string{true: "on", false: "off"}[cfg.GuideChangeLog],
 		"WIKI_BRAND_DIR":        cfg.BrandDir,
+		"WIKI_RULES_PAGE":       cfg.RulesPage,
+		"WIKI_IMPROVE_PROMPT":   cfg.ImprovePrompt,
+
+		"WIKI_TITLE":        cfg.Title,
+		"WIKI_DESCRIPTION":  cfg.Description,
+		"WIKI_GROUP_ID":     cfg.GroupID,
+		"WIKI_GIT_REPO":     cfg.GitRepo,
+		"WIKI_REPOSITORIES": cfg.RepositoriesList,
+		"WIKI_NOTIFY":       map[bool]string{true: "on", false: "off"}[cfg.Notify],
+		"WIKI_MAIL_NAME":    cfg.MailName,
+		"WIKI_APP_URL":      cfg.AppURL,
 	}
 }

@@ -47,6 +47,12 @@ type adminAuditDB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// adminQueryDB is adminAuditDB for what also lists rows.
+type adminQueryDB interface {
+	adminAuditDB
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // adminAuditEvent is one auth/admin-plane trail row. Action is the
 // operation ("login", "apikey.issue", "plugin.kill", "schema.apply",
 // "plugin.config", "bootstrap.user"); ResourceType is the affected
@@ -173,7 +179,8 @@ var adminAuditRoutes = []adminRoute{
 	{Route: "apikey issuance (server apikey)", Handler: "ensureAPIKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "apikey issuance (SSO desktop)", Handler: "oidcHandler.mintAPIKey", Kind: "explicit", Event: "apikey.issue"},
 	{Route: "apikey revocation", Handler: "deleteApiKeys mutation", Kind: "central", Event: "delete"},
-	{Route: "DELETE /auth/keys/{id}", Handler: "selfService.revokeKey", Kind: "explicit", Event: "apikey.revoke"},
+	{Route: "POST /auth/keys", Handler: "selfService.issueOwn", Kind: "explicit", Event: "apikey.issue"},
+	{Route: "DELETE /auth/keys/{id}", Handler: "selfService.revokeOwn", Kind: "explicit", Event: "apikey.revoke"},
 	{Route: "POST /auth/signout-everywhere", Handler: "selfService.signOutEverywhere", Kind: "explicit", Event: "signout.everywhere"},
 	{Route: "/auth/sign/* (proof minted)", Handler: "signingHandler.mint", Kind: "explicit", Event: "signing.proof.mint"},
 	{Route: "/auth/sign/* (refused)", Handler: "signingHandler.refuseMint", Kind: "explicit", Event: "signing.proof.mint"},
@@ -182,7 +189,7 @@ var adminAuditRoutes = []adminRoute{
 	{Route: "/plugins/enable", Handler: "pluginEnableHandler", Kind: "explicit", Event: "plugin.enable"},
 	{Route: "/plugins/enable (module)", Handler: "pluginEnableOrModuleHandler", Kind: "explicit", Event: "plugin.module.enable"},
 	{Route: "/plugins/disable", Handler: "pluginDisableHandler", Kind: "explicit", Event: "plugin.disable"},
-	{Route: "/plugins/restart", Handler: "pluginRestartHandler", Kind: "explicit", Event: "plugin.restart"},
+	{Route: "/plugins/restart", Handler: "restartPlugin", Kind: "explicit", Event: "plugin.restart"},
 	{Route: "/plugins/approve", Handler: "pluginApproveHandler", Kind: "explicit", Event: "plugin.verdict"},
 	{Route: "/accessrequests/approve", Handler: "accessRequestsApproveHandler", Kind: "explicit", Event: "accessrequests.approve"},
 	{Route: "/accessrequests/deny", Handler: "accessRequestsDenyHandler", Kind: "explicit", Event: "accessrequests.deny"},

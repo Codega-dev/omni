@@ -211,6 +211,13 @@ outranks an allow, regardless of group depth or rule order.*
 `POST /access/explain` reports which memberships counted and which rules matched for one
 (user, resource, action, group) question — see [Access explain](access-explain.md).
 
+The root query `canPerform(resource, action, groupId)` answers the same question for the
+caller: without `groupId`, whether they hold the grant anywhere, which is what a read or a
+handler's invocation asks; with it, whether they hold it for that group (in it, above it or
+in the root group), which is what a write to one of its rows asks. A group that does not
+exist is an error. A plugin that serves several groups asks it as its caller:
+[Plugins](plugins.md#one-plugin-several-groups).
+
 Per row, the `_access` field on every row type answers what the caller may
 change on that row as it is stored now — `writable`, `delete`, `moves` —
 using the same decisions this section describes, without recording

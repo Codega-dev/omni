@@ -22,8 +22,10 @@ import (
 // binary never compiles them — they are configuration garnish parses.
 //
 //go:embed cards/*.glimmer.go
+//go:embed pages/*.glimmer.go
 var shippedViews embed.FS
 
-// serveSearchViews answers "search.views.describe". Views stay empty: the
-// card pushes the registration row and never fetches.
+// serveSearchViews answers "search.views.describe". The card pushes the
+// registration row and never fetches; the pages (pages/) ask the handlers that
+// their bindings name.
 var serveSearchViews = plugin.ServeShippedViews("search", shippedViews)

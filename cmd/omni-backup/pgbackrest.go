@@ -112,7 +112,10 @@ func pgBackRestConfig(s3URL, s3Region string) string {
 	fmt.Fprintf(&b, "repo1-s3-key-secret=%s\n", cfg.B2AppKey)
 	fmt.Fprintf(&b, "repo1-s3-endpoint=%s\n", host)
 	fmt.Fprintf(&b, "repo1-s3-region=%s\n", region)
-	fmt.Fprintf(&b, "repo1-path=%s/pgbackrest\n", strings.TrimSuffix(cfg.B2Prefix, "/"))
+	// pgBackRest refuses a repository path without a leading slash, and drops
+	// that slash again in the object names, so the files land under
+	// <prefix>/pgbackrest/ like every other backup.
+	fmt.Fprintf(&b, "repo1-path=/%s/pgbackrest\n", strings.Trim(cfg.B2Prefix, "/"))
 	fmt.Fprintf(&b, "repo1-bundle=y\n")
 	fmt.Fprintf(&b, "repo1-block=y\n")
 	fmt.Fprintf(&b, "compress-type=zst\n")
@@ -306,10 +309,10 @@ func writePgBackRestConfig(content string) error {
 
 // ensurePgBackRestStanza creates the stanza when missing and upgrades it
 // when the cluster identity changed (e.g. a box restored from a dump).
+// stanza-create succeeds and changes nothing when the stanza exists and
+// matches the cluster, so it runs every time. `info` cannot answer the
+// question: it exits 0 for a missing stanza too.
 func ensurePgBackRestStanza() error {
-	if _, err := pgBackRestRun("--stanza="+pgBackRestStanza, "info"); err == nil {
-		return nil
-	}
 	if out, err := pgBackRestRun("--stanza="+pgBackRestStanza, "stanza-create"); err != nil {
 		// A stanza may exist but be stale (cluster identity changed):
 		// upgrade it.
@@ -392,7 +395,7 @@ func ensureArchiveSettings() error {
 // WAL for 7 days).
 func pgBackRestBackup(kind string, version string) error {
 	args := []string{"--stanza=" + pgBackRestStanza, "backup", "--type=" + kind,
-		"--annotation=timescaledb:" + version}
+		"--annotation=timescaledb=" + version}
 	if _, err := pgBackRestRun(args...); err != nil {
 		return err
 	}
@@ -451,15 +454,41 @@ var (
 	walDeadline     = time.Minute
 )
 
+// walPending is the segment the last check finished and did not see archived,
+// with the time of that check; "" when there is none. Used by the one running
+// check only. After a restart the next check finishes one segment more.
+var walPending struct {
+	segment string
+	since   time.Time
+}
+
 // pgBackRestWALCheck finishes the current WAL segment and checks
 // pg_stat_archiver that it (or a later one) was archived. When it was, or
 // when nothing was written since the last confirmation (the last archived
 // segment already covers the switched one), lastBackupAt["wal"] becomes
-// the time the check began. A segment not there within a minute leaves
-// the time alone and is logged.
+// the time the segment was finished. A segment not there within a minute
+// leaves the time alone and is logged.
+//
+// While that segment is missing, later checks only look for it. PostgreSQL
+// keeps every segment until it is archived, 16 MB each however little is in
+// it, and pgBackRest gives up the change log when too many wait, so a check
+// must not add one a minute to the queue.
 func pgBackRestWALCheck(st *localState, now time.Time) {
-	start := now
+	confirm := func(at time.Time) {
+		if st.LastBackupAt == nil {
+			st.LastBackupAt = map[string]string{}
+		}
+		st.LastBackupAt["wal"] = at.UTC().Format(time.RFC3339)
+	}
 	prev, _ := walArchivedFunc()
+	if walPending.segment != "" {
+		if prev == "" || prev < walPending.segment {
+			return
+		}
+		log.Printf("pgbackrest: WAL segment %s is archived; the change log arrives again", walPending.segment)
+		confirm(walPending.since)
+		walPending.segment = ""
+	}
 	switched, err := walSwitchFunc()
 	if err != nil {
 		log.Printf("pgbackrest: pg_switch_wal: %v", err)
@@ -468,20 +497,14 @@ func pgBackRestWALCheck(st *localState, now time.Time) {
 	if prev != "" && switched <= prev {
 		// Nothing written since the last confirmation: the segment
 		// finished by the switch was already archived before it.
-		if st.LastBackupAt == nil {
-			st.LastBackupAt = map[string]string{}
-		}
-		st.LastBackupAt["wal"] = start.UTC().Format(time.RFC3339)
+		confirm(now)
 		return
 	}
 	deadline := time.Now().Add(walDeadline)
 	for {
 		archived, _ := walArchivedFunc()
 		if archived != "" && archived >= switched {
-			if st.LastBackupAt == nil {
-				st.LastBackupAt = map[string]string{}
-			}
-			st.LastBackupAt["wal"] = start.UTC().Format(time.RFC3339)
+			confirm(now)
 			return
 		}
 		if !time.Now().Before(deadline) {
@@ -489,7 +512,8 @@ func pgBackRestWALCheck(st *localState, now time.Time) {
 		}
 		time.Sleep(walPollInterval)
 	}
-	log.Printf("pgbackrest: WAL segment %s not archived within %s; lastBackupAt[wal] unchanged", switched, walDeadline)
+	walPending.segment, walPending.since = switched, now
+	log.Printf("pgbackrest: WAL segment %s not archived within %s; lastBackupAt[wal] unchanged until it is", switched, walDeadline)
 }
 
 // pgBackRestTimescaleVersion returns the installed TimescaleDB extension
@@ -503,37 +527,58 @@ func pgBackRestTimescaleVersion() string {
 	return strings.TrimSpace(string(out))
 }
 
-// pgBackRestBaseBackup decides whether a base backup is due: a full when
+// pgBackRestNewest holds the times the last `pgbackrest info` named, zero
+// before the first. Only the agent takes base backups, so they stay true
+// until it takes another. Used by the one running pgBackRest pass only.
+var pgBackRestNewest struct{ full, any time.Time }
+
+// pgBackRestDueKind returns the kind of base backup that is due: a full when
 // none exists or the newest full is 7 days old, otherwise an incremental
-// when the newest backup of either kind is 24 hours old. On success it
+// when the newest backup of either kind is 24 hours old, otherwise "".
+func pgBackRestDueKind(lastFull, lastAny, now time.Time) string {
+	switch {
+	case lastFull.IsZero() || now.Sub(lastFull) >= 7*24*time.Hour:
+		return "full"
+	case lastAny.IsZero() || now.Sub(lastAny) >= 24*time.Hour:
+		return "incr"
+	}
+	return ""
+}
+
+// pgBackRestBaseBackup takes a base backup when one is due. On success it
 // sets lastBackupAt["base"].
+//
+// The pass comes every minute and one `pgbackrest info` makes four list
+// calls, which B2 caps per day, so the repository is asked only when the
+// times known from the last answer say that a backup is due.
 func pgBackRestBaseBackup(st *localState, now time.Time, backoff *backupBackoff) {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
 		return
 	}
-	if backoff != nil && !backoff.allowed(now) {
+	if b2Limit.reached(now) || backoff != nil && !backoff.allowed(now) {
+		return
+	}
+	if pgBackRestDueKind(pgBackRestNewest.full, pgBackRestNewest.any, now) == "" {
 		return
 	}
 	lastFull, lastAny, err := pgBackRestLatestBackups()
 	if err != nil {
+		b2Limit.note(err, now)
 		log.Printf("pgbackrest: info: %v", err)
 		if backoff != nil {
 			backoff.recordFailure(now)
 		}
 		return
 	}
-	kind := ""
-	switch {
-	case lastFull.IsZero() || now.Sub(lastFull) >= 7*24*time.Hour:
-		kind = "full"
-	case lastAny.IsZero() || now.Sub(lastAny) >= 24*time.Hour:
-		kind = "incr"
-	default:
+	pgBackRestNewest.full, pgBackRestNewest.any = lastFull, lastAny
+	kind := pgBackRestDueKind(lastFull, lastAny, now)
+	if kind == "" {
 		return
 	}
 	version := pgBackRestTimescaleVersion()
 	if err := pgBackRestBackup(kind, version); err != nil {
+		b2Limit.note(err, now)
 		log.Printf("pgbackrest: backup %s: %v", kind, err)
 		if backoff != nil {
 			backoff.recordFailure(now)
@@ -570,8 +615,10 @@ func pgBackRestLatestBackups() (full, any time.Time, err error) {
 // client). Nil in tests that do not exercise them.
 var pgBackRestClient *b2.Client
 
-// pgBackRestSchedule runs the periodic pgBackRest duties: a 5-minute WAL
-// check and a base-backup decision. Called from the agent loop.
+// pgBackRestSchedule runs the periodic pgBackRest duties: setup until it
+// succeeds, a base backup when one is due, and the daily expire. The change
+// log check is separate (walconfirm.go), so a long base backup never delays
+// it.
 func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 	if !pgBackRestAvailable() {
 		pgBackRestDisabled()
@@ -580,10 +627,11 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 	// Setup that failed at start (or was skipped) is retried here with the
 	// pgBackRest back-off, until it succeeds.
 	if pgBackRestClient != nil && !pgBackRestSetupOK.Load() {
-		if backoff != nil && !backoff.allowed(now) {
+		if b2Limit.reached(now) || backoff != nil && !backoff.allowed(now) {
 			return
 		}
 		if err := pgBackRestSetup(newS3Client()); err != nil {
+			b2Limit.note(err, now)
 			log.Printf("pgbackrest: setup: %v (will retry)", err)
 			if backoff != nil {
 				backoff.recordFailure(now)
@@ -594,15 +642,15 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 			backoff.recordSuccess()
 		}
 	}
-	// WAL check every 5 minutes, driven by the caller cadence.
-	if pgBackRestWALDue(st, now) {
-		pgBackRestWALCheck(st, now)
-	}
 	pgBackRestBaseBackup(st, now, backoff)
 	// Daily expire + hidden-version sweep, after an expire.
-	if pgBackRestExpireDue(st, now) {
+	if pgBackRestExpireDue(st, now) && !b2Limit.reached(now) && (backoff == nil || backoff.allowed(now)) {
 		if err := pgBackRestExpire(); err != nil {
+			b2Limit.note(err, now)
 			log.Printf("pgbackrest: expire: %v", err)
+			if backoff != nil {
+				backoff.recordFailure(now)
+			}
 		} else {
 			st.LastPgBackRestExpire = now.UTC().Format(time.RFC3339)
 		}
@@ -614,13 +662,12 @@ func pgBackRestSchedule(st *localState, now time.Time, backoff *backupBackoff) {
 var pgBackRestRunning atomic.Bool
 
 // pgBackRestScheduleAsync runs pgBackRestSchedule in the background without
-// holding backupMu for its duration: a multi-hour base backup, or the WAL
-// poll waiting up to a minute, must not make a schema change (the on-demand
+// holding backupMu for its duration: a multi-hour base backup must not make a schema change (the on-demand
 // pre-migration backup) or the dump tiers wait. At most one pass runs at a
 // time; a call while one is in flight does nothing.
 //
 // The pass works on a private copy of the state keys it owns (lastBackupAt
-// "wal" and "base", lastPgBackRestExpire) and merges them into st under
+// "base", lastPgBackRestExpire) and merges them into st under
 // backupMu when it ends, so st is only ever touched under backupMu. backoff
 // is the pgBackRest pass's own: it is read and written by the one running
 // pass only, and a pgBackRest failure never delays a dump tier.
@@ -637,7 +684,7 @@ func pgBackRestScheduleAsync(st *localState, now time.Time, backoff *backupBacko
 		}()
 		scratch := &localState{LastBackupAt: map[string]string{}}
 		backupMu.Lock()
-		for _, k := range []string{"wal", "base"} {
+		for _, k := range []string{"base"} {
 			if v, ok := st.LastBackupAt[k]; ok {
 				scratch.LastBackupAt[k] = v
 			}
@@ -652,7 +699,7 @@ func pgBackRestScheduleAsync(st *localState, now time.Time, backoff *backupBacko
 		if st.LastBackupAt == nil {
 			st.LastBackupAt = map[string]string{}
 		}
-		for _, k := range []string{"wal", "base"} {
+		for _, k := range []string{"base"} {
 			if v, ok := scratch.LastBackupAt[k]; ok {
 				st.LastBackupAt[k] = v
 			}

@@ -47,6 +47,7 @@ const (
 	CapPublish    Capability = "publish"     // Publisher
 	CapDraftFiles Capability = "draft_files" // DraftFiles
 	CapBlobs      Capability = "blobs"       // Blobs
+	CapTimes      Capability = "times"       // Times
 )
 
 // Store is a file store the wiki reads pages from, plus the list of what else
@@ -74,10 +75,10 @@ func As[T any](s Store, c Capability) (T, bool) {
 
 // Reader lists and reads the current files. Every store is one.
 //
-// **invariant:** List returns only .md files; callers may assume all
-// paths end with ".md".
+// **invariant:** List returns only pages (wikitree.IsPage): .md files and .ss
+// decks.
 type Reader interface {
-	// List enumerates all .md files reachable from the root of this source.
+	// List enumerates all pages reachable from the root of this source.
 	List(ctx context.Context) ([]FileMeta, error)
 
 	// Read returns the raw bytes of the file at path (as returned by List).
@@ -94,13 +95,26 @@ type Versions interface {
 	// client gets the base of a three-way merge.
 	ReadVersion(ctx context.Context, version string) ([]byte, error)
 
-	// History returns a path's commits with per-commit diffs, newest
-	// first. worktree scopes the read to a draft; limit caps the entries.
+	// History returns the versions a path has had, newest first, with their
+	// diffs: a published draft is one, however many saves it had. worktree scopes
+	// the read to a draft; limit caps the entries, at most 100, and when the last
+	// one has a Before there are older ones.
 	History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error)
 
 	// Changed is when the file at path last changed in worktree: the time of its
 	// latest commit, zero for a file no commit has.
 	Changed(ctx context.Context, worktree, path string) (time.Time, error)
+}
+
+// Times knows of all files at once what Versions.Changed knows of one.
+type Times interface {
+	// ChangedAll is when each file of worktree last changed, by path. Files deleted
+	// since may be in it.
+	ChangedAll(ctx context.Context, worktree string) (map[string]time.Time, error)
+
+	// VersionAt is the version the file at path had at a time: the one its newest
+	// commit up to then left, "" where there is none.
+	VersionAt(ctx context.Context, worktree, path string, at time.Time) (string, error)
 }
 
 // Committer writes to a store.
@@ -167,13 +181,20 @@ type Blobs interface {
 	Export(ctx context.Context, worktree, path, groupID string) (fileID string, missing bool, err error)
 }
 
-// HistoryEntry is one commit with its diff.
+// HistoryEntry is one version of a file with its diff.
 type HistoryEntry struct {
-	Sha     string
-	Date    string
-	Message string
-	Author  string // the author's name as the commit has it
-	Diff    string
+	Sha     string `json:"sha"`
+	Date    string `json:"date"`
+	Message string `json:"message"`
+	// Author is the name of who made the commit, for a published draft who
+	// published it, and Authors are those who changed the file in it.
+	Author  string   `json:"author"`
+	Authors []string `json:"authors"`
+	// Version is the file's version (BlobVersion) from this commit on, "" when it
+	// deleted the file; Before is the one until then, "" when the file is new.
+	Version string `json:"version"`
+	Before  string `json:"before"`
+	Diff    string `json:"diff"`
 }
 
 // Commit op kinds.

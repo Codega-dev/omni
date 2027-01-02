@@ -44,8 +44,9 @@ func RequireServer(fn HandleFunc) HandleFunc {
 // before dispatching a reverse-RPC request to a handler. It exists so
 // out-of-module plugin tests can fabricate an authenticated context for a
 // handler under test without reaching into internal/pluginproto (the same
-// reason Event aliases eventbus.Event). Production plugin code never needs
-// it — the SDK attaches the identity itself.
+// reason Event aliases eventbus.Event). Production plugin code needs it only
+// for work it does later for the person who ordered it, once it has asked
+// canPerform again; for a request the SDK attaches the identity itself.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
 	return pluginproto.WithIdentity(ctx, id)
 }
@@ -200,6 +201,8 @@ type Plugin struct {
 	config       *configStore
 	// onReconnect is the catch-up hook set by OnReconnect.
 	onReconnect func(ctx context.Context, field string)
+	// onSubscribe is the hook set by OnSubscribe.
+	onSubscribe func(ctx context.Context, field string)
 }
 
 // OnReconnect registers fn to run after any subscription re-subscribes
@@ -210,6 +213,17 @@ type Plugin struct {
 func (p *Plugin) OnReconnect(fn func(ctx context.Context, field string)) {
 	p.mu.Lock()
 	p.onReconnect = fn
+	p.mu.Unlock()
+}
+
+// OnSubscribe registers fn to run after every subscribe of any subscription, the
+// first included, on the subscription's goroutine: until fn returns no event is
+// handled. A plugin that keeps a copy of what its events tell of reads it again here,
+// for an event from between its first read and the first subscribe is lost as one from
+// a cut connection is. Set it before Run.
+func (p *Plugin) OnSubscribe(fn func(ctx context.Context, field string)) {
+	p.mu.Lock()
+	p.onSubscribe = fn
 	p.mu.Unlock()
 }
 
@@ -225,6 +239,7 @@ func New(creds Credentials, opts ...Option) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
+	tailLog()
 	return &Plugin{
 		Client: client,
 		Dedup:  NewDeduper(),
@@ -290,6 +305,7 @@ func (p *Plugin) Run(ctx context.Context) error {
 	// ensureConfigHandlers), while every work handler stays dropped so a
 	// broken process never claims work it would fail.
 	p.ensureConfigHandlers()
+	p.ensureLogsHandler()
 	p.mu.Lock()
 	hfns = make(map[string]HandleFunc, len(p.handleFns))
 	for k, v := range p.handleFns {
@@ -326,12 +342,16 @@ func (p *Plugin) Run(ctx context.Context) error {
 		errCh <- err
 	}
 	p.mu.Lock()
-	onReconnect := p.onReconnect
+	onReconnect, onSubscribe := p.onReconnect, p.onSubscribe
 	p.mu.Unlock()
 	for _, rh := range handlers {
 		if rh.subscriber.OnReconnect == nil && onReconnect != nil {
 			field := rh.subscriber.Field
 			rh.subscriber.OnReconnect = func(ctx context.Context) { onReconnect(ctx, field) }
+		}
+		if rh.subscriber.OnSubscribe == nil && onSubscribe != nil {
+			field := rh.subscriber.Field
+			rh.subscriber.OnSubscribe = func(ctx context.Context) { onSubscribe(ctx, field) }
 		}
 		wg.Add(1)
 		go func(rh registeredHandler) {
@@ -439,6 +459,17 @@ func (p *Plugin) Publish(ctx context.Context, eventType string, payload any) err
 	return p.Mutate(ctx,
 		"mutation($type: String!, $payload: JSON) { publish(type: $type, payload: $payload) }",
 		map[string]any{"type": eventType, "payload": payload}, &out)
+}
+
+// PublishTo is Publish on a scoped channel: only subscribers whose grant on the
+// channel reaches groupID hear it.
+func (p *Plugin) PublishTo(ctx context.Context, groupID, eventType string, payload any) error {
+	var out struct {
+		Publish bool `json:"publish"`
+	}
+	return p.Mutate(ctx,
+		"mutation($type: String!, $payload: JSON, $group: ID!) { publish(type: $type, payload: $payload, groupID: $group) }",
+		map[string]any{"type": eventType, "payload": payload, "group": groupID}, &out)
 }
 
 // Ensure eventbus.Event is reachable so doc examples compile.

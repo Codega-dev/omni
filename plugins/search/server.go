@@ -64,13 +64,18 @@ type server struct {
 	llm        *llm.Client
 	qcache     *QueryIDStore
 	plugin     *plugin.Plugin // for reporting AI spend back to omni
-	sources    *source.Manager
-	rootCtx    context.Context
+	// mayInvoke asks omni whether the caller may invoke a handler for a group
+	// (visibility.go); main sets Client.CallerMayInvoke. Nil means nobody may.
+	mayInvoke func(ctx context.Context, handler, groupID string) (bool, error)
+	sources   *source.Manager
+	rootCtx   context.Context
 
 	// declaredTables are the lowercased table names the startup manifest
 	// asked read and subscribe on.
 	tablesMu       sync.Mutex
 	declaredTables map[string]bool
+
+	maps mapBuilds
 }
 
 // QueryIDStore wraps the cache and generates monotonically increasing query IDs.
@@ -107,6 +112,12 @@ func (s *server) repoRegister(ctx context.Context, body []byte) ([]byte, error) 
 		DisplayName   string   `json:"display_name"`
 		BaseURL       string   `json:"base_url"`
 		AllowedGroups []string `json:"allowed_groups"`
+		// ReadGrant, when given, says who sees the repo in place of
+		// AllowedGroups: whoever may invoke Handler for the group.
+		ReadGrant *struct {
+			Handler string `json:"handler"`
+			GroupID string `json:"group_id"`
+		} `json:"read_grant"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -114,12 +125,21 @@ func (s *server) repoRegister(ctx context.Context, body []byte) ([]byte, error) 
 	if req.RepoID == "" {
 		return nil, fmt.Errorf("repo_id is required")
 	}
+	var readHandler, readGroup string
+	if g := req.ReadGrant; g != nil {
+		if g.Handler == "" || g.GroupID == "" {
+			return nil, fmt.Errorf("read_grant needs a handler and a group_id")
+		}
+		readHandler, readGroup = g.Handler, g.GroupID
+	}
 	callerID, _ := plugin.IdentityFromContext(ctx)
 	collectionName, err := s.ensureRepo(ctx, db.Repo{
 		RepoID:        req.RepoID,
 		DisplayName:   req.DisplayName,
 		BaseURL:       req.BaseURL,
 		AllowedGroups: req.AllowedGroups,
+		ReadHandler:   readHandler,
+		ReadGroup:     readGroup,
 		OwnerUserID:   callerID.UserID,
 	})
 	if err != nil {
@@ -166,7 +186,7 @@ func (s *server) repoDelete(ctx context.Context, body []byte) ([]byte, error) {
 // ---- search.repo.list -------------------------------------------------------
 
 func (s *server) repoList(ctx context.Context, body []byte) ([]byte, error) {
-	id, hasID := plugin.IdentityFromContext(ctx)
+	sees := s.seer(ctx)
 
 	repos, err := s.db.ListRepos(ctx)
 	if err != nil {
@@ -180,7 +200,7 @@ func (s *server) repoList(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	var visible []repoView
 	for _, r := range repos {
-		if !callerCanSee(r.AllowedGroups, id.GroupIDs, hasID) {
+		if !sees(r) {
 			continue
 		}
 		visible = append(visible, repoView{
@@ -277,7 +297,7 @@ func (s *server) indexDocument(ctx context.Context, req indexRequest) (status st
 	// see the same valid text. The hash is computed over the sanitized form,
 	// which is what everything downstream stores.
 	req.Content = strings.ToValidUTF8(req.Content, "�")
-	hash := contentHash(req.Content)
+	hash := contentHash(req.Context, req.Content)
 	existing, err := s.db.GetDoc(ctx, req.RepoID, req.DocID)
 	isNew := errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.ContentHash == "")
 	if err == nil && existing.ContentHash == hash {
@@ -472,63 +492,59 @@ func (q queryInclude) wantResults() bool { return q.Results == nil || *q.Results
 // wantFullContent reports whether hits carry their whole chunk text.
 func (q queryInclude) wantFullContent() bool { return q.Content == "full" }
 
-func (s *server) query(ctx context.Context, body []byte) ([]byte, error) {
-	var req struct {
-		Query        string       `json:"query"`
-		AllowedRepos []string     `json:"allowed_repos"`
-		K            int          `json:"k"`
-		Mode         string       `json:"mode"` // "hybrid" | "semantic" | "text" | "filename"
-		Include      queryInclude `json:"include"`
+// retrieval is what one search looks for and where.
+type retrieval struct {
+	query string
+	repos []string // of those the caller may see; empty is all of them
+	docs  search.DocFilter
+	k     int    // 0 is 10
+	mode  string // one of validModes; "" is hybrid
+}
+
+// retrieve runs one search as the caller: the passages, the best first, and the
+// repositories searched, by id. No repository means there is none the caller may see.
+func (s *server) retrieve(ctx context.Context, req retrieval) ([]search.KNNResult, map[string]db.Repo, error) {
+	if req.k <= 0 {
+		req.k = 10
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	if !req.Include.wantResults() && !req.Include.Summary {
-		return nil, fmt.Errorf("include asks for neither results nor a summary")
-	}
-	if req.Query == "" {
-		return nil, fmt.Errorf("query is required")
-	}
-	if req.K <= 0 {
-		req.K = 10
-	}
-	if req.Mode == "" {
-		req.Mode = "hybrid"
+	if req.mode == "" {
+		req.mode = "hybrid"
 	}
 	// Both dispatch switches below are exhaustive over these four and have no
 	// default, so an unrecognised mode used to skip every branch and return an
 	// empty result set with no error — indistinguishable from "nothing matched".
-	if !validModes[req.Mode] {
-		return nil, fmt.Errorf("query: unknown mode %q; want one of hybrid, semantic, text, filename", req.Mode)
+	if !validModes[req.mode] {
+		return nil, nil, fmt.Errorf("query: unknown mode %q; want one of hybrid, semantic, text, filename", req.mode)
 	}
 
 	callerID, hasID := plugin.IdentityFromContext(ctx)
 	cPrincipals := callerPrincipals(callerID, hasID)
+	sees := s.seer(ctx)
 
 	var repos []db.Repo
-	if len(req.AllowedRepos) > 0 {
-		for _, rid := range req.AllowedRepos {
+	if len(req.repos) > 0 {
+		for _, rid := range req.repos {
 			r, err := s.db.GetRepo(ctx, rid)
 			if err != nil {
 				continue
 			}
-			if callerCanSee(r.AllowedGroups, callerID.GroupIDs, hasID) {
+			if sees(r) {
 				repos = append(repos, r)
 			}
 		}
 	} else {
 		all, err := s.db.ListRepos(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, r := range all {
-			if callerCanSee(r.AllowedGroups, callerID.GroupIDs, hasID) {
+			if sees(r) {
 				repos = append(repos, r)
 			}
 		}
 	}
 	if len(repos) == 0 {
-		return jsonOK(map[string]any{"query_id": "", "results": []any{}})
+		return nil, nil, nil
 	}
 
 	repoIDs := make([]string, len(repos))
@@ -538,17 +554,18 @@ func (s *server) query(ctx context.Context, body []byte) ([]byte, error) {
 
 	// Embed once for any mode that needs the query vector.
 	var queryVec []float32
-	if req.Mode == "hybrid" || req.Mode == "semantic" {
-		vecs, err := s.queryEmbedder.Embed([]string{req.Query})
+	if req.mode == "hybrid" || req.mode == "semantic" {
+		vecs, err := s.queryEmbedder.Embed([]string{req.query})
 		if err != nil {
-			return nil, fmt.Errorf("embed query via %s: %w", s.embedLabel(), err)
+			return nil, nil, fmt.Errorf("embed query via %s: %w", s.embedLabel(), err)
 		}
 		queryVec = vecs[0]
 	}
 
+	pg := s.pgSearch.Within(req.docs)
 	var knnAll, pgAll []search.KNNResult
 
-	switch req.Mode {
+	switch req.mode {
 	case "hybrid":
 		// Each side answers every visible repo in one statement. A single
 		// global BM25 LIMIT K let one prose-heavy repo fill every keyword
@@ -560,13 +577,13 @@ func (s *server) query(ctx context.Context, body []byte) ([]byte, error) {
 		// takes it from there.
 		knnCh := make(chan []search.KNNResult, 1)
 		go func() {
-			res, err := s.pgSearch.KNNQuery(ctx, repoIDs, cPrincipals, queryVec, req.K)
+			res, err := pg.KNNQuery(ctx, repoIDs, cPrincipals, queryVec, req.k)
 			if err != nil {
 				log.Printf("search: knn: %v", err)
 			}
 			knnCh <- res
 		}()
-		res, err := s.pgSearch.BM25QueryPerRepo(ctx, repoIDs, cPrincipals, req.Query, req.K)
+		res, err := pg.BM25QueryPerRepo(ctx, repoIDs, cPrincipals, req.query, req.k)
 		if err != nil {
 			log.Printf("search: bm25: %v", err)
 		}
@@ -574,49 +591,81 @@ func (s *server) query(ctx context.Context, body []byte) ([]byte, error) {
 		knnAll = <-knnCh
 
 	case "semantic":
-		res, err := s.pgSearch.KNNQuery(ctx, repoIDs, cPrincipals, queryVec, req.K)
+		res, err := pg.KNNQuery(ctx, repoIDs, cPrincipals, queryVec, req.k)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		knnAll = res
 
 	case "text":
-		res, err := s.pgSearch.BM25Query(ctx, repoIDs, cPrincipals, req.Query, req.K)
+		res, err := pg.BM25Query(ctx, repoIDs, cPrincipals, req.query, req.k)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		pgAll = res
 
 	case "filename":
-		res, err := s.pgSearch.FilenameQuery(ctx, repoIDs, cPrincipals, req.Query, req.K)
+		res, err := pg.FilenameQuery(ctx, repoIDs, cPrincipals, req.query, req.k)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		pgAll = res
 	}
 
 	var merged []search.KNNResult
-	switch req.Mode {
+	switch req.mode {
 	case "hybrid":
-		merged = search.MergeRRFWithPerRepoCap(knnAll, pgAll, req.K, perRepoCap(req.K, len(repos)))
+		merged = search.MergeRRFWithPerRepoCap(knnAll, pgAll, req.k, perRepoCap(req.k, len(repos)))
 	case "semantic":
 		// KNNQuery keeps up to k per repo; order across repos by score
 		// before cutting to k.
 		merged = knnAll
 		sort.SliceStable(merged, func(i, j int) bool { return merged[i].Score > merged[j].Score })
-		if len(merged) > req.K {
-			merged = merged[:req.K]
+		if len(merged) > req.k {
+			merged = merged[:req.k]
 		}
 	case "text", "filename":
 		merged = pgAll
-		if len(merged) > req.K {
-			merged = merged[:req.K]
+		if len(merged) > req.k {
+			merged = merged[:req.k]
 		}
 	}
 
 	repoByID := make(map[string]db.Repo, len(repos))
 	for _, r := range repos {
 		repoByID[r.RepoID] = r
+	}
+	return merged, repoByID, nil
+}
+
+func (s *server) query(ctx context.Context, body []byte) ([]byte, error) {
+	var req struct {
+		Query        string       `json:"query"`
+		AllowedRepos []string     `json:"allowed_repos"`
+		K            int          `json:"k"`
+		Mode         string       `json:"mode"`         // "hybrid" | "semantic" | "text" | "filename"
+		Docs         []string     `json:"docs"`         // only these doc_ids, when present; [] is none
+		ExcludeDocs  []string     `json:"exclude_docs"` // not these doc_ids
+		Include      queryInclude `json:"include"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if !req.Include.wantResults() && !req.Include.Summary {
+		return nil, fmt.Errorf("include asks for neither results nor a summary")
+	}
+	if req.Query == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+	merged, repoByID, err := s.retrieve(ctx, retrieval{
+		query: req.Query, repos: req.AllowedRepos, k: req.K, mode: req.Mode,
+		docs: search.DocFilter{Only: req.Docs, Except: req.ExcludeDocs},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(repoByID) == 0 {
+		return jsonOK(map[string]any{"query_id": "", "results": []any{}})
 	}
 
 	type resultItem struct {
@@ -755,19 +804,9 @@ func excerptFor(content string, inc queryInclude) string {
 // The chunks' full Content is used, not the excerpts a query response
 // shows: the summary should be written from everything that was retrieved.
 func (s *server) summarizeChunks(ctx context.Context, question string, chunks []cache.CachedChunk) (string, error) {
-	callerID, hasID := plugin.IdentityFromContext(ctx)
-	// Dual-quota gate (see quotas-and-rate-limits.md): an action gated
-	// on AI spend is allowed only while NEITHER the user axis NOR the
-	// billing-group axis is over. A missing envelope (ok == false) is
-	// unlimited; a negative limit is unlimited; zero denies even at zero
-	// usage.
-	if userQuota, ok := plugin.QuotaFromContext(ctx); ok && userQuota.AIOver() {
-		return "", fmt.Errorf("ai quota exceeded: monthly limit of %d cents reached", userQuota.MaxAISpendCents)
+	if err := aiAllowed(ctx); err != nil {
+		return "", err
 	}
-	if groupQuota, ok := plugin.GroupQuotaFromContext(ctx); ok && groupQuota.AIOver() {
-		return "", fmt.Errorf("ai group quota exceeded: monthly limit of %d cents reached", groupQuota.MaxAISpendCents)
-	}
-
 	texts := make([]string, 0, len(chunks))
 	for _, c := range chunks {
 		texts = append(texts, c.Content)
@@ -777,17 +816,41 @@ func (s *server) summarizeChunks(ctx context.Context, question string, chunks []
 		return "", fmt.Errorf("summarize: %w", err)
 	}
 
+	s.reportSpend(ctx, result.CostCents)
+	return result.Summary, nil
+}
+
+// aiAllowed refuses a call that would use a model for a caller who is over their AI
+// quota.
+func aiAllowed(ctx context.Context) error {
+	// Dual-quota gate (see quotas-and-rate-limits.md): an action gated
+	// on AI spend is allowed only while NEITHER the user axis NOR the
+	// billing-group axis is over. A missing envelope (ok == false) is
+	// unlimited; a negative limit is unlimited; zero denies even at zero
+	// usage.
+	if userQuota, ok := plugin.QuotaFromContext(ctx); ok && userQuota.AIOver() {
+		return fmt.Errorf("ai quota exceeded: monthly limit of %d cents reached", userQuota.MaxAISpendCents)
+	}
+	if groupQuota, ok := plugin.GroupQuotaFromContext(ctx); ok && groupQuota.AIOver() {
+		return fmt.Errorf("ai group quota exceeded: monthly limit of %d cents reached", groupQuota.MaxAISpendCents)
+	}
+	return nil
+}
+
+// reportSpend records what a model call cost against the caller.
+func (s *server) reportSpend(ctx context.Context, costCents int64) {
+	callerID, hasID := plugin.IdentityFromContext(ctx)
 	// Report AI spend asynchronously so it doesn't block the response. A
 	// zero CostCents means the model has no configured pricing (e.g. a
 	// local Ollama), so there is nothing to report. Both IDs are stamped
 	// at write time — the user always, the server-vouched billing group
 	// when the envelope carried one — and never derived later.
-	if result.CostCents > 0 && hasID && callerID.UserID != "" && s.plugin != nil {
+	if costCents > 0 && hasID && callerID.UserID != "" && s.plugin != nil {
 		var groupID any
 		if callerID.BillingGroupID != "" {
 			groupID = callerID.BillingGroupID
 		}
-		vars := map[string]any{"userId": callerID.UserID, "groupId": groupID, "amountCents": result.CostCents}
+		vars := map[string]any{"userId": callerID.UserID, "groupId": groupID, "amountCents": costCents}
 		go func() {
 			var out struct{}
 			if err := s.plugin.Mutate(context.Background(), addAISpendMutation, vars, &out); err != nil {
@@ -795,7 +858,6 @@ func (s *server) summarizeChunks(ctx context.Context, question string, chunks []
 			}
 		}()
 	}
-	return result.Summary, nil
 }
 
 // ---- search.summarize -------------------------------------------------------
@@ -874,13 +936,24 @@ func collectionNameFor(repoID string) string {
 //
 // 2: receiver-grouped Go sections with line numbers and symbols; chunk
 // content split from embed input; jina-embeddings-v2-base-code (768-dim).
-const indexFormatVersion = 2
+//
+// 3: a section's anchor is the one its page gives the heading; the embedder gets words
+// where markdown has signs.
+const indexFormatVersion = 3
 
 // indexFormatKey is where the applied version is recorded in search_meta.
 const indexFormatKey = "index_format_version"
 
-func contentHash(content string) string {
-	h := sha256.Sum256([]byte(strconv.Itoa(indexFormatVersion) + "\x00" + content))
+// contentHash is what tells a changed document from an unchanged one. The context a
+// document was pushed with is part of it: it is in every chunk's embed input, so a new
+// title or description over the same content needs new vectors. A document without one
+// hashes as its content alone.
+func contentHash(docContext, content string) string {
+	text := strconv.Itoa(indexFormatVersion) + "\x00" + content
+	if docContext != "" {
+		text += "\x00" + docContext
+	}
+	h := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", h)
 }
 
@@ -1217,13 +1290,18 @@ var validModes = map[string]bool{
 // embedStatus is search.embed.status: how much of the corpus is waiting for a
 // vector and what each lane is doing. Counts, lane names and endpoints only;
 // never chunk text.
-func (s *server) embedStatus(ctx context.Context, _ []byte) ([]byte, error) {
-	if s.queue == nil {
-		return jsonOK(embedqueue.Status{Lanes: []embedqueue.LaneStatus{}})
+//
+// With rows it says it in words, for the page search_index (upkeep_rows.go).
+func (s *server) embedStatus(ctx context.Context, body []byte) ([]byte, error) {
+	st := embedqueue.Status{Lanes: []embedqueue.LaneStatus{}}
+	if s.queue != nil {
+		var err error
+		if st, err = s.queue.Status(ctx); err != nil {
+			return nil, err
+		}
 	}
-	st, err := s.queue.Status(ctx)
-	if err != nil {
-		return nil, err
+	if asksRows(body) {
+		return jsonOK(embedRows(st))
 	}
 	return jsonOK(st)
 }

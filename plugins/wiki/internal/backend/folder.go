@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"example.com/omni-plugin-wiki/internal/wikitree"
 )
 
 // The repository's own folders beside the pages. The wiki knows them by these
@@ -78,7 +80,7 @@ func (f folderStore) repo(p string) (string, error) {
 	if p == "" || p == "." || p != path.Clean(p) || strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") {
 		return "", fmt.Errorf("wiki: %q is not a path in the wiki", p)
 	}
-	if besidePages(p) && !strings.HasSuffix(p, ".md") {
+	if besidePages(p) && !wikitree.IsPage(p) {
 		return p, nil
 	}
 	return f.dir + "/" + p, nil
@@ -86,7 +88,7 @@ func (f folderStore) repo(p string) (string, error) {
 
 // wiki is the wiki's path for the repository's p; false when it has none.
 func (f folderStore) wiki(p string) (string, bool) {
-	page := strings.HasSuffix(p, ".md")
+	page := wikitree.IsPage(p)
 	if rest, ok := strings.CutPrefix(p, f.dir+"/"); ok {
 		return rest, page || !besidePages(rest)
 	}

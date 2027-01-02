@@ -31,8 +31,9 @@
 //     Meta["filed"] with the comma-joined ids, in History.Rows and in
 //     live tool results alike (filedIDs).
 //   - A tool needs approval unless the server reports it read-only
-//     and its owner is omni, mci or search. An absent read-only hint
-//     means the tool writes.
+//     and its owner is omni, mci or search, or one that the application
+//     trusts too (NewToolSource). An absent read-only hint means the
+//     tool writes.
 //   - Service is one per chat tab. It owns one llmchat.Session; the
 //     session is primed from a stored conversation on Open, and a
 //     fresh Respond creates a conversation, publishes it, and sets

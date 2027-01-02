@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -121,8 +122,11 @@ func TestServiceRespondUploadsImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Respond: %v", err)
 	}
+	if _, err := svc.encoder.EncodeAttachment(context.Background(), inputs.ChatAttachment{Name: "again.png", Data: []byte("png")}); err != nil {
+		t.Fatal(err)
+	}
 	if f.uploads != 1 {
-		t.Fatalf("uploads = %d, want 1", f.uploads)
+		t.Fatalf("uploads = %d, want 1 for the same picture twice", f.uploads)
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -279,3 +283,36 @@ func TestServiceStopNoConversation(t *testing.T) {
 }
 
 var _ = fmt.Sprintf
+
+// The server keeps what came before a failure, so the next message goes on from that.
+func TestServiceGoesOnAfterAFailure(t *testing.T) {
+	fails := true
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fails {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		body, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n")
+	}))
+	defer srv.Close()
+	f, _ := serviceTransport(t)
+	f.onQuery("ticketComments(filter", func(_ map[string]any, into any) error {
+		return json.Unmarshal([]byte(`{"ticketComments":[{"id":"m1","body":"kept","createdAt":"2026-01-01T00:00:01Z"}]}`), into)
+	})
+	f.onQuery("ticketCommentTurns(filter", func(_ map[string]any, into any) error {
+		return json.Unmarshal([]byte(`{"ticketCommentTurns":[{"id":"t1","commentId":"m1","turn":1,"role":"user","status":"done"}]}`), into)
+	})
+	svc := NewService(Config{Origin: srv.URL, Transport: f})
+	if err := respond(t, svc, "kept"); err == nil {
+		t.Fatal("no error")
+	}
+	fails = false
+	if err := respond(t, svc, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"kept"`) || !strings.Contains(string(body), `"next"`) {
+		t.Errorf("sent %s", body)
+	}
+}

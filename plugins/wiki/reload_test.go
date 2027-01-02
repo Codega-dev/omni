@@ -228,6 +228,7 @@ type fakeSearchBackend struct {
 	attempts chan string
 	mu       sync.Mutex
 	failing  bool
+	holds    []string // what repo.invalidate says is indexed
 }
 
 func (b *fakeSearchBackend) setFailing(v bool) {
@@ -240,6 +241,10 @@ func (b *fakeSearchBackend) handler(w http.ResponseWriter, r *http.Request) {
 	op := strings.TrimPrefix(r.URL.Path, "/plugin/search.")
 	if op == "repo.register" {
 		fmt.Fprint(w, "{}")
+		return
+	}
+	if op == "repo.invalidate" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"documents": b.holds})
 		return
 	}
 	var req struct {

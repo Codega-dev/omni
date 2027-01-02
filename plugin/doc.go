@@ -45,7 +45,8 @@
 // before any request goes out.
 //
 // **invariant:** Subscriber.Run reconnects on drop with exponential
-// backoff between 1s and 30s. The only way it returns is ctx
+// backoff between 1s and 30s, at the bottom again after a connection
+// that held (HandlerConn.Run the same). The only way it returns is ctx
 // cancellation or a programmer error (empty Field, nil handler).
 // Network failures stay inside the reconnect loop.
 //

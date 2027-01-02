@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -200,6 +201,19 @@ func TestGitRepo_RoundTrip(t *testing.T) {
 	// Draft is gone.
 	if wts, _ := r.Worktrees(); len(wts) != 0 {
 		t.Errorf("worktrees after merge+delete = %+v", wts)
+	}
+}
+
+// TestGitRepo_ReadMissingNamesOnlyThePath: the error reaches people, so it does not
+// say where the server keeps the repository.
+func TestGitRepo_ReadMissingNamesOnlyThePath(t *testing.T) {
+	r, err := Open(Config{URL: setupOrigin(t), Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	_, err = r.Read("", "docs/gone.md")
+	if !errors.Is(err, os.ErrNotExist) || err.Error() != "open docs/gone.md: no such file or directory" {
+		t.Errorf("Read = %v", err)
 	}
 }
 

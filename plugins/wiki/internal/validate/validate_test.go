@@ -124,6 +124,7 @@ func TestLinkResolutionForms(t *testing.T) {
 			"[root](/)",                        // home page
 			"[data](../reference/data.csv)",    // existing non-markdown file
 			"[web](https://example.test/x)",    // external
+			"[app](#/yard/cranes/)",            // address of the application
 			"[mail](mailto:a@example.test)",    // other scheme
 			"[proto](//example.test/x)",        // protocol relative
 			"[enc](install%2Emd)",              // percent-encoded
@@ -137,6 +138,17 @@ func TestLinkResolutionForms(t *testing.T) {
 	})
 	got := codes(plain(s).Findings("guides/start.md"))
 	eq(t, got, []string{"broken_link:missing.md", "broken_link:../../../outside.md", "broken_link:also-missing.md"})
+}
+
+// Markdown needs a backslash before some characters of an address; the file's name
+// has none.
+func TestEscapedAddress(t *testing.T) {
+	s := snap(t, map[string]string{
+		"scan-(all).md": page("Scan", "# All of it\n"),
+		"pic_(1).png":   "x",
+		"a.md":          page("A", `[x](/scan-\(all\)) [y](scan-\(all\).md#all\-of-it) ![p](pic\_\(1\).png) [z](no-\(one\).md)`),
+	})
+	eq(t, codes(plain(s).Findings("a.md")), []string{"broken_link:no-\\(one\\).md"})
 }
 
 func TestMultiSegmentRelativeFixIsLeadingSlash(t *testing.T) {
@@ -210,7 +222,7 @@ func TestAnchors(t *testing.T) {
 			"[x](b.md#getting-started)",          // ok
 			"[x](b.md#whats-new)",                // ok: punctuation dropped
 			"[x](b.md#repeat-1)",                 // ok: duplicate gets -1
-			"[x](b.md#my-id)",                    // ok: attribute id
+			"[x](b.md#my-id)",                    // {#my-id} is text, as the page shows it
 			"[x](b.md#gettingstarted)",           // hyphen tier fix
 			"[x](b.md#not-a-heading)",            // code is not a heading
 			"[x](b.md#)",                         // empty anchor: nothing to check
@@ -231,6 +243,7 @@ func TestAnchors(t *testing.T) {
 	eq(t, got, []string{
 		"broken_anchor:#locl->#local",
 		"broken_anchor:#nothing-like-it-at-all",
+		"broken_anchor:b.md#my-id",
 		"broken_anchor:b.md#gettingstarted->b.md#getting-started",
 		"broken_anchor:b.md#not-a-heading",
 	})
@@ -584,7 +597,7 @@ func TestEngineIndexesIncrementally(t *testing.T) {
 	// A primed blob is never fetched.
 	d["p4.md"] = page("P", "primed\n")
 	src.set("d2", d)
-	e.Prime(backend.BlobVersion([]byte(d["p4.md"])), []byte(d["p4.md"]))
+	e.Prime("p4.md", backend.BlobVersion([]byte(d["p4.md"])), []byte(d["p4.md"]))
 	before := src.blobReads
 	if _, err := e.Snapshot(ctx, "d2"); err != nil {
 		t.Fatal(err)

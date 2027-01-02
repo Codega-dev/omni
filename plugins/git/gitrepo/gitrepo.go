@@ -14,15 +14,15 @@ package gitrepo
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // Config configures a Repo. URL + Dir are required.
@@ -36,8 +36,9 @@ type Config struct {
 	// distinguishable from branches created elsewhere. Default
 	// "garnish-draft".
 	DraftPrefix string
-	// SSHCommand, when set, becomes git's core.sshCommand for every
-	// invocation. git itself prefers a GIT_SSH_COMMAND in the environment
+	// SSHCommand, when set, becomes core.sshCommand of the clone, which its
+	// worktrees share, so that several repositories in one process each use
+	// their own key. git itself prefers a GIT_SSH_COMMAND in the environment
 	// over core.sshCommand, so an operator's own value always wins and the
 	// plugin never reads or overwrites it.
 	SSHCommand string
@@ -54,6 +55,11 @@ type Repo struct {
 	defaultBranch string
 
 	mu sync.Mutex
+
+	// What git said about the drafts' commits, for the list of drafts: guarded by mu.
+	changes kept[ChangesResult]
+	ahead   kept[int]
+	details kept[json.RawMessage] // nil where the file is not JSON
 }
 
 // Worktree describes one draft checkout.
@@ -97,7 +103,6 @@ func Open(cfg Config) (*Repo, error) {
 	if prefix == "" {
 		prefix = "garnish-draft"
 	}
-	sshCommand.Store(cfg.SSHCommand)
 	mainDir := filepath.Join(cfg.Dir, "main")
 	r := &Repo{
 		mainDir:      mainDir,
@@ -108,9 +113,11 @@ func Open(cfg Config) (*Repo, error) {
 		if err := os.MkdirAll(cfg.Dir, 0o755); err != nil {
 			return nil, fmt.Errorf("gitrepo: mkdir %s: %w", cfg.Dir, err)
 		}
-		if err := cloneMain(cfg.URL, mainDir); err != nil {
+		if err := cloneMain(cfg.URL, mainDir, cfg.SSHCommand); err != nil {
 			return nil, err
 		}
+	} else if err := useSSHCommand(mainDir, cfg.SSHCommand); err != nil {
+		return nil, err
 	} else if err := convertShallow(mainDir); err != nil {
 		return nil, err
 	}
@@ -124,6 +131,10 @@ func Open(cfg Config) (*Repo, error) {
 	r.defaultBranch = strings.TrimSpace(branch)
 	if err := os.MkdirAll(r.worktreeRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("gitrepo: mkdir worktrees: %w", err)
+	}
+	// Before anybody reads. A failure is not fatal either: a pull and a publish try again.
+	if err := r.settleLocked(); err != nil {
+		log.Printf("git plugin: %v", err)
 	}
 	// Bring every draft and details branch on origin back to disk. A failure
 	// (origin unreachable, one bad draft) is logged, not fatal: the plugin
@@ -143,15 +154,38 @@ func Open(cfg Config) (*Repo, error) {
 // so the initial checkout obeys it.
 //
 // **Ensures:** on success mainDir is a complete (non-shallow) clone.
-// **On error:** both clone attempts failed; mainDir is removed.
-func cloneMain(url, mainDir string) error {
-	if _, err := run("", "clone", "--filter=blob:none", "-c", "core.autocrlf=false", url, mainDir); err == nil {
+// **On error:** both clone attempts failed, or the first was stopped; mainDir is
+// removed.
+func cloneMain(url, mainDir, sshCommand string) error {
+	args := []string{"-c", "core.autocrlf=false"}
+	if sshCommand != "" {
+		args = append(args, "-c", "core.sshCommand="+sshCommand)
+	}
+	args = append(args, url, mainDir)
+	_, err := runFor(cloneLimit, "", append([]string{"clone", "--filter=blob:none"}, args...)...)
+	if err == nil {
 		return nil
 	}
 	_ = os.RemoveAll(mainDir)
-	if _, err := run("", "clone", "-c", "core.autocrlf=false", url, mainDir); err != nil {
+	if errors.Is(err, errTooLong) || errors.Is(err, errStopped) { // a full clone takes longer still
+		return fmt.Errorf("gitrepo: clone: %w", err)
+	}
+	if _, err := runFor(cloneLimit, "", append([]string{"clone"}, args...)...); err != nil {
 		_ = os.RemoveAll(mainDir)
 		return fmt.Errorf("gitrepo: clone: %w", err)
+	}
+	return nil
+}
+
+// useSSHCommand gives an existing clone the ssh command configured now, or
+// takes an earlier one away.
+func useSSHCommand(mainDir, sshCommand string) error {
+	if sshCommand == "" {
+		_, _ = run(mainDir, "config", "--unset-all", "core.sshCommand") // fails when there is none
+		return nil
+	}
+	if _, err := run(mainDir, "config", "core.sshCommand", sshCommand); err != nil {
+		return fmt.Errorf("gitrepo: set the ssh command: %w", err)
 	}
 	return nil
 }
@@ -169,10 +203,11 @@ func convertShallow(mainDir string) error {
 	if err != nil || strings.TrimSpace(out) != "true" {
 		return nil
 	}
-	if _, err := run(mainDir, "fetch", "--unshallow", "--filter=blob:none", "origin"); err == nil {
-		return nil
+	err = fetchFor(cloneLimit, mainDir, "--unshallow", "--filter=blob:none", "origin")
+	if err != nil && !errors.Is(err, errTooLong) && !errors.Is(err, errStopped) {
+		err = fetchFor(cloneLimit, mainDir, "--unshallow", "origin")
 	}
-	if _, err := run(mainDir, "fetch", "--unshallow", "origin"); err != nil {
+	if err != nil {
 		return fmt.Errorf("gitrepo: convert shallow clone: %w", err)
 	}
 	return nil
@@ -184,7 +219,8 @@ func (r *Repo) DefaultBranch() string { return r.defaultBranch }
 // Pull fast-forwards the main worktree from origin and reports whether the
 // default branch actually advanced. Assume many editors: this should run on a
 // timer. A non-fast-forward (someone rewrote history on the default branch)
-// returns an error rather than silently resetting.
+// returns an error rather than silently resetting. A merge that a publish left without
+// pushing it is no such case: see settleLocked.
 func (r *Repo) Pull() (changed bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -192,7 +228,10 @@ func (r *Repo) Pull() (changed bool, err error) {
 		return false, err
 	}
 	before, _ := run(r.mainDir, "rev-parse", "HEAD")
-	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+	if err := r.settleLocked(); err != nil {
+		return false, err
+	}
+	if err := fetch(r.mainDir, "origin"); err != nil {
 		return false, fmt.Errorf("gitrepo: fetch: %w", err)
 	}
 	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
@@ -211,32 +250,23 @@ func (r *Repo) dirFor(worktree string) string {
 	return filepath.Join(r.worktreeRoot, worktree)
 }
 
-// sshCommand is the Config.SSHCommand of the most recently opened Repo,
-// applied by run and runAuthored as core.sshCommand.
-var sshCommand atomic.Value
-
-// sshConfig returns the -c override carrying the configured ssh command.
-func sshConfig() []string {
-	if v, _ := sshCommand.Load().(string); v != "" {
-		return []string{"-c", "core.sshCommand=" + v}
-	}
-	return nil
-}
-
 // run executes `git [-C dir] args...` and returns trimmed stdout. On a
 // non-zero exit the error carries the combined output so callers can
-// surface git's own message.
-func run(dir string, args ...string) (string, error) {
+// surface git's own message. As every git command here it has a limit.
+func run(dir string, args ...string) (string, error) { return runFor(commandLimit, dir, args...) }
+
+// runFor is run with another limit.
+func runFor(limit timeLimit, dir string, args ...string) (string, error) {
 	full := args
 	if dir != "" {
 		full = append([]string{"-C", dir}, args...)
 	}
-	cmd := exec.Command("git", append(sshConfig(), full...)...)
+	cmd := gitCommand(limit, full...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("git %s: %v: %s",
+		return out.String(), fmt.Errorf("git %s: %w: %s",
 			strings.Join(redactArgs(args), " "), err, RedactURL(strings.TrimSpace(errb.String())))
 	}
 	return out.String(), nil
@@ -256,16 +286,16 @@ func runAuthored(dir, name, email string, args ...string) (string, error) {
 	if email == "" {
 		email = "garnish@localhost"
 	}
-	pre := append(sshConfig(), "-C", dir,
-		"-c", "user.name="+name,
-		"-c", "user.email="+email,
-		"-c", "merge.directoryRenames=false")
-	cmd := exec.Command("git", append(pre, args...)...)
+	pre := []string{"-C", dir,
+		"-c", "user.name=" + name,
+		"-c", "user.email=" + email,
+		"-c", "merge.directoryRenames=false"}
+	cmd := gitCommand(commandLimit, append(pre, args...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("git %s: %v: %s",
+		return out.String(), fmt.Errorf("git %s: %w: %s",
 			strings.Join(redactArgs(args), " "), err, RedactURL(strings.TrimSpace(errb.String())))
 	}
 	return out.String(), nil

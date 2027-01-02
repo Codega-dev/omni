@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -30,6 +31,8 @@ type GitContentSource struct {
 	baseURL  string // e.g. http://localhost:8080
 	worktree string // "" = default branch
 	http     *http.Client
+	// Repo is the git plugin's repository, "" for its first. Set it before use.
+	Repo string
 }
 
 // NewGitContentSource builds a GitContentSource that calls the git plugin
@@ -60,7 +63,7 @@ type Listing struct {
 
 // Capabilities declares everything: the git plugin serves it all.
 func (g *GitContentSource) Capabilities() []Capability {
-	return []Capability{CapReader, CapVersions, CapCommit, CapDrafts, CapPublish, CapDraftFiles, CapBlobs}
+	return []Capability{CapReader, CapVersions, CapCommit, CapDrafts, CapPublish, CapDraftFiles, CapBlobs, CapTimes}
 }
 
 var _ interface {
@@ -71,6 +74,7 @@ var _ interface {
 	Publisher
 	DraftFiles
 	Blobs
+	Times
 } = (*GitContentSource)(nil)
 
 // List enumerates all .md files with one git.ls call. Each Version is the
@@ -83,7 +87,7 @@ func (g *GitContentSource) List(ctx context.Context) ([]FileMeta, error) {
 	return l.Pages, nil
 }
 
-// Assets enumerates every tracked file that is not a .md page (images and
+// Assets enumerates every tracked file that is not a page (images and
 // other data files), with its blob id.
 func (g *GitContentSource) Assets(ctx context.Context) ([]FileMeta, error) {
 	l, err := g.Listing(ctx)
@@ -119,7 +123,7 @@ func (g *GitContentSource) ls(ctx context.Context, prefix string) (Listing, erro
 	out := Listing{Head: resp.Head}
 	for _, f := range resp.Files {
 		m := FileMeta{Path: f.Path, Version: f.Version}
-		if strings.HasSuffix(f.Path, ".md") {
+		if wikitree.IsPage(f.Path) {
 			out.Pages = append(out.Pages, m)
 		} else {
 			out.Assets = append(out.Assets, m)
@@ -557,6 +561,7 @@ type logEntry struct {
 	Date    string `json:"date"`
 	Message string `json:"message"`
 	Author  string `json:"author"`
+	Version string `json:"version"`
 }
 
 func (g *GitContentSource) log(ctx context.Context, worktree, path string, limit int) ([]logEntry, error) {
@@ -576,36 +581,13 @@ func (g *GitContentSource) Changed(ctx context.Context, worktree, path string) (
 	return time.Parse(time.RFC3339, logged[0].Date)
 }
 
-// History returns path's commits with per-commit diffs via git.log and
-// git.show, newest first.
+// History implements Versions with one git.log.
 func (g *GitContentSource) History(ctx context.Context, worktree, path string, limit int) ([]HistoryEntry, error) {
-	if limit <= 0 || limit > 25 {
-		limit = 25
+	var out struct {
+		History []HistoryEntry `json:"history"`
 	}
-	logged, err := g.log(ctx, worktree, path, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]HistoryEntry, 0, len(logged))
-	for _, c := range logged {
-		var shown struct {
-			Diff string `json:"diff"`
-		}
-		diff := ""
-		if err := g.call(ctx, "git.show", map[string]any{
-			"worktree": worktree,
-			"sha":      c.Sha,
-			"path":     path,
-		}, &shown); err != nil {
-			// A commit whose diff fails still reports its metadata; the
-			// panel shows the message with an empty diff.
-			log.Printf("wikigit: show %s %s: %v", c.Sha, path, err)
-		} else {
-			diff = shown.Diff
-		}
-		out = append(out, HistoryEntry{Sha: c.Sha, Date: c.Date, Message: c.Message, Author: c.Author, Diff: diff})
-	}
-	return out, nil
+	err := g.call(ctx, "git.log", map[string]any{"worktree": worktree, "path": path, "limit": limit, "versions": true}, &out)
+	return out.History, err
 }
 
 // authorOf derives commit authorship from the server-vouched identity on
@@ -632,6 +614,9 @@ func authorOf(ctx context.Context) (name, email string) {
 // result. Mirrors the GitFS.call pattern in garnish/widgets/files_git.go.
 func (g *GitContentSource) call(ctx context.Context, handler string, body, result any) error {
 	raw, err := json.Marshal(body)
+	if err == nil && g.Repo != "" {
+		raw, err = withRepo(raw, g.Repo)
+	}
 	if err != nil {
 		return fmt.Errorf("wikigit: encode request: %w", err)
 	}
@@ -668,4 +653,18 @@ func (g *GitContentSource) call(ctx context.Context, handler string, body, resul
 		}
 	}
 	return nil
+}
+
+// withRepo adds the git plugin's "repo" to a request body.
+func withRepo(body []byte, repo string) ([]byte, error) {
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	name, err := json.Marshal(repo)
+	if err != nil {
+		return nil, err
+	}
+	fields["repo"] = name
+	return json.Marshal(fields)
 }

@@ -25,6 +25,7 @@ const (
 	defaultChatModel     = "muse-spark-1.3-contributor"
 	defaultSessionHeader = "x-opencode-session"
 	defaultTurnTimeout   = 600
+	minMaxContext        = 16000 // less has no room for a tool's result
 	defaultVoiceConc     = 1
 )
 
@@ -117,6 +118,9 @@ type Config struct {
 	UserAgent       string
 	SystemPrompt    string
 	TurnTimeoutSecs int
+	// MaxContextTokens is how long a conversation may get before it is summarised;
+	// 0 for no limit.
+	MaxContextTokens int
 
 	// Voice (the transcribe handler) is optional: none of these is ever a
 	// configuration fault. With no model source, or a failed download,
@@ -235,6 +239,8 @@ func loadChatConfigFrom(values map[string]string, secrets map[string]string) (Co
 		SystemPrompt:    get("CHAT_SYSTEM_PROMPT"),
 		TurnTimeoutSecs: mapInt(values, "CHAT_TURN_TIMEOUT_SECS", defaultTurnTimeout),
 
+		MaxContextTokens: mapInt(values, "CHAT_MAX_CONTEXT_TOKENS", 0),
+
 		VoiceModelDir:    get("CHAT_VOICE_MODEL_DIR"),
 		VoiceDownload:    mapBool(values, "CHAT_VOICE_DOWNLOAD", false),
 		VoiceConcurrency: mapInt(values, "CHAT_VOICE_CONCURRENCY", defaultVoiceConc),
@@ -279,6 +285,9 @@ func loadChatConfigFrom(values map[string]string, secrets map[string]string) (Co
 	}
 	if cfg.TurnTimeoutSecs <= 0 {
 		return cfg, "CHAT_TURN_TIMEOUT_SECS must be a positive integer of seconds"
+	}
+	if cfg.MaxContextTokens != 0 && cfg.MaxContextTokens < minMaxContext {
+		return cfg, "CHAT_MAX_CONTEXT_TOKENS must be 0 for no limit, or at least " + strconv.Itoa(minMaxContext)
 	}
 	return cfg, ""
 }
@@ -398,6 +407,7 @@ func declareValues(cfg Config) map[string]any {
 		"CHAT_INPUT_PRICE_PER_MILLION":               cfg.Default.InputPricePerMillion,
 		"CHAT_OUTPUT_PRICE_PER_MILLION":              cfg.Default.OutputPricePerMillion,
 		"CHAT_TURN_TIMEOUT_SECS":                     cfg.TurnTimeoutSecs,
+		"CHAT_MAX_CONTEXT_TOKENS":                    cfg.MaxContextTokens,
 		"CHAT_API_KEY":                               cfg.Default.APIKey,
 		"CHAT_CACHED_INPUT_PRICE_PER_MILLION":        cfg.Default.CachedInputPricePerMillion,
 		"CHAT_STRONG_ENDPOINT":                       cfg.Strong.Endpoint,

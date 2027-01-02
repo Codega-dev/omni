@@ -144,6 +144,10 @@ table "apikeys" {
     null = true
     type = timestamptz
   }
+  column "limits" {
+    null = true
+    type = jsonb
+  }
   column "created_at" {
     null = false
     type = timestamptz
@@ -158,6 +162,10 @@ table "apikeys" {
   }
   index "apikeys_user_id_idx" {
     columns = [column.user_id]
+  }
+  index "apikeys_limits_gin" {
+    type    = GIN
+    columns = [column.limits]
   }
   foreign_key "apikeys_user_id_fkey" {
     columns     = [column.user_id]

@@ -34,9 +34,11 @@ type localState struct {
 	// (RFC3339). AuditArchived maps detached partition tables to the B2
 	// keys holding their verified CSVs, so a re-upload never strands
 	// hidden B2 versions and a restart never re-archives.
-	LastPgBackRestExpire string            `json:"lastPgBackRestExpire,omitempty"`
-	LastAuditArchive     string            `json:"lastAuditArchive"`
-	AuditArchived        map[string]string `json:"auditArchived"`
+	LastPgBackRestExpire string `json:"lastPgBackRestExpire,omitempty"`
+	// LastPausedPrune is when the paused dump tiers were last pruned (RFC3339).
+	LastPausedPrune  string            `json:"lastPausedPrune,omitempty"`
+	LastAuditArchive string            `json:"lastAuditArchive"`
+	AuditArchived    map[string]string `json:"auditArchived"`
 	// PreMigration names the most recent on-demand pre-migration
 	// backup: the full dump taken immediately before a schema
 	// migration, and the restore point that undoes it. The
@@ -92,7 +94,22 @@ func loadState() (*localState, error) {
 	return &st, nil
 }
 
+// saveState writes the state file. The caller holds backupMu, which guards
+// st. The change log's time is confirmed outside that lock (walconfirm.go),
+// so the newer one is taken over first.
 func saveState(st *localState) error {
+	stateFileMu.Lock()
+	defer stateFileMu.Unlock()
+	if at := newestWALLocked(st); at != "" {
+		if st.LastBackupAt == nil {
+			st.LastBackupAt = map[string]string{}
+		}
+		st.LastBackupAt["wal"] = at
+	}
+	return writeState(st)
+}
+
+func writeState(st *localState) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

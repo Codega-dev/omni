@@ -5,6 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ricochet2200/glimmer/anchors"
 	"github.com/tmc/langchaingo/textsplitter"
 )
 
@@ -42,13 +43,13 @@ type Chunk struct {
 
 	// EmbedInput is the text sent to the embedder: context description +
 	// breadcrumb prefix + the section's EmbedText head (when set) + this
-	// chunk's content, capped at EmbedBudgetChars on a rune boundary.
+	// chunk's content (markdownWords of it for markdown), capped at EmbedBudgetChars on a rune boundary.
 	EmbedInput string
 
 	// Provenance for the stored chunk and the result returned to callers.
 	SectionTitle   string
 	SectionParents []string
-	SectionAnchor  string // GFM slug of SectionTitle; empty when Level == 0
+	SectionAnchor  string // Section.Anchor, else the heading's anchor on its page (package anchors); empty when Level == 0
 	SectionLevel   int
 	ChunkIndex     int // 0-based index across all chunks for this document
 
@@ -67,7 +68,7 @@ type Chunk struct {
 // Chunkify converts parsed sections into indexable chunks. contextDesc is
 // the document-level context string the producer supplied; it is prepended
 // to every chunk's EmbedInput (never to Content). sourceType selects the
-// splitter for oversize sections: "markdown" goes through langchaingo's
+// splitter for oversize sections: "markdown" and "slides" go through langchaingo's
 // CommonMark-aware splitter (fences, tables split per-row with the header
 // repeated, lists, quotes), everything else uses the built-in
 // structure-aware splitter below, which keeps exact byte offsets for code.
@@ -75,10 +76,18 @@ type Chunk struct {
 func Chunkify(sections []Section, contextDesc, sourceType string) []Chunk {
 	var out []Chunk
 	idx := 0
+	var names anchors.Namer
 	for _, sec := range sections {
-		anchor := ""
+		at := ""
 		if sec.Level > 0 {
-			anchor = Slug(sec.Title)
+			title := sec.Title
+			if sec.Kind == "heading" {
+				title = headingText(title)
+			}
+			at = names.Name(title)
+		}
+		if sec.Anchor != "" {
+			at = sec.Anchor
 		}
 
 		prefix := buildPrefix(contextDesc, sec)
@@ -87,12 +96,19 @@ func Chunkify(sections []Section, contextDesc, sourceType string) []Chunk {
 			head = strings.TrimSpace(sec.EmbedText) + "\n"
 		}
 		for _, part := range splitSectionFor(sec, sourceType) {
+			if sec.Anchor != "" {
+				part.startLine, part.endLine = sec.StartLine, sec.EndLine
+			}
+			words := part.text
+			if sourceType == "markdown" || sourceType == "slides" {
+				words = markdownWords(words)
+			}
 			out = append(out, Chunk{
 				Content:        part.text,
-				EmbedInput:     capRunes(prefix+head+part.text, EmbedBudgetChars),
+				EmbedInput:     capRunes(prefix+head+words, EmbedBudgetChars),
 				SectionTitle:   sec.Title,
 				SectionParents: sec.Parents,
-				SectionAnchor:  anchor,
+				SectionAnchor:  at,
 				SectionLevel:   sec.Level,
 				ChunkIndex:     idx,
 				StartLine:      part.startLine,
@@ -143,7 +159,7 @@ func splitSectionFor(sec Section, sourceType string) []piece {
 	if len(trimmed) <= MaxChunkChars {
 		return unsplit(sec)
 	}
-	if sourceType == "markdown" {
+	if sourceType == "markdown" || sourceType == "slides" {
 		if parts, ok := splitMarkdownSection(sec, trimmed); ok {
 			return parts
 		}

@@ -20,6 +20,40 @@ import (
 // **invariant:** pool is non-nil after construction via NewPGClient.
 type PGClient struct {
 	pool *pgxpool.Pool
+	docs DocFilter
+}
+
+// DocFilter narrows a search to part of its repositories by document id. The zero
+// value narrows nothing. An id names the document of that id in every repository the
+// search covers.
+type DocFilter struct {
+	// Only, when not nil, keeps these documents and no others: an empty list keeps
+	// none, so a scope that turned out empty never widens to everything.
+	Only []string
+	// Except leaves these documents out.
+	Except []string
+}
+
+// Within returns a client whose BM25, k-NN and filename queries see only the documents
+// f lets through. The filter is part of each statement, so a query still answers its
+// whole k from the documents that remain.
+func (p *PGClient) Within(f DocFilter) *PGClient {
+	return &PGClient{pool: p.pool, docs: f}
+}
+
+// docPredicate is the filter as SQL to follow a WHERE clause over search_chunks sc,
+// with args and the filter's own appended. Without a filter both are as they were.
+func (p *PGClient) docPredicate(args ...any) (string, []any) {
+	sql := ""
+	if p.docs.Only != nil {
+		args = append(args, p.docs.Only)
+		sql += fmt.Sprintf(" AND sc.doc_id = ANY($%d)", len(args))
+	}
+	if len(p.docs.Except) > 0 {
+		args = append(args, p.docs.Except)
+		sql += fmt.Sprintf(" AND NOT sc.doc_id = ANY($%d)", len(args))
+	}
+	return sql, args
 }
 
 // NewPGClient returns a PGClient using the given connection pool.
@@ -184,6 +218,7 @@ func (p *PGClient) BM25Query(ctx context.Context, repoIDs []string, callerPrinci
 	if strings.TrimSpace(query) == "" {
 		return nil, nil
 	}
+	within, args := p.docPredicate(query, repoIDs, callerPrincipals, k)
 	rows, err := p.pool.Query(ctx, `
 		SELECT sc.repo_id, sc.doc_id, sc.section_title, sc.section_anchor,
 		       sc.section_parents, sc.path, sc.content,
@@ -194,10 +229,10 @@ func (p *PGClient) BM25Query(ctx context.Context, repoIDs []string, callerPrinci
 		JOIN   search_documents sd ON sd.repo_id = sc.repo_id AND sd.doc_id = sc.doc_id
 		WHERE  sc.content_fts @@ websearch_to_tsquery('simple', $1)
 		  AND  sc.repo_id = ANY($2)
-		  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)
+		  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)`+within+`
 		ORDER  BY score DESC
 		LIMIT  $4`,
-		query, repoIDs, callerPrincipals, k)
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("pg_fts: bm25 query: %w", err)
 	}
@@ -216,6 +251,7 @@ func (p *PGClient) BM25QueryPerRepo(ctx context.Context, repoIDs []string, calle
 	if strings.TrimSpace(query) == "" || len(repoIDs) == 0 || k <= 0 {
 		return nil, nil
 	}
+	within, args := p.docPredicate(query, repoIDs, callerPrincipals, k)
 	rows, err := p.pool.Query(ctx, `
 		WITH ranked AS (
 			SELECT sc.repo_id, sc.doc_id, sc.section_title, sc.section_anchor,
@@ -227,7 +263,7 @@ func (p *PGClient) BM25QueryPerRepo(ctx context.Context, repoIDs []string, calle
 			JOIN   search_documents sd ON sd.repo_id = sc.repo_id AND sd.doc_id = sc.doc_id
 			WHERE  sc.content_fts @@ websearch_to_tsquery('simple', $1)
 			  AND  sc.repo_id = ANY($2)
-			  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)
+			  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)`+within+`
 		), numbered AS (
 			SELECT ranked.*,
 			       row_number() OVER (PARTITION BY repo_id ORDER BY score DESC) AS rn
@@ -238,7 +274,7 @@ func (p *PGClient) BM25QueryPerRepo(ctx context.Context, repoIDs []string, calle
 		FROM   numbered
 		WHERE  rn <= $4
 		ORDER  BY repo_id, rn`,
-		query, repoIDs, callerPrincipals, k)
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("pg_fts: bm25 per-repo query: %w", err)
 	}
@@ -254,7 +290,11 @@ func (p *PGClient) BM25QueryPerRepo(ctx context.Context, repoIDs []string, calle
 // The principal predicate is the same one BM25Query uses, written as the join
 // to search_documents; TestKNNQueryUsesHNSWIndex proves the planner still
 // picks the index with it.
-const knnSQL = `
+const knnSQL = knnMatchSQL + knnRankSQL
+
+// knnMatchSQL is knnSQL up to the end of the inner WHERE clause, where a DocFilter's
+// predicate goes, and knnRankSQL is the rest.
+const knnMatchSQL = `
 WITH cand AS (
 	SELECT sc.repo_id, sc.doc_id, sc.section_title, sc.section_anchor,
 	       sc.section_parents, sc.path, sc.content,
@@ -264,7 +304,9 @@ WITH cand AS (
 	JOIN   search_documents sd ON sd.repo_id = sc.repo_id AND sd.doc_id = sc.doc_id
 	WHERE  sc.repo_id = ANY($2)
 	  AND  sc.embedding IS NOT NULL
-	  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)
+	  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)`
+
+const knnRankSQL = `
 	ORDER  BY binary_quantize(sc.embedding)::bit(768) <~> binary_quantize($1::halfvec)::bit(768)
 	LIMIT  $4
 ), ranked AS (
@@ -316,7 +358,8 @@ func (p *PGClient) KNNQuery(ctx context.Context, repoIDs []string, callerPrincip
 		strconv.Itoa(n)); err != nil {
 		return nil, fmt.Errorf("pg_fts: knn settings: %w", err)
 	}
-	rows, err := tx.Query(ctx, knnSQL, *lit, repoIDs, nonNilStrings(callerPrincipals), n, k)
+	within, args := p.docPredicate(*lit, repoIDs, nonNilStrings(callerPrincipals), n, k)
+	rows, err := tx.Query(ctx, knnMatchSQL+within+knnRankSQL, args...)
 	if err != nil {
 		return nil, fmt.Errorf("pg_fts: knn query: %w", err)
 	}
@@ -330,6 +373,7 @@ func (p *PGClient) KNNQuery(ctx context.Context, repoIDs []string, callerPrincip
 //
 // callerPrincipals works the same as in BM25Query.
 func (p *PGClient) FilenameQuery(ctx context.Context, repoIDs []string, callerPrincipals []string, pattern string, k int) ([]KNNResult, error) {
+	within, args := p.docPredicate("%"+pattern+"%", repoIDs, callerPrincipals, k)
 	rows, err := p.pool.Query(ctx, `
 		SELECT DISTINCT ON (sc.repo_id, sc.doc_id)
 		       sc.repo_id, sc.doc_id, sc.section_title, sc.section_anchor,
@@ -340,10 +384,10 @@ func (p *PGClient) FilenameQuery(ctx context.Context, repoIDs []string, callerPr
 		JOIN   search_documents sd ON sd.repo_id = sc.repo_id AND sd.doc_id = sc.doc_id
 		WHERE  sc.path ILIKE $1
 		  AND  sc.repo_id = ANY($2)
-		  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)
+		  AND  (sd.doc_principals = '{}' OR sd.doc_principals && $3)`+within+`
 		ORDER  BY sc.repo_id, sc.doc_id, sc.chunk_index
 		LIMIT  $4`,
-		"%"+pattern+"%", repoIDs, callerPrincipals, k)
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("pg_fts: filename query: %w", err)
 	}

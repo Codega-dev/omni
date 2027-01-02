@@ -174,7 +174,11 @@ by prefix (`chat.*`), and its `access` line says who may use it:
 |---|---|---|
 | `open` | any authenticated caller | any authenticated caller |
 | `granted` (default) | `write` on `channel:<name>` | `subscribe` on `channel:<name>` |
-| `scoped` | `write` on `channel:<name>`, and a `groupID` the publisher belongs to | `subscribe` on `channel:<name>`; each event reaches only subscribers who can see its group |
+| `scoped` | `write` on `channel:<name>` that reaches the `groupID` the event names | `subscribe` on `channel:<name>`; each event reaches only subscribers whose grant reaches its group |
+
+On a `scoped` channel a grant reaches the group it is held in and every group beneath, as for
+a write to a row: somebody who may write in one group and is only a member of another writes
+in the first alone. A live subscription notices a change within ten seconds.
 
 The grant resource is the declared name, pattern included (`channel:chat.*`), so
 one grant covers the family. Plugins declare their channels in their schema

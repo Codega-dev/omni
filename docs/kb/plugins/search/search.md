@@ -63,8 +63,25 @@ candidate count is ever changed.
 
 ## Handlers
 
-- `search.repo.register { repo_id, display_name, base_url, allowed_groups }`
+- `search.repo.register { repo_id, display_name, base_url, allowed_groups, read_grant? }`
+  `allowed_groups` are the groups whose members see the repo; empty is everybody.
+  `read_grant { handler, group_id }` says it in their place: whoever may invoke
+  `handler` for the group sees the repo, which is asked of omni with the caller's
+  token at every query. A plugin whose own handlers decide who reads its things
+  names the one that reads, and the index follows it: a role held in a group above
+  counts, and a member without the role finds nothing. When omni does not answer,
+  the repo is left out. The wiki plugin's repositories use it.
 - `search.repo.delete { repo_id }`
+- `search.repo.invalidate { repo_id }` → `{ documents: [doc_id] }`: `search.index` answers
+  `unchanged` to a text it has; after this it indexes each of the repo's documents in full the
+  next time it is sent, and until then finds it as it is. The answer is what the index holds, so
+  whoever fills the repo can delete what it no longer has. `wiki.reindex` does both.
+- `search.overlap { repo_id, min_similarity? }` → `{ groups: [{ similarity, figures_differ,
+  passages: [{ doc_id, path, title, anchor?, excerpt }] }], total, passages, waiting }`: passages
+  of different documents that say nearly the same (cosine of 0.92 or more unless
+  `min_similarity` says otherwise). `figures_differ` marks a group where two of them have
+  different numbers in them, which is where to look for contradictions. It compares the vectors
+  the index has and asks no model; `waiting` passages have none yet. At most 40,000 passages.
 - `search.source.add { source_id, driver, location, … }` — `folder` (a
   directory tree, swept on an interval), `git` (a repo served by the git
   plugin, synced on `git.changed`) or `table` (the rows of an opted-in
@@ -75,15 +92,31 @@ candidate count is ever changed.
 - `search.index { repo_id, doc_id, source_type, content, metadata }` —
   push one document; the server parses, chunks and writes it. Its chunks are
   keyword-searchable at once and become semantic when the embedding queue
-  fills in their vectors.
+  fills in their vectors. `source_type` picks the splitter: `markdown` (by
+  heading), `slides` (a SlideScript deck, one chunk for each slide, with the deck's
+  title and description in what is embedded and the anchor `#slide-N`, from 1), `go`
+  (by declaration), `paragraph`, or `length`, also for an unknown type. A source
+  that names no types reads `.go`, `.md` and `.ss` files.
 - `search.delete { repo_id, doc_id }`
-- `search.query { query, allowed_repos?, k?, mode?, include? }` — hybrid
+- `search.query { query, allowed_repos?, docs?, exclude_docs?, k?, mode?, include? }` — hybrid
   retrieval; `include.content` is `"excerpt"` (300-char cut) or `"full"`.
+  `docs` keeps the search to these document ids (an empty list finds nothing)
+  and `exclude_docs` leaves some out. Both are part of the SQL, so the search
+  still answers its whole `k`.
 - `search.embed { texts }` — raw vectors from the query embedder.
 - `search.embed.status {}` — the embedding queue: `pending`,
   `pending_backfill`, `failed` and, per lane, `name`, `state`, parity,
   `embedded`, `last_error`. Counts and endpoint names only, never chunk text.
+  The pages `search_index` (whether everything is in the index) and `overlap` (what one repo
+  says more than once, asked for with a button) are cards for an operator's screen; with
+  `rows: true` this handler and `search.overlap` answer them ready to show.
+- `search.map.status`, `search.map.build`, `search.map.points`,
+  `search.map.place` — the [map of the corpus](#the-map-of-the-corpus).
 - `search.summarize { query_id, … }` — an LLM answer over retrieved chunks.
+- `search.answer { question, allowed_repos?, docs?, exclude_docs?, k?, split?, style?, instructions? }`
+  — a grounded answer in one call; see [Answers](#answers).
+- `search.answer.rules {}` — the default style, the rules every answer keeps
+  to and the limits, for a client that lets people write the style.
 - `search.get { repo_id, doc_id|path, granularity?, … }` — `file`, `decl`
   (whole declaration sliced by stored line ranges), or `chunk`.
 - `search.symbol { symbol, repo_id?, … }`
@@ -92,6 +125,34 @@ Content arrives two ways: a **declared source** the plugin sweeps itself
 (prefer this — the plugin can express deletion and completeness), or a
 **push** for content with no addressable origin. Both land through the
 same `indexDocument` path, so a source and a push chunk identically.
+
+## Answers
+
+`search.summarize` writes free text over the hits of an earlier query.
+`search.answer` says how much of the question the documents answer, and on what
+the answer rests, so a client can show "not found" instead of a guess:
+
+```json
+{"confidence": "partial", "text": "Rye is baked daily.", "sources": [1],
+ "parts": [{"question": "How often is rye baked?", "answered": true, "text": "Daily.", "sources": [1]},
+           {"question": "Who bakes it?", "answered": false}],
+ "passages": [{"repo_id": "kb", "doc_id": "bread.md", "section_title": "Rye", "anchor": "#rye", "excerpt": "…", "parts": [0, 1]}]}
+```
+
+- `confidence` is `high` (every part is answered), `partial` or `none` (there is
+  no `text`). `sources` are numbers of `passages`, from 1.
+- With `split`, a question that asks several things, such as a questionnaire's,
+  is first taken apart by the model into at most 6 questions, each is searched
+  for on its own, and `parts` says what became of each. Up to 14 passages go to
+  the model, taken from the searches in turn. A question that asks one thing has
+  no `parts`. When the splitting fails, it is answered as one.
+- `style` says how answers are written and `instructions` what this one needs
+  besides. Neither is ever searched for. The rules (`search.answer.rules`) come
+  after both: only what the passages show, and "not found" for the rest.
+- The model is the one of the summaries (`LLM_ENDPOINT`), with the same AI quota
+  and spend records. Without a passage it is not asked. A reply that cannot be
+  read is asked for once more; after that the call fails rather than answer
+  "none". The whole call takes at most 55 seconds.
 
 ## Tools for models
 
@@ -269,7 +330,12 @@ Clients push whole documents; they never chunk.
   up-to-150-byte overlap that restarts at a clean sentence or block
   boundary. Every chunk carries its breadcrumb (`H1 > H2 > H3`) and the
   document context in the *embed input only* — display text stays clean —
-  plus a GFM anchor and 1-based line ranges.
+  plus 1-based line ranges and the anchor of the section's heading, by the same
+  rule as the page that shows it (glimmer's package `anchors`). The embedder gets words where
+  markdown has signs: a picture's description, a link's text, the column's name
+  before each value of a table's row, and what a mermaid diagram's nodes and
+  arrows say. The stored text and the keyword index keep what was written. A
+  document indexed before this gets it when it is indexed again.
 - **go** — AST declarations via `go/ast`: methods grouped under their
   receiver type, doc comment plus signature leading each embed input,
   `Kind`/`Symbol`/`Receiver` metadata, real declaration line ranges (this
@@ -283,8 +349,9 @@ before the dense head, never the reverse.
 
 ## Freshness and re-indexing
 
-Indexing dedupes by content hash: unchanged bytes are a no-op (a sweep
-reports them `unchanged`). Consequences:
+Indexing dedupes by a hash of the content and of the `context_description` it
+was pushed with, which is in every chunk's embed input: when neither changed it is
+a no-op (a sweep reports them `unchanged`). Consequences:
 
 - A chunker upgrade does **not** rewrite existing chunks by itself.
   Re-index the affected sources to move a corpus onto new boundaries;
@@ -295,6 +362,46 @@ reports them `unchanged`). Consequences:
   keyword-searchable immediately and drop out of semantic results until the
   queue has re-embedded them (see below); a large re-index therefore shows up
   as a `pending` count in `search.embed.status`, not as a slow sweep.
+
+## The map of the corpus
+
+A map places the embedded chunks in three dimensions so that passages close in
+meaning lie together. Whoever looks after an index sees on it what no list
+shows: two pages that say the same, a subject nobody wrote about, text that
+landed in the wrong repository. The projection is
+[UMAP](https://github.com/Codega-dev/umap), whose module the build expects in
+`../umap` beside this repository, as it does glimmer in `../glimmer`.
+
+Every call names a scope, `{ repos?, path? }`: some repositories (default all)
+and a folder in them (default everything). Each scope has a map of its own. The
+plugin knows no languages; where a corpus has a folder per language, that
+folder's path is the map of one.
+
+- `search.map.build { …scope }` starts a build and returns at once. One runs at
+  a time, on one core: seconds for a thousand passages, minutes for ten
+  thousand. Above 20,000 the map is an even sample. The one before stays to be
+  seen until the new one is stored.
+- `search.map.status { …scope }` answers `built`, `built_at`, `chunks` placed of
+  the `corpus` there is, `changed` (how many are new or different since; all
+  three count only what the caller could find by searching),
+  `building` and `done` (0 to 1), `busy` while another scope is being built, and
+  the `error` of a build that failed.
+- `search.map.points { …scope, offset? }` answers up to 5,000 points with their
+  repository, document, path, section title and the first 240 characters, and
+  `next`, the offset to go on from (0 at the end). `search.get` with
+  `granularity: "chunk"` has the whole text.
+- `search.map.place { …scope, text }` answers where a text belongs: the weighted
+  middle of the 15 passages nearest to it in meaning, and the radius that holds
+  half of them.
+
+Coordinates alone are stored. What a map shows of a passage is read when it is
+asked for and filtered as a search is, so a passage that was deleted, or that the
+caller may not see, is neither shown nor counted. A build costs time and memory, so
+the calls belong to `search_admin` (`invoke search.*`) and not to `search_user`.
+
+The plugin serves the map as a page too, `search_map` (`pages/search_map.glimmer.go`): it is
+built from there, a text is put on it, and what is selected in it is listed and read beside it.
+Its lists ask `search.map.status` and `search.map.points` with `rows: true`.
 
 ## Embedding queue
 

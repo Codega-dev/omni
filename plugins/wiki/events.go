@@ -15,6 +15,8 @@ import (
 // the wiki answers has changed. wiki.dsl declares it, roles.txt grants every
 // role its subscription, and clients listen with events(types:
 // ["wiki.changed"]).
+//
+// A repository of a group announces on wiki.repo.changed instead (publishFor).
 const changedChannel = "wiki.changed"
 
 const (

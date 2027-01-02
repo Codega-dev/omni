@@ -24,7 +24,7 @@ type Section struct {
 
 	// Kind classifies what the section is: "package", "func", "method",
 	// "type", "const", "var" for Go declarations, "heading" for prose under
-	// a heading, "" for untyped text.
+	// a heading, "slide" for a slide of a deck, "" for untyped text.
 	Kind string
 
 	// Symbol is the declared name a code section defines — "Editor",
@@ -42,6 +42,11 @@ type Section struct {
 	// the chunker leads every sub-chunk's embed input with. Empty means
 	// the sub-chunk's own content is the embed input.
 	EmbedText string
+
+	// Anchor, when non-empty, is where the section is in its page in place of
+	// the slug of its title. Such a section's Content is made of the source and
+	// not a stretch of it, so every chunk of it covers the section's own lines.
+	Anchor string
 }
 
 // Parser converts raw document bytes into a flat list of sections.
@@ -57,6 +62,7 @@ var registry = map[string]Parser{
 	"paragraph": &ParagraphParser{},
 	"length":    &LengthParser{},
 	"go":        &GoParser{},
+	"slides":    &SlidesParser{},
 }
 
 // Lookup returns the parser for the given source type, defaulting to the

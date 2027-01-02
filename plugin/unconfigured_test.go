@@ -41,8 +41,8 @@ func TestRunUnconfigured_DropsHandlers(t *testing.T) {
 	defer cancel()
 	_ = p.RunUnconfigured(ctx, "GIT_REPO_URL is required")
 
-	if p.HandlerCount() != 0 {
-		t.Errorf("HandlerCount = %d after RunUnconfigured, want 0", p.HandlerCount())
+	if _, kept := p.handleFns["git.read"]; kept || p.HandlerCount() != 1 {
+		t.Errorf("HandlerCount = %d after RunUnconfigured, git.read among them: %v; want only the log", p.HandlerCount(), kept)
 	}
 	if len(p.handlers) != 0 {
 		t.Errorf("%d subscriptions survived RunUnconfigured, want 0", len(p.handlers))

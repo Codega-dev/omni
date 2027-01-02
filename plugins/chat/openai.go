@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -385,32 +384,21 @@ func costFromEntry(e *modelEntryRaw) modelCost {
 	return c
 }
 
-func priceCentsFor(input, cachedIn, output int, inputPrice, cachedPrice, outputPrice float64) int {
-	if inputPrice <= 0 && outputPrice <= 0 {
-		return 0
+// priced is the seat with the prices of the model itself, where its server tells them.
+func (r routedSeat) priced() Seat {
+	seat := r.seat
+	if c := costFromEntry(r.entry); c.has {
+		seat.InputPricePerMillion, seat.CachedInputPricePerMillion, seat.OutputPricePerMillion = c.input, c.cached, c.output
 	}
-	cached := min(max(cachedIn, 0), input)
-	cp := cachedPrice
-	if cp <= 0 {
-		cp = inputPrice
-	}
-	costUSD := (float64(input-cached)/1_000_000)*inputPrice +
-		(float64(cached)/1_000_000)*cp +
-		(float64(output)/1_000_000)*outputPrice
-	return int(math.Round(costUSD * 100))
+	return seat
 }
 
 func (s *server) recordOpenAISpend(userID, billingGroupID string, usage *usageInfo, r routedSeat) {
 	if usage == nil || s.store == nil {
 		return
 	}
-	var inputPrice, cachedPrice, outputPrice float64
-	if c := costFromEntry(r.entry); c.has {
-		inputPrice, cachedPrice, outputPrice = c.input, c.cached, c.output
-	} else {
-		inputPrice, cachedPrice, outputPrice = r.seat.InputPricePerMillion, r.seat.CachedInputPricePerMillion, r.seat.OutputPricePerMillion
-	}
-	cost := priceCentsFor(usage.PromptTokens, usage.CachedTokens, usage.CompletionTokens, inputPrice, cachedPrice, outputPrice)
+	seat := r.priced()
+	cost := priceCents(usage.PromptTokens, usage.CachedTokens, usage.CompletionTokens, seat)
 	if cost > 0 {
 		if err := s.store.RecordAISpend(s.baseCtx(), userID, billingGroupID, cost); err != nil {
 			log.Printf("chat: openai: report ai spend: %v", err)
@@ -662,6 +650,17 @@ func (st *openAIStream) appendError(message string) {
 	b.Error.Code = "upstream_error"
 	raw, _ := json.Marshal(b)
 	st.append(string(raw))
+}
+
+// fail gives the stream of a turn that failed err as its last event. A turn that was
+// stopped, or a nil stream, has nobody to tell.
+func (st *openAIStream) fail(ctx context.Context, err error) {
+	if st == nil {
+		return
+	}
+	if ctx.Err() != context.Canceled {
+		st.appendError(err.Error())
+	}
 }
 
 func (st *openAIStream) finish() {

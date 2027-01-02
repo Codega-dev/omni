@@ -48,7 +48,7 @@ func (w wholeTree) Listing(ctx context.Context) (backend.Listing, error) {
 	l, err := wtVal{w.r}.Listing(ctx, w.wt)
 	out := backend.Listing{Head: l.Head}
 	for _, f := range l.Files {
-		if m := (backend.FileMeta{Path: f.Path, Version: f.Version}); strings.HasSuffix(f.Path, ".md") {
+		if m := (backend.FileMeta{Path: f.Path, Version: f.Version}); wikitree.IsPage(f.Path) {
 			out.Pages = append(out.Pages, m)
 		} else {
 			out.Assets = append(out.Assets, m)
@@ -169,6 +169,12 @@ func TestPDFGuideFile(t *testing.T) {
 		if got := printed(r.drawn[i]); got != want {
 			t.Errorf("printed\n%s\nnot\n%s", got, want)
 		}
+	}
+	// A section's page that has only a title still names the section, in its language.
+	r.main.files["content/de/deck/board-de.md"] = fakeFile{content: page("An Bord", "")}
+	r.print(t, "crew", map[string]any{"guide": "content/books/crew.manifest", "lang": "de"})
+	if got, want := printed(r.drawn[2]), "Crew book: #An Bord ##Gezeiten #Fire ##Die Pumpe"; got != want {
+		t.Errorf("printed\n%s\nnot\n%s", got, want)
 	}
 	if r.drawn[1].Language != "de" {
 		t.Errorf("the German guide is in %q", r.drawn[1].Language)

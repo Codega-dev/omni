@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,23 +14,26 @@ import (
 	"example.com/omni/plugin"
 )
 
-// Model-facing text tools for the wiki plugin. They wrap the in-memory page
-// set (the default branch only) and return plain text a model can read.
+// Model-facing tools for the wiki plugin. Those that read pages wrap the in-memory page
+// set (the default branch only) and return plain text a model can read; the others
+// (tools_read.go, tools_drafts.go, addition.go) answer JSON.
 // Visibility and access are unchanged: every call still goes through the
 // plugin's handler gate, and hidden pages stay readable by link.
 
-const wikiFindPagesDescription = `Find wiki pages whose title or slug contains the query (case-insensitive). Title matches are listed first, then slug-only matches, each group sorted by slug; hidden pages are left out. Use it to locate a page before reading it with wiki_get_page. Returns plain text, one line per page, with the page link in the form /<slug> and the file path. Read-only.`
+const wikiFindPagesDescription = `Find wiki pages whose title or slug contains the query (case-insensitive). Title matches are listed first, then slug-only matches, each group sorted by slug; hidden pages are left out. Decks of slides are pages too, with a slug that ends in .ss. Use it to locate a page before reading it with wiki_get_page. Returns plain text, one line per page, with the page link in the form /<slug> and the file path. Read-only.`
 
 const wikiFindPagesSchema = `{"type":"object","properties":{` +
 	`"query":{"type":"string","description":"substring to match against page titles and slugs (case-insensitive)"},` +
 	`"k":{"type":"integer","description":"maximum number of pages to return; default 10, at most 25"}}` +
 	`,"required":["query"]}`
 
-const wikiGetPageDescription = `Read one wiki page from the default branch. The slug may be copied from a page link: spaces, a #fragment, a leading /, a trailing / and a trailing .md are stripped. A folder link (for example "setup") reads setup/_index. Returns the title, a Page link in the form /<slug>, and the page body as stored. Hidden pages are readable. Read-only.`
+const wikiGetPageDescription = `Read one wiki page from the default branch. The slug may be copied from a page link: spaces, a #fragment, a leading /, a trailing / and a trailing .md are stripped. A folder link (for example "setup") reads setup/_index. Returns the title, a Page link in the form /<slug>, and the page body as stored; a deck of slides (slug ending in .ss) is SlideScript, its slides parted by --- lines. Hidden pages are readable. With source true it answers the file as it is stored instead, front matter included, with its path, as JSON: that is what to change and give to wiki_save_page. Read-only.`
 
 const wikiGetPageSchema = `{"type":"object","properties":{` +
 	`"slug":{"type":"string","description":"page slug or a link copied from the app, e.g. /setup/install/"},` +
-	`"path":{"type":"string","description":"page file path, e.g. setup/install.md"}}` +
+	`"path":{"type":"string","description":"page file path, e.g. setup/install.md or talks/tour.ss"},` +
+	`"draft":{"type":"string","description":"the page as it is in this draft; the answer is then as with source"},` +
+	`"source":{"type":"boolean","description":"true answers the whole file, to edit it"}}` +
 	`}`
 
 const wikiSearchDescription = `Search the wiki pages this group indexes, as the person asking. Runs the search plugin's hybrid retrieval over the wiki repository only — the caller needs their own grant to invoke search.query, and the call is refused without a caller token. Returns the hits in rank order, each with its breadcrumb, excerpt and page link, then a wiki_get_page pointer for the top hit, then the search plugin's own Sources list. Read-only.`
@@ -40,22 +44,58 @@ const wikiSearchSchema = `{"type":"object","properties":{` +
 	`"mode":{"type":"string","description":"hybrid (default), semantic, text or filename"}}` +
 	`,"required":["query"]}`
 
-// wikiToolSpecs reports the model-facing tools this plugin advertises.
-// Single source for the registration test: registerWikiTools registers
-// exactly these names with p.ToolReadOnly.
+// wikiTool is a model-facing tool and the method that answers it.
+type wikiTool struct {
+	plugin.ToolSpec
+	fn func(*server, context.Context, []byte) ([]byte, error)
+}
+
+// wikiTools are the model-facing tools this plugin advertises, the only list of them.
+var wikiTools = []wikiTool{
+	readTool("wiki.find_pages", wikiFindPagesDescription, wikiFindPagesSchema, (*server).findPagesTool),
+	readTool("wiki.get_page", wikiGetPageDescription, wikiGetPageSchema, (*server).getPageTool),
+	readTool("wiki.search", wikiSearchDescription, wikiSearchSchema, (*server).searchTool),
+	readTool("wiki.grep", wikiGrepDescription, wikiGrepSchema, (*server).grepTool),
+	readTool("wiki.get_history", wikiGetHistoryDescription, wikiGetHistorySchema, (*server).getHistoryTool),
+	readTool("wiki.list_drafts", wikiListDraftsDescription, wikiListDraftsSchema, (*server).listDraftsTool),
+	readTool("wiki.get_draft", wikiGetDraftDescription, wikiGetDraftSchema, (*server).getDraftTool),
+	writeTool("wiki.save_page", wikiSavePageDescription, wikiSavePageSchema, (*server).savePageTool),
+	readTool("wiki.plan_addition", wikiPlanAdditionDescription, wikiPlanAdditionSchema, (*server).planAdditionTool),
+	writeTool("wiki.apply_addition", wikiApplyAdditionDescription, wikiApplyAdditionSchema, (*server).applyAdditionTool),
+	readTool("wiki.extract_additions", wikiExtractAdditionsDescription, wikiExtractAdditionsSchema, (*server).extractAdditionsTool),
+	writeTool("wiki.apply_additions", wikiApplyAdditionsDescription, wikiApplyAdditionsSchema, (*server).applyAdditionsTool),
+	readTool("wiki.check_coverage", wikiCheckCoverageDescription, wikiCheckCoverageSchema, (*server).checkCoverageTool),
+	readTool(checkTextTool, wikiCheckTextDescription, wikiCheckTextSchema, (*server).checkText),
+}
+
+func readTool(name, description, schema string, fn func(*server, context.Context, []byte) ([]byte, error)) wikiTool {
+	t := writeTool(name, description, schema, fn)
+	t.ReadOnly = true
+	return t
+}
+
+func writeTool(name, description, schema string, fn func(*server, context.Context, []byte) ([]byte, error)) wikiTool {
+	return wikiTool{plugin.ToolSpec{Name: name, Description: description, InputSchema: json.RawMessage(schema)}, fn}
+}
+
+// wikiToolSpecs are the tools without what answers them.
 func wikiToolSpecs() []plugin.ToolSpec {
-	return []plugin.ToolSpec{
-		{Name: "wiki.find_pages", Description: wikiFindPagesDescription, InputSchema: json.RawMessage(wikiFindPagesSchema), ReadOnly: true},
-		{Name: "wiki.get_page", Description: wikiGetPageDescription, InputSchema: json.RawMessage(wikiGetPageSchema), ReadOnly: true},
-		{Name: "wiki.search", Description: wikiSearchDescription, InputSchema: json.RawMessage(wikiSearchSchema), ReadOnly: true},
+	out := make([]plugin.ToolSpec, len(wikiTools))
+	for i, t := range wikiTools {
+		out[i] = t.ToolSpec
 	}
+	return out
 }
 
 // registerWikiTools advertises the model-facing text tools.
-func registerWikiTools(p *plugin.Plugin, s *server) {
-	p.ToolReadOnly("wiki.find_pages", wikiFindPagesDescription, json.RawMessage(wikiFindPagesSchema), s.findPagesTool)
-	p.ToolReadOnly("wiki.get_page", wikiGetPageDescription, json.RawMessage(wikiGetPageSchema), s.getPageTool)
-	p.ToolReadOnly("wiki.search", wikiSearchDescription, json.RawMessage(wikiSearchSchema), s.searchTool)
+func registerWikiTools(p toolRegistrar, s *server) {
+	for _, t := range wikiTools {
+		register := p.Tool
+		if t.ReadOnly {
+			register = p.ToolReadOnly
+		}
+		register(t.Name, t.Description, t.InputSchema, func(ctx context.Context, body []byte) ([]byte, error) { return t.fn(s, ctx, body) })
+	}
 }
 
 // findPagesTool implements wiki.find_pages.
@@ -123,7 +163,7 @@ func (s *server) findPagesTool(ctx context.Context, body []byte) ([]byte, error)
 		if strings.TrimSpace(title) == "" {
 			title = p.Slug
 		}
-		lines = append(lines, fmt.Sprintf("%d. [%s](/%s) — `%s`", i+1, title, p.Slug, p.Path))
+		lines = append(lines, fmt.Sprintf("%d. [%s](%s) — `%s`", i+1, title, s.pageLink(p.Slug), p.Path))
 	}
 	return []byte(strings.Join(lines, "\n")), nil
 }
@@ -131,11 +171,16 @@ func (s *server) findPagesTool(ctx context.Context, body []byte) ([]byte, error)
 // getPageTool implements wiki.get_page.
 func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
-		Slug string `json:"slug"`
-		Path string `json:"path"`
+		Slug   string `json:"slug"`
+		Path   string `json:"path"`
+		Draft  string `json:"draft"`
+		Source bool   `json:"source"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
+	}
+	if draft := strings.TrimSpace(req.Draft); req.Source || draft != "" {
+		return s.pageSource(ctx, draft, cmp.Or(strings.TrimSpace(req.Path), req.Slug))
 	}
 	if !s.isLoaded() {
 		return nil, s.waitingErr()
@@ -155,7 +200,7 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 	if p == nil {
 		// As a link from the root: a folder's page, or one named without its
 		// language.
-		if file, err := s.linkedPage(ctx, "", "", "/"+url.PathEscape(requested)); err == nil {
+		if file, _, err := s.linkedPage(ctx, "", "", "/"+url.PathEscape(requested)); err == nil && file != "" {
 			p = pages[strings.TrimSuffix(file, ".md")]
 		}
 	}
@@ -165,7 +210,7 @@ func (s *server) getPageTool(ctx context.Context, body []byte) ([]byte, error) {
 
 	title := p.Meta.Title
 	bodyText := string(p.Body)
-	out := "# " + title + "\n\n" + "Page link: [" + title + "](/" + p.Slug + ")\n\n" + bodyText
+	out := "# " + title + "\n\n" + "Page link: [" + title + "](" + s.pageLink(p.Slug) + ")\n\n" + bodyText
 	return []byte(out), nil
 }
 
@@ -258,7 +303,11 @@ func (s *server) searchTool(ctx context.Context, body []byte) ([]byte, error) {
 		sb.WriteString(strings.TrimSpace(r.Excerpt))
 		sb.WriteString("\n\n")
 	}
-	fmt.Fprintf(&sb, "Read a whole page with wiki_get_page {\"slug\": \"%s\"}.\n\n", resp.Results[0].Path)
+	where := ""
+	if s.repo != "" {
+		where = fmt.Sprintf(`"repo": %q, `, s.repo)
+	}
+	fmt.Fprintf(&sb, "Read a whole page with wiki_get_page {%s\"slug\": \"%s\"}.\n\n", where, resp.Results[0].Path)
 	// The search plugin's own sources list is the last thing in the text: it
 	// is what the consumer renders, so it is passed through untouched.
 	sb.WriteString(resp.ResultsGLFM)

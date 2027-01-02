@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"
@@ -108,12 +109,13 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 	s := g.s
 	pdfs := &fakePDFs{ids: map[string]string{}, data: map[string][]byte{}, stores: map[string]int{}}
 	png := png1x1(t)
-	s.pdfs = pdfs
+	s.pdfs, s.schedules, s.graph = pdfs, &fakeSchedules{}, &fakeGrants{}
 	files := &fakeFiles{metas: map[string]fileMeta{"up": {groupID: "g1", size: int64(len(png)), confirmed: true}}, data: map[string][]byte{"up": png}}
 	s.files = files
 	s.drawPDF = func(_ context.Context, doc pdf.Document) ([]byte, error) {
 		return []byte("%PDF-1.7 " + doc.Title), nil
 	}
+	s.keepFeedback = func(context.Context, feedbackRow) error { return nil }
 	a := &asked{}
 	a.watch(g)
 
@@ -144,6 +146,7 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.page_path", editor, map[string]any{"folder": "guides", "title": "Tides"}, []string{`"path":"guides/tides-2.md"`}, ""},
 		{"wiki.validate", editor, map[string]any{"files": []any{map[string]any{"path": "guides/tides.md", "source": tides + "[x](/gone/)"}}}, []string{`"path":"guides/tides.md"`, "broken_link"}, ""},
 		{"wiki.inbound", editor, map[string]any{"paths": []string{"guides/tides.md"}}, []string{`"home.md"`}, ""},
+		{"wiki.problems", editor, nil, []string{`"files":[`}, ""},
 		{"wiki.image.read", editor, map[string]any{"slug": "guides/tides", "ref": "images/quay.png"}, []string{`"path":"guides/images/quay.png"`, `"file_id":"export"`}, ""},
 		{"wiki.image.read", editor, map[string]any{"slug": "home", "ref": "/images/map.png"}, []string{`"path":"static/images/map.png"`, `"file_id":"export"`}, ""},
 		{"wiki.image.upload", editor, map[string]any{"name": "x.png", "type": "image/png", "size": len(png)}, nil, ""},
@@ -151,8 +154,12 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.pdf", editor, map[string]any{"path": "guides/ferry.md", "group_id": "g1", "archived": "2025-03-04_v1.9_imported.pdf"}, []string{`"name":"2025-03-04_v1.9_imported.pdf"`}, ""},
 		{"wiki.pdf.outline", editor, map[string]any{"guide": "guides/book.md"}, []string{`"path":"home.md"`, `"path":"#On the water"`, `"path":"guides/ferry.md"`}, ""},
 		{"wiki.pdf.outline", editor, map[string]any{"folder": "guides"}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.guides", editor, nil, []string{`"guides":[]`}, ""},
+		{"wiki.guide", editor, map[string]any{"path": "guides/port.manifest", "source": "guides/tides.md\n"}, []string{`"page":"guides/port.md"`, `"title":"Tides"`, `"file":"guides/tides.md"`}, ""},
 		{"wiki.can_publish", editor, nil, nil, ""},
 		{"wiki.access", editor, nil, nil, "a caller token"},
+		{"wiki.improve", editor, map[string]any{"text": "teh"}, nil, "switched off"},
+		{"wiki.autolink", editor, map[string]any{"text": "See the tides.", "path": "home.md"}, []string{`See the [tides](/guides/tides/).`}, ""},
 		{"wiki.views.describe", editor, nil, nil, ""},
 		{"wiki.save_many", editor, map[string]any{"message": "Work", "draft_name": "sop", "files": []any{
 			map[string]any{"path": "guides/tides.md", "source": tides, "base_version": base("guides/tides.md")},
@@ -168,6 +175,8 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.drafts.list", editor, nil, []string{`"guides/tides.md"`}, ""},
 		{"wiki.draft.details", editor, draft(nil), []string{`"path":"guides/tides.md"`}, ""},
 		{"wiki.draft.assign", editor, draft(map[string]any{"assignee": "ana@example.com"}), nil, ""},
+		{"wiki.draft.rename", editor, draft(map[string]any{"name": "Spring tides"}), []string{`"name":"Spring tides"`}, ""},
+		{"wiki.people", editor, map[string]any{"query": "ana"}, []string{"Ana Example"}, ""},
 		{"wiki.draft.comment", editor, draft(map[string]any{"comment": "Ready"}), nil, ""},
 		{"wiki.draft.comments", editor, draft(nil), []string{"Ready"}, ""},
 		{"wiki.review.write", editor, draft(map[string]any{"path": "guides/tides.md", "review": review}), []string{"How high?"}, ""},
@@ -175,16 +184,29 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.review.read", editor, draft(map[string]any{"path": "guides/tides.md"}), []string{"How high?"}, ""},
 		{"wiki.image.save", editor, draft(map[string]any{"slug": "guides/tides", "ref": "images/new.png", "upload": s.uploads.seal(uploadTicket{"up", camID, 1 << 40})}), []string{`"path":"guides/images/new.png"`, `"ref":"images/new.png"`}, ""},
 		{"wiki.image.save", editor, draft(map[string]any{"slug": "guides/tides", "ref": "/images/new.png", "upload": s.uploads.seal(uploadTicket{"up", camID, 1 << 40})}), []string{`"path":"static/images/new.png"`}, ""},
+		{"wiki.data.read", editor, draft(map[string]any{"path": "guides/none.csv"}), []string{`"path":"guides/none.csv"`, `"missing":true`}, ""},
+		// A picture that is had is saved as wiki.image.save does, above.
+		{"wiki.image.import", editor, draft(map[string]any{"slug": "guides/tides", "ref": "images/far", "url": "file:///etc/hosts"}), nil, "picture could not be fetched"},
 		{"wiki.signatures.request", editor, draft(nil), nil, ""},
 		{"wiki.signatures.state", in(ana), draft(nil), []string{`"path":"guides/ferry.md"`}, ""},
 		{"wiki.sign", in(ana), nil, []string{`"status":"signed"`, `"path":"guides/ferry.md"`}, ""},
 		{"wiki.sign.withdraw", in(ana), draft(map[string]any{"page": "guides/ferry.md"}), []string{`"page":"guides/ferry.md"`}, ""},
 		{"wiki.sign", in(ana), nil, []string{`"status":"signed"`}, ""},
 		{"wiki.sign", in(ben), nil, []string{`"status":"signed"`}, ""},
+		{"wiki.draft.publish_check", editor, draft(nil), []string{`"draft":"sop"`}, ""},
+		{"wiki.draft.sync", editor, draft(nil), nil, ""},
+		{"wiki.draft.schedule", editor, draft(map[string]any{"publish_at": time.Now().Add(time.Hour)}), []string{`"status":"scheduled"`}, ""},
+		{"wiki.draft.unschedule", editor, draft(nil), nil, ""},
 		{"wiki.draft.publish", editor, draft(map[string]any{"statuses": true}), []string{`"status":"published"`}, ""},
 		{"wiki.history", editor, map[string]any{"slug": "guides/ferry"}, []string{`diff --git a/guides/ferry.md b/guides/ferry.md`, `"name":"2025-03-04_v1.9_imported.pdf"`, `"source":"published"`, `"author":"seed"`}, ""},
+		{"wiki.history.restore", editor, map[string]any{"slug": "guides/tides", "version": base("guides/tides.md")}, []string{`"status":"saved"`, `"guides/tides.md":"`}, ""},
 		{"wiki.signatures.history", editor, map[string]any{"path": "guides/ferry.md"}, []string{anaMail}, ""},
 		{"wiki.draft.create", editor, map[string]any{"name": "spare"}, []string{`"id":"spare"`}, ""},
+		{"wiki.guide.create", editor, map[string]any{"draft": "spare", "title": "Night watch"}, []string{`"path":"night-watch.manifest"`}, ""},
+		{"wiki.save_many", editor, map[string]any{"draft": "spare", "message": "Guides", "files": []any{
+			map[string]any{"path": "guides/_index.md", "source": page("All guides", ""), "base_version": base("guides/_index.md")},
+		}}, []string{`"status":"saved"`}, ""},
+		{"wiki.draft.revert", editor, map[string]any{"draft": "spare", "paths": []string{"guides/_index.md"}}, nil, ""},
 		{"wiki.signatures.unrequest", editor, map[string]any{"draft": "spare"}, nil, ""},
 		{"wiki.draft.discard", editor, map[string]any{"draft": "spare"}, nil, ""},
 		{"wiki.draft.create", editor, map[string]any{"name": "spare"}, nil, ""},
@@ -192,9 +214,48 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		{"wiki.find_pages", editor, map[string]any{"query": "tides"}, []string{"(/guides/tides)", "`guides/tides.md`"}, ""},
 		{"wiki.get_page", editor, map[string]any{"slug": "/guides/"}, []string{"(/guides/_index)"}, ""},
 		{"wiki.search", editor, map[string]any{"query": "tides"}, nil, "not configured"},
+		{"wiki.search.options", editor, nil, []string{`"smart":false`}, ""},
+		{"wiki.search.query", editor, map[string]any{"mode": "word", "query": "tides"}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.search.query", editor, map[string]any{"mode": "title", "query": "ferry", "exclude": []string{"guides/tides.md"}}, []string{`"path":"guides/ferry.md"`}, ""},
+		{"wiki.search.answer", editor, map[string]any{"question": "When is high water?"}, nil, "WIKI_SEARCH_REPO_ID"},
+		{"wiki.search.feedback", editor, map[string]any{"query": "tides", "comment": "Nothing."}, nil, ""},
+		{"wiki.search.reports", editor, nil, nil, "keeps no feedback"},
+		// A list of questions has the paths of wiki.search.answer's sources: sheet_test.go.
+		{"wiki.sheet.rows", editor, nil, []string{`"may":false`}, ""},
+		{"wiki.sheet.load", editor, map[string]any{"file": map[string]any{"name": "q.csv", "data": "V2hlbj8="}}, nil, "no model to write answers"},
+		{"wiki.sheet.add", editor, nil, nil, "no model to write answers"},
+		{"wiki.sheet.edit", editor, map[string]any{"row": "1", "question": "When is high water?"}, nil, "no model to write answers"},
+		{"wiki.sheet.remove", editor, map[string]any{"all": true}, nil, "no model to write answers"},
+		{"wiki.sheet.ask", editor, map[string]any{"row": "1"}, nil, "no model to write answers"},
+		{"wiki.sheet.stop", editor, nil, nil, "no model to write answers"},
+		{"wiki.sheet.how", editor, nil, nil, "no model to write answers"},
+		{"wiki.sheet.file", editor, nil, nil, "no model to write answers"},
+		// These need a second language: TestContentFolder_Translations.
+		{"wiki.translations", editor, nil, nil, "one language"},
+		{"wiki.translate", editor, nil, nil, "cannot translate"},
+		{"wiki.translate.status", editor, nil, []string{`"jobs":[]`}, ""},
+		{"wiki.translate.cancel", editor, map[string]any{"job": "x"}, nil, "no such translation"},
+		{"wiki.translation.confirm", editor, map[string]any{"paths": []string{"guides/tides.md"}}, nil, "one language"},
+		{"wiki.translation.guidance", editor, map[string]any{"lang": "de"}, nil, "one language"},
+		{"wiki.get_page", editor, map[string]any{"slug": "/guides/tides/", "source": true}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.grep", editor, map[string]any{"query": "Harbour book"}, []string{`"path":"guides/book.md"`, `"line":2`}, ""},
+		{"wiki.get_history", editor, map[string]any{"path": "/guides/ferry/", "limit": 1}, []string{`diff --git a/guides/ferry.md b/guides/ferry.md`, `"truncated":true`}, ""},
+		{"wiki.draft.create", editor, map[string]any{"name": "moor"}, nil, ""},
+		{"wiki.save_page", editor, map[string]any{"draft": "moor", "path": "guides/moor.md", "content": page("Mooring", "[Gone](/gone/)"), "message": "Mooring"}, []string{`"path":"guides/moor.md"`, "broken_link"}, ""},
+		{"wiki.list_drafts", editor, nil, []string{`"guides/moor.md"`}, ""},
+		{"wiki.get_draft", editor, map[string]any{"draft": "moor"}, []string{`"path":"guides/moor.md"`, "broken_link"}, ""},
+		{"wiki.plan_addition", in(cam), map[string]any{"text": "The quay is lit at night.", "path": "guides/tides.md"}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.extract_additions", editor, map[string]any{"text": "The quay is lit at night."}, nil, ""},
+		{"wiki.check_text", editor, map[string]any{"text": "Cheap!"}, nil, "WIKI_RULES_PAGE"},
+		{"wiki.check_coverage", editor, map[string]any{"question": "When is high tide?", "answer": "At noon."}, nil, "not configured"},
+		{"wiki.apply_addition", editor, map[string]any{"path": "guides/tides.md", "anchor_text": "High at noon.", "insertion": "Low at six."}, []string{`"path":"guides/tides.md"`, `"status":"suggested"`}, ""},
+		{"wiki.apply_additions", editor, map[string]any{"additions": []any{map[string]any{"path": "guides/tides.md", "anchor_text": "High at noon.", "insertion": "Low at six."}}}, []string{`"path":"guides/tides.md"`}, ""},
+		{"wiki.reindex", editor, nil, nil, "no search index"},
 	}
+	s.model = scripted(`{"path":"guides/tides.md","anchorText":"High at noon.","insertion":"The quay is lit at night.","claims":[]}`)
 
-	handlers := map[string]plugin.HandleFunc{"wiki.find_pages": s.findPagesTool, "wiki.get_page": s.getPageTool, "wiki.search": s.searchTool}
+	handlers := map[string]plugin.HandleFunc{}
+	registerWikiTools(toolCollector(handlers), s)
 	for _, h := range s.handlers() {
 		handlers[h.name] = h.fn
 	}
@@ -220,6 +281,9 @@ func TestContentFolder_EveryHandler(t *testing.T) {
 		raw, err := json.Marshal(req)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.HasSuffix(c.handler, "_addition") || c.handler == "wiki.extract_additions" || c.handler == "wiki.check_coverage" {
+			c.ctx = plugin.WithCallerToken(c.ctx, "caller-tok") // they ask a model as the caller
 		}
 		out, err := fn(c.ctx, raw)
 		if c.needs != "" {

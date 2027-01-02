@@ -44,8 +44,8 @@ type signing struct {
 	people accounts
 	mail   mailer
 	scope  sign.Scope
-	// repo is the configured name of the repository, recorded on every row and
-	// never used to find one.
+	// repo is the configured name of the repository, recorded on every row. Only
+	// with several repositories is it used to find one (repoSigns).
 	repo string
 
 	// locks keep one person's requests on one draft in turn, so a double click
@@ -362,16 +362,27 @@ type draftTrees struct {
 // **On error:** an unknown draft, a git failure, or a draft or trunk that kept
 // moving for maxReadAttempts reads.
 func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error) {
-	for range maxReadAttempts {
-		ch, err := s.changes(ctx, draft)
-		if err != nil {
-			return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+	ch, err := s.changes(ctx, draft)
+	if err != nil {
+		return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+	}
+	return s.readTreesOf(ctx, draft, ch)
+}
+
+// readTreesOf is readTrees for a caller who has just read the draft's changes.
+func (s *server) readTreesOf(ctx context.Context, draft string, ch backend.Changes) (draftTrees, error) {
+	for attempt := range maxReadAttempts {
+		if attempt > 0 {
+			var err error
+			if ch, err = s.changes(ctx, draft); err != nil {
+				return draftTrees{}, fmt.Errorf("wiki: changes of draft %s: %w", draft, err)
+			}
 		}
-		trunk, err := s.val.Snapshot(ctx, "")
+		trunk, err := s.val.SnapshotAt(ctx, "", ch.Trunk)
 		if err != nil {
 			return draftTrees{}, fmt.Errorf("wiki: read the published pages: %w", err)
 		}
-		tree, err := s.val.Snapshot(ctx, draft)
+		tree, err := s.val.SnapshotAt(ctx, draft, ch.Head)
 		if err != nil {
 			return draftTrees{}, fmt.Errorf("wiki: read draft %s: %w", draft, err)
 		}
@@ -388,7 +399,8 @@ func (s *server) readTrees(ctx context.Context, draft string) (draftTrees, error
 // because git.changes does not look for renames. A page shown with an image the
 // draft changes is one: the signature covers the images, so replacing one under
 // an approved page needs approval again. Both trees are asked who shows an
-// image, because a removed one is shown only in the published tree.
+// image, because a removed one is shown only in the published tree. A deck of
+// slides is not signed.
 func signablePages(t draftTrees) map[string]string {
 	files := t.tree.Files()
 	out := map[string]string{}
@@ -400,7 +412,7 @@ func signablePages(t draftTrees) map[string]string {
 		}
 		for _, v := range views {
 			for _, ref := range v.InboundAll(f.Path) {
-				if _, has := files[ref.From]; ref.Img && has && out[ref.From] == "" {
+				if _, has := files[ref.From]; ref.Img && has && strings.HasSuffix(ref.From, ".md") && out[ref.From] == "" {
 					out[ref.From] = changedImage
 				}
 			}

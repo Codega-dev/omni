@@ -222,7 +222,7 @@ func newGitRigIn(t testing.TB, contentDir string, files map[string]string) *gitR
 		t.Fatal(err)
 	}
 	s := &server{}
-	s.gitAt = gitOpener(omni, contentDir)
+	s.gitAt = gitOpener(omni, "", contentDir)
 	if s.src, err = s.gitAt(""); err != nil {
 		t.Fatal(err)
 	}

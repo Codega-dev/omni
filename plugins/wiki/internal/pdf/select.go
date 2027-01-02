@@ -1,7 +1,7 @@
 package pdf
 
 import (
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -27,183 +27,140 @@ type Entry struct {
 	Title    string
 }
 
-// Select turns entries into the pages of a document, in order, leaving out the
-// pages and sections named by exclude. An exclude item is a page place
+// Link is a link from a page that prints to one that was left out.
+type Link struct {
+	// From and To are places; Text is what the link says.
+	From, To, Text string
+}
+
+// Printed is the entries that print, in order: every page with text, once, at its first
+// place in the guide, and the sections that have such a page under them or as their
+// intro. A guide may name a page twice, for its menu; on paper the second copy would
+// only repeat it, and a link could lead to either.
+//
+// **Ensures:** entries is not changed. A section whose intro does not print has no Intro or
+// Markdown. It keeps the Title: a page without a text, or one that a print leaves out,
+// still names its section, in its language.
+func Printed(entries []Entry) []Entry { return printed(entries, nil) }
+
+// Select turns entries into the pages of a document, in order: those that Printed gives,
+// without the pages and sections named by exclude. An exclude item is a page place
 // ("routes/night.md") or '#' followed by a section name ("#Winter timetable"),
 // which leaves out that section, its intro and everything under it until the
-// next section of the same or a higher level.
+// next section of the same or a higher level. A section with neither a page nor an intro
+// left is dropped.
 //
 // A section becomes a page whose title heading is at the section's level. With
-// an intro page, the intro's title and text fill that heading; without one,
-// the section name is the title and there is no text. A page becomes a page at
-// its entry's level. A page whose markdown is only white space gives no page
-// of its own. A section with no pages left under it is dropped together with
-// its intro; sections inside it are checked first.
+// an intro page, the intro's title and text fill that heading, the title also when the
+// intro does not print; without one, the section name is the title and there is no text. A page becomes a page at
+// its entry's level.
 //
-// A link to a left-out page prints as plain text. leftOut lists the place of
-// each left-out page that a kept page links to, without duplicates and sorted.
-// The result does not depend on map iteration order.
-func Select(entries []Entry, exclude []string) (pages []Page, leftOut []string) {
-	excludedPlace := map[string]bool{}
-	excludedSection := map[string]bool{}
-	for _, x := range exclude {
-		if strings.HasPrefix(x, "#") {
-			name := strings.TrimSpace(strings.TrimPrefix(x, "#"))
-			if name != "" {
-				excludedSection[name] = true
-			}
-		} else if x != "" {
-			excludedPlace[x] = true
-		}
-	}
-
-	root := &selectNode{}
-	stack := []*selectNode{root}
-	for _, e := range entries {
-		for len(stack) > 1 && stack[len(stack)-1].entry.Level >= e.Level {
-			stack = stack[:len(stack)-1]
-		}
-		n := &selectNode{entry: e, section: e.Section != ""}
-		parent := stack[len(stack)-1]
-		parent.children = append(parent.children, n)
-		if n.section {
-			stack = append(stack, n)
-		}
-	}
-
-	// Collect every page place before pruning drops nodes from the tree.
-	allPlaces := map[string]bool{}
-	var gather func(*selectNode)
-	gather = func(n *selectNode) {
-		if n.section {
-			if n.entry.Intro != "" {
-				allPlaces[n.entry.Intro] = true
-			}
-		} else if n.entry.Place != "" {
-			allPlaces[n.entry.Place] = true
-		}
-		for _, c := range n.children {
-			gather(c)
-		}
-	}
-	for _, c := range root.children {
-		gather(c)
-	}
-
-	var prune func(*selectNode)
-	prune = func(n *selectNode) {
-		if n.section {
-			if excludedSection[strings.TrimSpace(n.entry.Section)] {
-				n.kept = false
-				return
-			}
-			n.introExcluded = n.entry.Intro != "" && excludedPlace[n.entry.Intro]
-			kept := n.children[:0]
-			for _, c := range n.children {
-				prune(c)
-				if c.kept {
-					kept = append(kept, c)
-				}
-			}
-			n.children = kept
-			n.kept = len(n.children) > 0
-			return
-		}
-		n.kept = !excludedPlace[n.entry.Place] && strings.TrimSpace(n.entry.Markdown) != ""
-	}
-	var kept []*selectNode
-	for _, c := range root.children {
-		prune(c)
-		if c.kept {
-			kept = append(kept, c)
-		}
-	}
-
-	var emit func(*selectNode)
-	emit = func(n *selectNode) {
-		e := n.entry
-		if !n.section {
-			pages = append(pages, Page{
-				Level:    e.Level,
-				Title:    e.Title,
-				Place:    e.Place,
-				Markdown: e.Markdown,
-			})
-			return
-		}
-		p := Page{Level: e.Level}
-		if e.Intro != "" && !n.introExcluded {
-			p.Title = e.Title
+// A link to a left-out page prints as plain text; stranded lists those links in the
+// order they are printed, each pair of pages once.
+func Select(entries []Entry, exclude []string) (pages []Page, stranded []Link) {
+	for _, e := range printed(entries, exclude) {
+		p := Page{Level: e.Level, Title: e.Title, Place: e.Place, Markdown: e.Markdown}
+		if e.Section != "" {
+			p.Place = e.Intro
 			if p.Title == "" {
 				p.Title = e.Section
 			}
-			p.Place = e.Intro
-			p.Markdown = e.Markdown
-		} else {
-			p.Title = e.Section
 		}
 		pages = append(pages, p)
-		for _, c := range n.children {
-			emit(c)
-		}
-	}
-	for _, n := range kept {
-		emit(n)
 	}
 
-	emitted := map[string]bool{}
-	for _, pg := range pages {
-		if pg.Place != "" {
-			emitted[pg.Place] = true
-		}
-	}
 	// Index every page place, kept or left out, so a link resolves to the same
 	// page it would in the whole document; then check whether that page is
 	// left out.
-	allList := make([]string, 0, len(allPlaces))
-	for place := range allPlaces {
-		allList = append(allList, place)
+	kept := map[string]bool{}
+	for _, pg := range pages {
+		kept[pg.Place] = true
 	}
-	sort.Strings(allList)
-	fakes := make([]Page, 0, len(allList))
-	leftSet := map[string]bool{}
-	for _, place := range allList {
-		fakes = append(fakes, Page{Place: place})
-		if !emitted[place] {
-			leftSet[place] = true
+	var all []Page
+	for _, e := range entries {
+		for _, place := range []string{e.Intro, e.Place} {
+			if place != "" {
+				all = append(all, Page{Place: place})
+			}
 		}
 	}
-	allIndex := newLinkIndex(fakes)
-	linked := map[string]bool{}
-	for i := range pages {
-		if pages[i].Markdown == "" {
+	index := newLinkIndex(all)
+	seen := map[[2]string]bool{}
+	for i, pg := range pages {
+		pages[i].Markdown = unlink(pg.Markdown, func(target, text string) bool {
+			to := resolveTarget(pg.Place, target, index)
+			if to == "" || kept[to] {
+				return false
+			}
+			if pair := [2]string{pg.Place, to}; !seen[pair] {
+				seen[pair] = true
+				stranded = append(stranded, Link{From: pg.Place, To: to, Text: text})
+			}
+			return true
+		})
+	}
+	return pages, stranded
+}
+
+// printed is Printed without what exclude names, as Select reads it.
+func printed(entries []Entry, exclude []string) []Entry {
+	out := map[string]bool{} // places not to print (again)
+	sections := map[string]bool{}
+	for _, x := range exclude {
+		if name, ok := strings.CutPrefix(x, "#"); ok {
+			sections[strings.TrimSpace(name)] = true
+		} else {
+			out[x] = true
+		}
+	}
+	prints := func(place, markdown string) bool {
+		if place == "" || out[place] || strings.TrimSpace(markdown) == "" {
+			return false
+		}
+		out[place] = true
+		return true
+	}
+	var kept []Entry
+	skip := 0 // the level of the excluded section we are in
+	for _, e := range entries {
+		if skip > 0 && e.Level > skip {
 			continue
 		}
-		pages[i].Markdown = rewriteLeftOutLinks(pages[i].Markdown, pages[i].Place, allIndex, leftSet, linked)
+		skip = 0
+		if e.Section == "" {
+			if prints(e.Place, e.Markdown) {
+				kept = append(kept, e)
+			}
+			continue
+		}
+		if sections[strings.TrimSpace(e.Section)] {
+			skip = e.Level
+			continue
+		}
+		if !prints(e.Intro, e.Markdown) {
+			e.Intro, e.Markdown = "", ""
+		}
+		kept = append(kept, e)
 	}
-	for place := range linked {
-		leftOut = append(leftOut, place)
+	// From the end, a section without an intro stays when an entry that stays is in it.
+	var result []Entry
+	for _, e := range slices.Backward(kept) {
+		if e.Section == "" || e.Intro != "" || len(result) > 0 && result[len(result)-1].Level > e.Level {
+			result = append(result, e)
+		}
 	}
-	sort.Strings(leftOut)
-	return pages, leftOut
+	slices.Reverse(result)
+	return result
 }
 
-type selectNode struct {
-	entry         Entry
-	section       bool
-	children      []*selectNode
-	kept          bool
-	introExcluded bool
-}
-
-// rewriteLeftOutLinks replaces every markdown link whose resolved target is a
-// left-out page with its text, recording the place in linked. An exclude item
-// is checked against the page the link resolves to in the whole document.
+// unlink replaces every markdown link that drop says so of by its text. drop is given the
+// link's target as written, and its text.
+//
 // Links inside fenced code blocks, indented code blocks and code spans are left
 // as they are. Inline links, reference links and images wrapping links are
 // recognised, including links whose text or destination wraps over a line
 // break within a paragraph.
-func rewriteLeftOutLinks(markdown, place string, allIndex *linkIndex, left map[string]bool, linked map[string]bool) string {
+func unlink(markdown string, drop func(target, text string) bool) string {
 	refs := referenceDefinitions(markdown)
 	var out strings.Builder
 	var para strings.Builder
@@ -213,7 +170,7 @@ func rewriteLeftOutLinks(markdown, place string, allIndex *linkIndex, left map[s
 	inIndented := false
 	flush := func() {
 		if para.Len() > 0 {
-			out.WriteString(rewriteLinks(para.String(), place, allIndex, left, linked, refs))
+			out.WriteString(rewriteLinks(para.String(), refs, drop))
 			para.Reset()
 		}
 		inPara = false
@@ -379,7 +336,7 @@ func closesFence(line string, c byte, n int) bool {
 	return k >= n && strings.TrimSpace(s[k:]) == ""
 }
 
-func rewriteLinks(line, place string, allIndex *linkIndex, left map[string]bool, linked map[string]bool, refs map[string]string) string {
+func rewriteLinks(line string, refs map[string]string, drop func(target, text string) bool) string {
 	var b strings.Builder
 	for i := 0; i < len(line); {
 		c := line[i]
@@ -411,13 +368,11 @@ func rewriteLinks(line, place string, allIndex *linkIndex, left map[string]bool,
 		}
 		if c == '[' {
 			if end, text, target, ok := parseLinkAt(line, i, refs); ok {
-				if resolved := resolveLeftTarget(place, target, allIndex); resolved != "" && left[resolved] {
-					linked[resolved] = true
+				if drop(target, text) {
 					b.WriteString(text)
-					i = end
-					continue
+				} else {
+					b.WriteString(line[i:end])
 				}
-				b.WriteString(line[i:end])
 				i = end
 				continue
 			}
@@ -428,7 +383,9 @@ func rewriteLinks(line, place string, allIndex *linkIndex, left map[string]bool,
 	return b.String()
 }
 
-func resolveLeftTarget(place, target string, allIndex *linkIndex) string {
+// resolveTarget is the place of the page that a link on the page at place leads to, ""
+// for none in index.
+func resolveTarget(place, target string, index *linkIndex) string {
 	if i := strings.IndexAny(target, "#?"); i >= 0 {
 		target = target[:i]
 	}
@@ -436,7 +393,7 @@ func resolveLeftTarget(place, target string, allIndex *linkIndex) string {
 	if target == "" {
 		return ""
 	}
-	return allIndex.find(place, target)
+	return index.find(place, target)
 }
 
 // closingBackticks finds the start of the run of exactly n backticks that

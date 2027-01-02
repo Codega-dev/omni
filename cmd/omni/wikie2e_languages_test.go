@@ -114,3 +114,59 @@ func (w *world) testLanguages(t *testing.T) {
 	}
 	refused(t, w.rita, "wiki.pdf", obj{"guide": "books/none.manifest"}, "502 NOT_FOUND")
 }
+
+// testTranslating has a model translate, after testLanguages: the page that German lacks
+// and the one whose English changed, into the editor's own draft.
+func (w *world) testTranslating(t *testing.T) {
+	stands := func(draft string, model bool) string {
+		t.Helper()
+		var out struct {
+			Pages []struct {
+				Translations map[string]struct{ Path, State string }
+			}
+			Model bool
+		}
+		w.eli.must(t, "wiki.translations", obj{"draft": draft}, &out)
+		if out.Model != model {
+			t.Errorf("a model for the editor: %v, want %v", out.Model, model)
+		}
+		var open []string
+		for _, p := range out.Pages {
+			if tr := p.Translations["de"]; tr.State != "current" {
+				open = append(open, tr.Path+" "+tr.State)
+			}
+		}
+		return strings.Join(open, ", ")
+	}
+	if got := stands("", false); !strings.Contains(got, "de/paint.md missing") {
+		t.Fatalf("before: %s", got)
+	}
+	refused(t, w.rita, "wiki.translate", obj{}, "403")
+	if err := w.addChat(w.eli); err != nil {
+		t.Fatal(err)
+	}
+	type job struct {
+		ID, Draft, State, Message string
+		Saved                     []string
+		Failed, Review            []struct{ Path, Message string }
+	}
+	var started job
+	w.eli.must(t, "wiki.translate", obj{"pages": []string{"en/paint.md"}}, &started)
+	w.eventually("the translation", time.Minute, func() error {
+		var out struct{ Jobs []job }
+		w.eli.must(t, "wiki.translate.status", obj{"job": started.ID}, &out)
+		if j := out.Jobs[0]; j.State != "done" || !slices.Equal(j.Saved, []string{"de/paint.md"}) {
+			return fmt.Errorf("%+v", j)
+		}
+		return nil
+	})
+	var page struct{ Source string }
+	w.eli.must(t, "wiki.page", obj{"draft": started.Draft, "path": "de/paint.md"}, &page)
+	if !strings.Contains(page.Source, "title: Farbe") || !strings.Contains(page.Source, "Blau.") {
+		t.Errorf("the translation is\n%s", page.Source)
+	}
+	if got := stands(started.Draft, true); strings.Contains(got, "paint") {
+		t.Errorf("after: %s", got)
+	}
+	w.eli.must(t, "wiki.draft.discard", obj{"draft": started.Draft}, nil)
+}

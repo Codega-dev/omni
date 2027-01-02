@@ -114,7 +114,10 @@ func coreSchema(t *testing.T) graphql.Schema {
 	if err != nil {
 		t.Fatalf("converge auth fragment: %v", err)
 	}
-	schema, err := engine.BuildGraphQLSchema(ir, engine.NewPgxSource(nil), nil, nil)
+	schema, err := engine.BuildGraphQLSchemaWithExtras(ir, engine.NewPgxSource(nil), nil, nil, nil, graphql.Fields{
+		// The server's own query fields that a plugin asks for.
+		"canPerform": canPerformQuery(nil, writeScope{}, nil, nil),
+	})
 	if err != nil {
 		t.Fatalf("build schema: %v", err)
 	}

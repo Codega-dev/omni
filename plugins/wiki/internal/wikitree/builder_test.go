@@ -52,6 +52,22 @@ func TestBuildTree_WeightedFirst(t *testing.T) {
 	}
 }
 
+func TestBuildTree_EqualWeightsKeepTheirOrder(t *testing.T) {
+	pages := map[string]*Page{
+		"q": page("q", "Zebra", 5), "w": page("w", "apple", 5), "e": page("e", "Mango", 5), "r": page("r", "Mango", 5),
+		"t": page("t", "Pear", 0), "y": page("y", "fig", 0), "u": page("u", "Fig", 0), "i": page("i", "Olive", 0),
+	}
+	for range 50 { // a map gives its pages in another order each time
+		var got []string
+		for _, n := range BuildTree(pages) {
+			got = append(got, n.Slug)
+		}
+		if s := strings.Join(got, " "); s != "w e r q u y i t" {
+			t.Fatalf("order = %s", s)
+		}
+	}
+}
+
 func TestBuildTree_IndexMdBecomesDir(t *testing.T) {
 	pages := map[string]*Page{
 		"setup/index": {

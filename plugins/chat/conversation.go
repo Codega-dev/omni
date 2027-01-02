@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -97,6 +96,35 @@ func parseConvMessages(raw json.RawMessage) ([]convMessage, error) {
 	return out, nil
 }
 
+// convSystemText is the text of the request's system messages: how the client told the
+// model to behave. It is not part of the saved thread, and goes to the model with it.
+func convSystemText(raw json.RawMessage) string {
+	var msgs []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &msgs) != nil {
+		return ""
+	}
+	var texts []string
+	for _, m := range msgs {
+		if m.Role != "system" {
+			continue
+		}
+		var text string
+		var parts []convContentPart
+		if json.Unmarshal(m.Content, &text) != nil && json.Unmarshal(m.Content, &parts) == nil {
+			for _, p := range parts {
+				text += p.Text
+			}
+		}
+		if strings.TrimSpace(text) != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, "\n\n")
+}
+
 func (m convMessage) omniFileIDs() []string {
 	var ids []string
 	for _, p := range m.parts {
@@ -167,6 +195,24 @@ func (s *server) takesImagesFor(routed routedSeat, model string) bool {
 // assistant row.
 func savedRoles(thread []ThreadItem) []string {
 	var roles []string
+	for _, item := range countedItems(thread) {
+		roles = append(roles, roleOf(item))
+	}
+	return roles
+}
+
+// roleOf is whose message item is: a comment without a turn row is a person's.
+func roleOf(item ThreadItem) string {
+	if item.Role == "" {
+		return "user"
+	}
+	return item.Role
+}
+
+// countedItems are the items of the thread that savedRoles tells of: the messages that a
+// request repeats.
+func countedItems(thread []ThreadItem) []ThreadItem {
+	var out []ThreadItem
 	for _, item := range thread {
 		if item.Status == "streaming" || item.Status == "error" {
 			continue
@@ -174,16 +220,12 @@ func savedRoles(thread []ThreadItem) []string {
 		if item.Status == "stopped" && strings.TrimSpace(item.Body) == "" {
 			continue
 		}
-		role := item.Role
-		if role == "" {
-			role = "user"
-		}
-		if role == "thinking" || role == "system" {
+		if item.Role == "thinking" || item.Role == "system" {
 			continue
 		}
-		roles = append(roles, role)
+		out = append(out, item)
 	}
-	return roles
+	return out
 }
 
 // matchConversation checks the request's messages against the saved roles.
@@ -197,6 +239,26 @@ func matchConversation(msgs []convMessage, thread []ThreadItem) (newMsgs []convM
 		}
 	}
 	return msgs[len(saved):], true
+}
+
+// restorePictures gives the messages that thread has already the pictures they were sent
+// with, where the client left them out: one that opened a stored conversation has its texts
+// only. msgs matches thread.
+func restorePictures(msgs []convMessage, thread []ThreadItem) {
+	for i, item := range countedItems(thread) {
+		if msgs[i].Role != "user" || len(msgs[i].omniFileIDs()) > 0 {
+			continue
+		}
+		for _, a := range item.Attachments {
+			if a.Kind != "screenshot" {
+				continue
+			}
+			part := convContentPart{Type: "image_url", ImageURL: &struct {
+				URL string `json:"url"`
+			}{URL: "omni-file:" + a.FileID}}
+			msgs[i].parts, msgs[i].hasParts = append(msgs[i].parts, part), true
+		}
+	}
 }
 
 // ---- image resolution --------------------------------------------------------
@@ -468,6 +530,7 @@ type convWireRequest struct {
 	Model           string            `json:"model"`
 	Messages        []convWireMessage `json:"messages"`
 	Tools           []provider.Tool   `json:"tools,omitempty"`
+	ToolChoice      json.RawMessage   `json:"tool_choice,omitempty"`
 	Stream          bool              `json:"stream"`
 	StreamOptions   map[string]bool   `json:"stream_options,omitempty"`
 	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
@@ -515,21 +578,22 @@ func convWireMessages(messages []provider.Message) []convWireMessage {
 // stream's cancellable one, so cancel and the idle rule end only the
 // client-facing stream.
 type convProvider struct {
-	endpoint        string
-	apiKey          string
-	userAgent       string
-	header          string
-	reasoningEffort string
-	http            *http.Client
-	stream          *openAIStream // nil for a non-streamed request
-	done            chan provider.Result
-	doneErr         error
+	server     provider.Config
+	toolChoice json.RawMessage // as the client sent it, nil for none
+	http       *http.Client
+	// prepare makes the turn's messages what is sent.
+	prepare func(ctx context.Context, messages []provider.Message) ([]provider.Message, error)
+	stream  *openAIStream // nil for a non-streamed request
+	done    chan provider.Result
+	doneErr error
 }
 
 func (p *convProvider) Chat(ctx context.Context, model string, messages []provider.Message, tools []provider.Tool, sessionID string, onUpdate func(text, reasoning string)) (provider.Result, error) {
 	// fail reports err to a waiting non-streamed handler without blocking,
-	// so it always returns even when Chat fails before the stream read.
+	// so it always returns even when Chat fails before the stream read. A
+	// streamed one hears it as the stream's last event.
 	fail := func(err error) (provider.Result, error) {
+		p.stream.fail(ctx, err)
 		if p.done != nil {
 			p.doneErr = err
 			select {
@@ -539,41 +603,31 @@ func (p *convProvider) Chat(ctx context.Context, model string, messages []provid
 		}
 		return provider.Result{}, err
 	}
+	messages, err := p.prepare(ctx, messages)
+	if err != nil {
+		return fail(err)
+	}
 	reqBody, err := json.Marshal(convWireRequest{
 		Model:           model,
 		Messages:        convWireMessages(messages),
 		Tools:           tools,
+		ToolChoice:      p.toolChoice,
 		Stream:          true,
 		StreamOptions:   map[string]bool{"include_usage": true},
-		ReasoningEffort: provider.SentReasoningEffort(p.reasoningEffort),
+		ReasoningEffort: provider.SentReasoningEffort(p.server.ReasoningEffort),
 	})
 	if err != nil {
 		return fail(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.endpoint, "/")+"/chat/completions", bytes.NewReader(reqBody))
-	if err != nil {
-		return fail(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if p.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	}
-	if p.userAgent != "" {
-		req.Header.Set("User-Agent", p.userAgent)
-	}
-	if p.header != "" && sessionID != "" {
-		req.Header.Set(p.header, sessionID)
-	}
-	resp, err := p.http.Do(req)
+	resp, err := provider.Send(ctx, p.http, p.server, reqBody, sessionID)
 	if err != nil {
 		return fail(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
-		return fail(fmt.Errorf("chat: model endpoint %s: %s", resp.Status, strings.TrimSpace(string(raw))))
-	}
 	res, err := readConvStream(resp.Body, p.stream, onUpdate)
+	if err != nil {
+		p.stream.fail(ctx, err)
+	}
 	if p.done != nil {
 		p.doneErr = err
 		select {
@@ -695,9 +749,6 @@ func readConvStream(body io.Reader, st *openAIStream, onUpdate func(text, reason
 		}
 		res.ToolCalls = append(res.ToolCalls, call)
 	}
-	if st != nil {
-		st.finish()
-	}
 	return res, nil
 }
 
@@ -755,6 +806,7 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 	if !ok {
 		return openAIError(409, "conversation does not match the saved thread", "invalid_request_error", "conversation_mismatch"), nil
 	}
+	restorePictures(msgs, thread)
 	for _, m := range newMsgs {
 		if m.Role == "assistant" {
 			return openAIError(409, "a new assistant message is not saved", "invalid_request_error", "conversation_mismatch"), nil
@@ -766,6 +818,27 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 			return openAIError(502, err.Error(), "server_error", "upstream_error"), nil
 		}
 	}
+	tools := parseConvTools(fields["tools"])
+	// The client's effort, or the seat's when it sent none, and what the model costs.
+	if raw, ok := fields["reasoning_effort"]; ok {
+		_ = json.Unmarshal(raw, &routed.seat.ReasoningEffort)
+	}
+	routed.seat = routed.priced()
+	seat := turnSeat{model: upstreamModel, seat: routed.seat}
+	messages := s.convProviderMessages(callCtx, userID, upstreamModel, s.takesImagesFor(routed, upstreamModel), msgs)
+	covers, notes := covered(thread), ""
+	if covers > 0 {
+		if notes, err = s.tickets.TicketSummary(ctx, ticketID); err != nil {
+			return openAIError(502, err.Error(), "server_error", "upstream_error"), nil
+		}
+	}
+	compacts, err := s.beginCompaction(ctx, ticket, thread, messages, covers, notes, seat, nextTurn)
+	if err != nil {
+		return openAIError(502, err.Error(), "server_error", "upstream_error"), nil
+	}
+	if compacts != nil {
+		nextTurn++
+	}
 	// The reply comment and its streaming turn row.
 	pluginUserID, err := s.tickets.PluginUserID(ctx)
 	if err != nil {
@@ -775,9 +848,8 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 	if err != nil {
 		return openAIError(502, err.Error(), "server_error", "upstream_error"), nil
 	}
-	tools := parseConvTools(fields["tools"])
-	seat := turnSeat{model: upstreamModel, seat: routed.seat}
-	requestID := s.turnRequestID(ctx, userID, "", tools, seat)
+	system := convSystemText(fields["messages"])
+	requestID := s.turnRequestID(ctx, userID, system, tools, seat)
 	replyTurnID, err := s.tickets.InsertTurn(ctx, NewTurn{
 		CommentID: replyID, TicketID: ticketID, GroupID: ticket.GroupID,
 		Turn: nextTurn, Role: "assistant", Status: "streaming",
@@ -792,15 +864,20 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 	if err := s.tickets.SetTicketModel(ctx, ticketID, upstreamModel); err != nil {
 		log.Printf("chat: openai conversation %s: ticket model write: %v", replyID, err)
 	}
-	takesImages := s.takesImagesFor(routed, upstreamModel)
-	messages := s.convProviderMessages(callCtx, userID, upstreamModel, takesImages, msgs)
 	prov := &convProvider{
-		endpoint:        routed.seat.Endpoint,
-		apiKey:          routed.seat.APIKey,
-		userAgent:       s.cfg.UserAgent,
-		header:          routed.seat.SessionHeader,
-		reasoningEffort: routed.seat.ReasoningEffort,
-		http:            &http.Client{},
+		server: provider.Config{
+			Endpoint:        routed.seat.Endpoint,
+			APIKey:          routed.seat.APIKey,
+			UserAgent:       s.cfg.UserAgent,
+			SessionHeader:   routed.seat.SessionHeader,
+			ReasoningEffort: routed.seat.ReasoningEffort,
+		},
+		toolChoice: fields["tool_choice"],
+		http:       &http.Client{},
+	}
+	asked, billingGroupID := seat, billingGroupOf(ctx)
+	prov.prepare = func(ctx context.Context, messages []provider.Message) ([]provider.Message, error) {
+		return s.prepare(ctx, compacts, ticketID, userID, billingGroupID, asked, messages, covers, notes, []string{s.cfg.SystemPrompt, system})
 	}
 	seat.provider = prov
 	timeout := time.Duration(s.cfg.TurnTimeoutSecs) * time.Second
@@ -825,7 +902,12 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 		s.streams[st.id] = st
 		s.openaiMu.Unlock()
 		s.startIdleWatchdog()
-		go s.runTicketTurn(turnCtx, replyID, replyTurnID, ticketID, userID, billingGroupOf(ctx), seat, messages, tools, ticket.Kind)
+		// The stream ends when the turn is saved: a client whose tool is quick asks the
+		// next round at once, and must not find the conversation busy.
+		go func() {
+			defer st.finish()
+			s.runTicketTurn(turnCtx, replyID, replyTurnID, ticketID, userID, billingGroupOf(ctx), seat, messages, tools, ticket.Kind)
+		}()
 		reply, _ := json.Marshal(map[string]any{"status": 200, "stream_id": st.id})
 		return reply, nil
 	}
@@ -853,6 +935,10 @@ func (s *server) openAICompletionsSaved(ctx context.Context, fields map[string]j
 	}
 	if prov.doneErr != nil {
 		return openAIError(502, prov.doneErr.Error(), "server_error", "upstream_error"), nil
+	}
+	select { // as for a stream
+	case <-turnDone:
+	case <-turnCtx.Done():
 	}
 	body := map[string]any{
 		"id":      "chatcmpl-" + replyID,
@@ -925,7 +1011,7 @@ func (s *server) conversationStop(ctx context.Context, body []byte) ([]byte, err
 		return nil, err
 	}
 	for _, item := range thread {
-		if item.Status == "streaming" && item.TurnID != "" {
+		if item.Status == "streaming" && item.TurnID != "" && item.Role != "system" { // a compaction ends with its turn
 			_, err := s.turnStopTicket(ctx, turnStopRequest{MessageID: item.CommentID, TicketID: req.TicketID}, userID)
 			if err != nil {
 				return nil, err

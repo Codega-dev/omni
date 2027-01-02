@@ -25,12 +25,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+	_ "time/tzdata" // plugin.Window.Time, on a host without zones
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,6 +44,7 @@ import (
 	"example.com/omni/internal/auth"
 	"example.com/omni/internal/engine"
 	"example.com/omni/internal/eventbus"
+	"example.com/omni/internal/logtail"
 	"example.com/omni/internal/observability"
 	"example.com/omni/internal/permissions"
 	"example.com/omni/internal/pluginproto"
@@ -112,40 +116,6 @@ func effectivePermissionQuery(pool *pgxpool.Pool) *graphql.Field {
 				return "none", nil
 			}
 			return level, nil
-		},
-	}
-}
-
-// canPerformQuery returns a GraphQL field answering "would the permission
-// engine allow me to <action> on <resource>?" — the same decision every
-// resolver hook makes, exposed read-only so clients can show or hide edit
-// affordances instead of offering writes that will be refused. Pure policy
-// introspection: no consumer concepts, no side effects.
-func canPerformQuery(eng *permissions.Engine) *graphql.Field {
-	return &graphql.Field{
-		Type:        graphql.Boolean,
-		Description: "Whether the caller may perform action (read/write/delete/subscribe/invoke) on the resource (lowercased table name, or handler:<name> for invoke).",
-		Args: graphql.FieldConfigArgument{
-			"resource": {Type: graphql.NewNonNull(graphql.String)},
-			"action":   {Type: graphql.NewNonNull(graphql.String)},
-		},
-		Resolve: func(p graphql.ResolveParams) (any, error) {
-			u, ok := auth.UserFromContext(p.Context)
-			userID := ""
-			if ok {
-				userID = u.ID
-			}
-			resource, _ := p.Args["resource"].(string)
-			action, _ := p.Args["action"].(string)
-			allowed, err := eng.Authorize(p.Context, permissions.Request{
-				UserID:       userID,
-				ResourceType: strings.ToLower(resource),
-				Action:       strings.ToLower(action),
-			})
-			if err != nil {
-				return false, err
-			}
-			return allowed, nil
 		},
 	}
 }
@@ -328,7 +298,11 @@ func groupResolver(pool *pgxpool.Pool) engine.GroupResolver {
 		if !ok {
 			return engine.GroupSet{Direct: []string{}, Visible: []string{}, Ancestors: []string{}}, nil
 		}
-		return groupSetForUser(ctx, pool, u)
+		set, err := groupSetForUser(ctx, pool, u)
+		if err != nil {
+			return engine.GroupSet{}, err
+		}
+		return cutToLimit(ctx, pool, u.Limit, set)
 	}
 }
 
@@ -623,7 +597,8 @@ func main() {
 		log.Fatal("OMNI_SCHEMA_DIR is required — the engine loads the IR from this directory at startup")
 	}
 
-	obs := observability.New(os.Stdout, slog.LevelInfo)
+	logTail := logtail.New(logtail.Keep) // GET /logs
+	obs := observability.New(io.MultiWriter(os.Stdout, logTail), slog.LevelInfo)
 
 	// Storage credentials come from the secrets file; the engine builds its
 	// file storages inside engine.New below.
@@ -678,6 +653,7 @@ func main() {
 		u, _ := auth.UserFromContext(ctx)
 		return u.GroupBound
 	})
+	permEngine.SetLimits(engineLimit, resolveCeiling(pool))
 	// Plugin denial handling: enforce denies, record observes and allows.
 	// Never the default; set PLUGIN_PERMISSIONS=record only to migrate or
 	// for the checker's dynamic pass.
@@ -888,6 +864,7 @@ func main() {
 		Log:         obs.Logger,
 		MarkDropped: auditDropped.Inc,
 	}
+	var router *engine.PluginRouter // the engine's, which asks canPerform once it serves
 	eng, err := engine.New(engine.Config{
 		IR:          ir,
 		Pool:        pool,
@@ -915,7 +892,7 @@ func main() {
 			// groups they curate: the same two functions the
 			// SavedTreeFilters write hooks call.
 			"savedTreeFilterAccess": engine.SavedTreeFilterAccessField(engine.NewPgxSource(pool), ir.Tables["Groups"], groupResolver(pool), permEngine),
-			"canPerform":            canPerformQuery(permEngine),
+			"canPerform":            canPerformQuery(permEngine, writeScope{db: pool}, func(h string) string { return router.Owner(h) }, pool),
 			"ticketFunnel":          ticketFunnelQuery(engine.NewPgxSource(pool), permEngine, groupResolver(pool), ir.Tables["Tickets"]),
 		},
 		ExtraMutations: graphql.Fields{
@@ -925,6 +902,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("engine.New: %v", err)
 	}
+	router = eng.PluginRouter()
 	registrations := newPluginStore(pool, obs.Logger)
 	// Trail writer for plugin config sets (nil in tests, pool here).
 	registrations.audit = pool
@@ -1172,6 +1150,9 @@ func main() {
 	http.Handle("/audit/export", obs.HTTPMiddleware("audit-export",
 		auditExportHandler(killGate, pool)))
 	http.Handle("/health/backup", backupHealthHandler(cfg.StateFile))
+	http.HandleFunc("GET /health/live", liveHandler)
+	http.Handle("GET /health/ready", readyHandler(probeReady(pool)))
+	http.Handle("GET /logs", obs.HTTPMiddleware("logs", logsHandler(killGate, logTail)))
 	http.Handle("/metrics", loopbackOnly(obs.Metrics.Handler()))
 
 	// /schema/{plan,apply,describe}: operator-only schema management over HTTP —
@@ -1274,11 +1255,13 @@ func main() {
 	http.Handle("/scim/v2/", obs.HTTPMiddleware("scim",
 		authenticator.Middleware(authIPRateLimit(authIPLimiter, http.HandlerFunc(scimH.serve)))))
 
-	// Self-service revocation: a signed-in person lists and revokes their
-	// own API keys, or signs out everywhere (revocation.go).
+	// Self-service: a signed-in person lists, makes (keylimits.go) and revokes
+	// their own API keys, or signs out everywhere (revocation.go).
 	self := selfService{db: pool, log: obs.Logger}
 	http.Handle("GET /auth/keys", obs.HTTPMiddleware("auth-keys",
 		authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(self.listKeys)))))
+	http.Handle("POST /auth/keys", obs.HTTPMiddleware("auth-key-make",
+		authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(self.makeKey)))))
 	http.Handle("DELETE /auth/keys/{id}", obs.HTTPMiddleware("auth-key-revoke",
 		authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(self.revokeKey)))))
 	http.Handle("POST /auth/signout-everywhere", obs.HTTPMiddleware("auth-signout-everywhere",
@@ -1293,6 +1276,7 @@ func main() {
 	// auth.* resolves identities from a trusted body; only the server's
 	// own login handlers (oidc.go) may dispatch it, never a client.
 	pluginShim.ServerOnlyPrefixes = []string{"auth."}
+	pluginShim.Own = ownPages(corePages)
 	// Every caller needs invoke on handler:<name> through the engine,
 	// human or plugin alike. The operator keeps working through the
 	// invoke grants registration lays on system_admin.
@@ -1332,6 +1316,21 @@ func main() {
 		// publish. Stopping part way is safe to repeat, but reads as a
 		// failure.
 		"wiki.draft.publish": 2 * time.Minute,
+		// A grounded answer is a search, a call to a model and, when the model's
+		// reply cannot be read, a second one. The plugin gives up by itself
+		// after 55 seconds.
+		"search.answer": time.Minute,
+		// The same for a wiki's pages, one call further out.
+		"wiki.search.answer": 65 * time.Second,
+		// These ask a model that reads several whole pages, twice when its first
+		// answer cannot be used, or a long text.
+		"wiki.plan_addition":     3 * time.Minute,
+		"wiki.extract_additions": 2 * time.Minute,
+		"wiki.check_coverage":    5 * time.Minute,
+		"wiki.check_text":        2 * time.Minute,
+		// A model rewrites up to some pages of text. The plugin gives up a
+		// little sooner, and says why.
+		"wiki.improve": 3 * time.Minute,
 		// chat.openai.completions: a non-streamed completion waits for
 		// the whole answer, so it gets a 10-minute budget. The other
 		// chat.openai.* handlers keep the default.
@@ -1348,7 +1347,7 @@ func main() {
 		if err := pool.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, base.UserID).Scan(&email); err == nil {
 			base.Email = email
 		}
-		rows, err := pool.Query(ctx, `SELECT DISTINCT group_id::text FROM memberships WHERE user_id = $1`, base.UserID)
+		rows, err := pool.Query(ctx, callerGroupsSQL, base.UserID, callerGroupPaths(ctx))
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -1418,6 +1417,7 @@ func main() {
 	// appOAuthServer is the token endpoint an app host's /oauth/token
 	// answers with (see apphost.go); nil when OAuth is not mounted.
 	var appOAuthServer *oauthServer
+	var ownGrants *grantsHandler // likewise, for the server's own page of access tokens
 	if oauthMeta.origin != "" && !oidcOK {
 		obs.Logger.Warn("OAuth authorization server not mounted: sign-in (OIDC) is unavailable", "origin", oauthMeta.origin)
 	} else if oauthMeta.origin != "" {
@@ -1443,6 +1443,7 @@ func main() {
 		// behind one NAT refreshes hourly.
 		http.Handle("POST /oauth/token", obs.HTTPMiddleware("oauth-token", http.HandlerFunc(oauthSrv.token)))
 		grants := grantsHandler{oauthSrv}
+		ownGrants = &grants
 		http.Handle("GET /oauth/grants", obs.HTTPMiddleware("oauth-grants",
 			authenticator.Middleware(rateLimit(limiter, http.HandlerFunc(grants.list)))))
 		http.Handle("DELETE /oauth/grants/{id}", obs.HTTPMiddleware("oauth-grant-revoke",
@@ -1451,6 +1452,13 @@ func main() {
 			authIPRateLimit(authIPLimiter, http.HandlerFunc(oauthSrv.registerClient))))
 	}
 	http.Handle("/mcp", obs.HTTPMiddleware("mcp", mcpChain))
+
+	// The server's own pages (own_pages.go), filled by what the endpoints above do.
+	maps.Copy(pluginShim.Own, keysPage{keys: self, grants: ownGrants, may: pluginShim.Authorize}.handlers())
+	maps.Copy(pluginShim.Own, serverPages{db: pool, log: logTail, plugins: registrations, kill: eng.KillPlugin, call: pluginShim.Call, closed: pluginShim.ServerOnlyPrefixes}.handlers())
+	if err := grantOwnHandlers(context.Background(), pool, pluginShim.Own); err != nil {
+		obs.Logger.Warn("own pages: grant system_admin their handlers", "err", err)
+	}
 
 	// /v1/chat/completions + /v1/models: the OpenAI-compatible chat bridge
 	// (see chatbridge.go), relayed to the chat plugin through pluginShim.

@@ -1,7 +1,9 @@
 package gitrepo
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,9 +30,7 @@ func (r *Repo) ReadDir(worktree, path string) ([]DirEntry, error) {
 	}
 	target := dir
 	if path != "" && path != "/" {
-		var err error
-		target, err = safeJoin(dir, path)
-		if err != nil {
+		if target, err = readPath(dir, path); err != nil {
 			return nil, err
 		}
 	}
@@ -102,17 +102,35 @@ func (r *Repo) Rename(worktree, oldPath, newPath, authorName, authorEmail string
 // worktree reads the main checkout. Path traversal outside the
 // worktree is rejected.
 func (r *Repo) Read(worktree, path string) ([]byte, error) {
+	return r.ReadUpTo(worktree, path, math.MaxInt64)
+}
+
+// ErrTooLarge is a file that is over the caller's limit.
+var ErrTooLarge = errors.New("the file is too large")
+
+// ReadUpTo is Read for a caller with a limit: a file of more than limit bytes is
+// ErrTooLarge, and none of it is read.
+func (r *Repo) ReadUpTo(worktree, path string, limit int64) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	dir, err := r.checkWorktree(worktree)
 	if err != nil {
 		return nil, err
 	}
-	full, err := safeJoin(dir, path)
-	if err != nil {
-		return nil, err
+	var content []byte
+	full, err := readPath(dir, path)
+	if err == nil {
+		if fi, serr := os.Stat(full); serr == nil && fi.Size() > limit {
+			return nil, fmt.Errorf("gitrepo: %s: %w: %d bytes, and %d are allowed", path, ErrTooLarge, fi.Size(), limit)
+		}
+		content, err = os.ReadFile(full)
 	}
-	return os.ReadFile(full)
+	if pe := (*os.PathError)(nil); errors.As(err, &pe) {
+		// Callers hand the error on to people: it names the file as they did,
+		// not where the server keeps it.
+		return nil, &os.PathError{Op: "open", Path: path, Err: pe.Err}
+	}
+	return content, err
 }
 
 // Write puts content at path and commits and pushes it, through Commit's
@@ -252,13 +270,27 @@ func (r *Repo) Merge(id string, deleteAfter bool, authorName, authorEmail string
 // origin's default branch; if it cannot fast-forward it resets the checkout
 // to origin's branch (see publishLocked's invariant). The caller holds r.mu.
 func (r *Repo) syncMainLocked() error {
-	if _, err := run(r.mainDir, "fetch", "origin"); err != nil {
+	if err := fetch(r.mainDir, "origin"); err != nil {
 		return fmt.Errorf("gitrepo: fetch: %w", err)
 	}
 	if _, err := run(r.mainDir, "merge", "--ff-only", "origin/"+r.defaultBranch); err != nil {
 		if _, rerr := run(r.mainDir, "reset", "--hard", "origin/"+r.defaultBranch); rerr != nil {
 			return fmt.Errorf("gitrepo: reset main to origin: %w", rerr)
 		}
+	}
+	return r.dropUnlandedLocked()
+}
+
+// dropUnlandedLocked takes commits that origin does not have out of the main checkout, for a
+// publish, which would push them along. See publishLocked's invariant for why nothing is
+// lost. The caller holds r.mu and has fetched origin.
+func (r *Repo) dropUnlandedLocked() error {
+	trunk := "refs/remotes/origin/" + r.defaultBranch
+	if r.isAncestorLocked("HEAD", trunk) {
+		return nil
+	}
+	if _, err := run(r.mainDir, "reset", "-q", "--hard", trunk); err != nil {
+		return fmt.Errorf("gitrepo: reset main to origin: %w", err)
 	}
 	return nil
 }
@@ -283,6 +315,34 @@ func safeJoin(dir, rel string) (string, error) {
 		return "", fmt.Errorf("gitrepo: path %q escapes the worktree", rel)
 	}
 	return full, nil
+}
+
+// readPath is where the file or folder rel of the worktree at dir is read. A symbolic
+// link is followed within the worktree's own files.
+//
+// **On error:** rel is not there (fs.ErrNotExist), or is not one of the worktree's files.
+func readPath(dir, rel string) (string, error) {
+	full, err := safeJoin(dir, rel)
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", err
+	}
+	in, err := filepath.Rel(root, real)
+	if err != nil {
+		return "", err
+	}
+	first, _, _ := strings.Cut(filepath.ToSlash(in), "/")
+	if first == ".." || strings.EqualFold(first, ".git") {
+		return "", fmt.Errorf("gitrepo: %q is not a file of the worktree", rel)
+	}
+	return real, nil
 }
 
 func splitLines(s string) []string {

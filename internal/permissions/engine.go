@@ -43,6 +43,11 @@ type Engine struct {
 	boundSafe func(resource, action string) bool
 	// boundSafeSet holds the configured bound-safe resource types.
 	boundSafeSet map[string]bool
+
+	// limit reads the caller's limit from the request context, and ceiling
+	// resolves what its roles allow. Both are set by SetLimits.
+	limit   func(context.Context) *Limit
+	ceiling CeilingResolver
 }
 
 // New returns an Engine that resolves rules via resolve. An optional bound
@@ -76,8 +81,8 @@ func (e *Engine) Invalidate() {
 }
 
 // resolveRules returns the cached (or freshly resolved) rule set for req,
-// honouring the bound gate the same way Authorize does. ok is false when
-// the bound denies the request outright, in which case no rules apply.
+// honouring the bound gate and the caller's limit the same way Authorize does. ok
+// is false when either denies the request outright, in which case no rules apply.
 func (e *Engine) resolveRules(ctx context.Context, req Request) (rules []Rule, ok bool, err error) {
 	bound := ""
 	if e.bound != nil {
@@ -91,21 +96,96 @@ func (e *Engine) resolveRules(ctx context.Context, req Request) (rules []Rule, o
 			return nil, false, nil
 		}
 	}
-	rules, ok = e.cache.get(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound)
-	if ok {
-		return rules, true, nil
+	if e.limit != nil {
+		if l := e.limit(ctx); l != nil {
+			return e.limitedRules(ctx, req, l, bound)
+		}
 	}
-	rules, err = e.resolve(ctx, Query{
+	rules, err = e.rules(ctx, req, req.TargetPath, bound)
+	return rules, err == nil, err
+}
+
+// limitedRules is resolveRules for a caller whose credential has a limit: no
+// rules unless one of the limit's roles allows the request, and then those that
+// apply inside the limit's groups. A request that names no group asks whether
+// the caller may do it anywhere; for them that is in any of those groups.
+func (e *Engine) limitedRules(ctx context.Context, req Request, l *Limit, bound string) ([]Rule, bool, error) {
+	allowed, err := e.underCeiling(ctx, l.Roles, req)
+	if err != nil || !allowed {
+		return nil, false, err
+	}
+	if !l.InGroups {
+		rules, err := e.rules(ctx, req, req.TargetPath, bound)
+		return rules, err == nil, err
+	}
+	if req.TargetPath != "" {
+		for _, g := range l.Groups {
+			if insideBound(g, req.TargetPath) && g != "" {
+				rules, err := e.rules(ctx, req, req.TargetPath, bound)
+				return rules, err == nil, err
+			}
+		}
+		return nil, false, nil
+	}
+	var all []Rule
+	for _, g := range l.Groups {
+		if g == "" {
+			continue
+		}
+		rules, err := e.rules(ctx, req, g, bound)
+		if err != nil {
+			return nil, false, err
+		}
+		all = append(all, rules...)
+	}
+	return all, true, nil
+}
+
+// underCeiling reports whether one of roles allows the request's action on its
+// resource, wherever it is.
+func (e *Engine) underCeiling(ctx context.Context, roles []string, req Request) (bool, error) {
+	if len(roles) == 0 || e.ceiling == nil {
+		return false, nil
+	}
+	// An entry of its own beside the people's: no user id starts with this.
+	who := "roles:" + strings.Join(roles, "\x01")
+	rules, ok := e.cache.get(who, 0, req.ResourceType, req.Action, "", "")
+	if !ok {
+		allowed, err := e.ceiling(ctx, roles, req.ResourceType, req.Action)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			rules = []Rule{{Effect: EffectAllow}}
+		}
+		e.cache.put(who, 0, req.ResourceType, req.Action, "", "", rules)
+	}
+	return len(rules) > 0, nil
+}
+
+// rules returns the rule set for req at targetPath, cached or freshly resolved.
+func (e *Engine) rules(ctx context.Context, req Request, targetPath, bound string) ([]Rule, error) {
+	rules, ok := e.cache.get(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, targetPath, bound)
+	if ok {
+		return rules, nil
+	}
+	rules, err := e.resolve(ctx, Query{
 		UserID:       req.UserID,
 		ResourceType: req.ResourceType,
 		Action:       req.Action,
-		TargetPath:   req.TargetPath,
+		TargetPath:   targetPath,
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	e.cache.put(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, req.TargetPath, bound, rules)
-	return rules, true, nil
+	e.cache.put(req.UserID, req.PermissionVersion, req.ResourceType, req.Action, targetPath, bound, rules)
+	return rules, nil
+}
+
+// SetLimits makes the engine hold a caller to the limit of their credential, as
+// limit reads it from the request context; ceiling says what its roles allow.
+func (e *Engine) SetLimits(limit func(context.Context) *Limit, ceiling CeilingResolver) {
+	e.limit, e.ceiling = limit, ceiling
 }
 
 // HasConditionalRules reports whether any rule resolved for req carries a

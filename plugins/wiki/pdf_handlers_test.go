@@ -14,6 +14,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -92,7 +93,7 @@ func (g pdfGit) Listing(context.Context) (backend.Listing, error) {
 	}
 	for p, file := range g.files {
 		meta := backend.FileMeta{Path: p, Version: backend.BlobVersion([]byte(file.content))}
-		if strings.HasSuffix(p, ".md") {
+		if wikitree.IsPage(p) {
 			out.Pages = append(out.Pages, meta)
 		} else {
 			out.Assets = append(out.Assets, meta)
@@ -221,6 +222,18 @@ func TestPDFPage(t *testing.T) {
 	}
 }
 
+// The cover's labels are in the document's language.
+func TestPDFCoverLanguage(t *testing.T) {
+	r := newPDFRig(t)
+	text := "---\ntitle: Bord\nversion: 2\nowner: Hafen\npartial: true\n---\n## Taue\n\nEins.\n\n## Lampen\n\nZwei.\n"
+	r.main.files["content/de/bord.md"] = fakeFile{content: text, version: backend.BlobVersion([]byte(text))}
+	r.print(t, "crew", map[string]any{"path": "content/de/bord.md", "exclude": []string{"#taue"}})
+	doc := r.drawn[0]
+	if want := []pdf.Fact{{Label: "Version", Value: "2"}, {Label: "Verantwortlich", Value: "Hafen"}}; !slices.Equal(doc.Facts, want) || !strings.HasPrefix(doc.Stamp, "Erstellt ") {
+		t.Errorf("facts %v, stamp %q", doc.Facts, doc.Stamp)
+	}
+}
+
 func TestPDFDraft(t *testing.T) {
 	r := newPDFRig(t)
 	r.print(t, "crew", map[string]any{"path": "content/en/ferry.md", "draft": "winter"})
@@ -251,7 +264,7 @@ func TestPDFGuidePartial(t *testing.T) {
 	r := newPDFRig(t)
 	for _, req := range []map[string]any{
 		{"guide": "content/en/staff.md"},
-		{"path": "content/en/guide.md"},
+		{"path": "content/en/harbour.md"},
 		{"folder": "content/en"},
 	} {
 		req["group_id"], req["exclude"] = "crew", []string{"ferry.md"}
@@ -265,11 +278,17 @@ func TestPDFGuidePartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []pdfOutlineEntry{{1, "At the harbour", "#At the harbour"}, {2, "Harbour", "harbour.md"}, {2, "Night ferry", "ferry.md"}}
-	if outline.Title != "Passenger guide" || !outline.PartialAllowed || !slices.Equal(outline.Entries, entries) {
+	if outline.Title != "Passenger guide" || !outline.PartialAllowed || len(outline.Stranded) != 0 || !slices.Equal(outline.Entries, entries) {
 		t.Errorf("outline = %+v", outline)
 	}
 
 	req := map[string]any{"guide": "content/en/guide.md", "exclude": []string{"ferry.md"}}
+	if err := call(asPassenger(), r.s.pdfOutline, req, &outline); err != nil {
+		t.Fatal(err)
+	}
+	if want := []pdfStranded{{"harbour.md", "Harbour", "the night ferry", "ferry.md", "Night ferry"}}; !slices.Equal(outline.Stranded, want) || !slices.Equal(outline.Entries, entries) {
+		t.Errorf("outline without the ferry = %+v", outline)
+	}
 	first := r.print(t, "crew", req)
 	second := r.print(t, "crew", req)
 	if !first.Partial || !slices.Equal(first.LeftOut, []string{"ferry.md"}) {
@@ -287,6 +306,44 @@ func TestPDFGuidePartial(t *testing.T) {
 	doc := r.drawn[0]
 	if !strings.HasPrefix(doc.Stamp, "Generated ") || doc.Brand.Confidential != "Harbour staff only" {
 		t.Errorf("stamp %q, footer %q", doc.Stamp, doc.Brand.Confidential)
+	}
+}
+
+// A page and a folder let parts be left out by the same key, on the page and on the
+// folder's own page.
+func TestPDFPartialPageAndFolder(t *testing.T) {
+	r := newPDFRig(t)
+	for file, text := range map[string]string{
+		"content/en/deck/_index.md": "---\ntitle: On deck\npartial: true\n---\nAll of it.\n",
+		"content/en/deck/ropes.md":  "---\ntitle: Ropes\npartial: true\n---\n## Coil\n\nNeatly, or [knot](#knot).\n\n## Knot\n\nTight.\n",
+	} {
+		r.main.files[file] = fakeFile{content: text, version: backend.BlobVersion([]byte(text))}
+	}
+	if err := r.s.reload(); err != nil {
+		t.Fatal(err)
+	}
+	outline := func(req map[string]any) (out pdfOutlineReply) {
+		t.Helper()
+		if err := call(asPassenger(), r.s.pdfOutline, req, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	page := outline(map[string]any{"path": "content/en/deck/ropes.md"})
+	if want := []pdfOutlineEntry{{2, "Coil", "#coil"}, {2, "Knot", "#knot"}}; !page.PartialAllowed || page.Title != "Ropes" || !slices.Equal(page.Entries, want) {
+		t.Errorf("the page's outline = %+v", page)
+	}
+	folder := outline(map[string]any{"folder": "content/en/deck"})
+	if want := []pdfOutlineEntry{{1, "On deck", "content/en/deck/_index.md"}, {2, "Ropes", "content/en/deck/ropes.md"}}; !folder.PartialAllowed || !slices.Equal(folder.Entries, want) {
+		t.Errorf("the folder's outline = %+v", folder)
+	}
+	r.print(t, "crew", map[string]any{"path": "content/en/deck/ropes.md", "exclude": []string{"#knot"}})
+	r.print(t, "crew", map[string]any{"folder": "content/en/deck", "exclude": []string{"content/en/deck/_index.md"}})
+	if doc := r.drawn[0]; doc.Pages[0].Markdown != "## Coil\n\nNeatly, or knot.\n\n" || doc.Stamp == "" {
+		t.Errorf("the page without a section: %q, stamp %q", doc.Pages[0].Markdown, doc.Stamp)
+	}
+	if doc := r.drawn[1]; len(doc.Pages) != 1 || doc.Pages[0].Title != "Ropes" || doc.Title != "On deck" {
+		t.Errorf("the folder without its page: %+v", doc.Pages)
 	}
 }
 

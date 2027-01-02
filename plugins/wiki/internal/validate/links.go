@@ -5,11 +5,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ricochet2200/glimmer/anchors"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 )
@@ -39,8 +40,7 @@ type Parsed struct {
 	Images []Link
 	// meta is the page's front matter, nil when it has none.
 	meta *metaDoc
-	// Headings maps each heading id the page renders with to the heading's
-	// visible text.
+	// Headings maps each heading's anchor to the heading's visible text.
 	Headings map[string]string
 	// doc is the page's syntax tree and body the source it was parsed from:
 	// the front matter blanked, every newline kept, so a position in it is a
@@ -48,14 +48,17 @@ type Parsed struct {
 	// tree; the other rules read the fields above.
 	doc  ast.Node
 	body []byte
+	// deck marks a deck of slides, which has none of meta, doc and body;
+	// problems are the findings about the deck itself.
+	deck     bool
+	problems []Finding
 }
 
-// pageMarkdown is the converter pages are parsed with: GFM tables and
-// strikethrough, automatic heading ids and {#id} attributes, so link
-// extraction and heading ids agree with how a page renders.
+// pageMarkdown is the converter pages are parsed with: GFM tables, task lists
+// and strikethrough, as the editor reads them. A {#id} behind a heading is text
+// there, so it is text here.
 var pageMarkdown = goldmark.New(
 	goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.TaskList),
-	goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithAttribute()),
 )
 
 // Parse extracts the links and heading ids of a page's source.
@@ -64,7 +67,7 @@ var pageMarkdown = goldmark.New(
 // block.
 // **Ensures:** Links are in document order with 0-based Occurrences; code
 // spans and blocks hold none; Line is relative to src, front matter
-// included; Headings holds every id the page renders with.
+// included; Headings holds every anchor a link can lead to.
 func Parse(src []byte) *Parsed {
 	body := blankFrontMatter(src)
 	doc := pageMarkdown.Parser().Parse(text.NewReader(body))
@@ -125,33 +128,34 @@ func blankFrontMatter(src []byte) []byte {
 	return out
 }
 
-// headingIDs reads the id goldmark gave every heading.
-//
-// This is the one place heading ids come from: the rule that turns a heading
-// into an anchor lives in goldmark's auto ids plus {#id} attributes, and a
-// change to it (or to the renderer's) is made here.
+// headingIDs names every heading of the page, by the rule the editor and the
+// printed page name them by (package anchors), so a link that passes the check
+// is one that finds its heading.
 func headingIDs(doc ast.Node, src []byte) map[string]string {
 	ids := map[string]string{}
+	eachHeading(doc, src, func(_ *ast.Heading, id, text string) { ids[id] = text })
+	return ids
+}
+
+// eachHeading calls f with every heading that has an anchor, in document order, and
+// with its visible text.
+func eachHeading(doc ast.Node, src []byte, f func(h *ast.Heading, id, text string)) {
+	var names anchors.Namer
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		h, ok := n.(*ast.Heading)
 		if !ok || !entering {
 			return ast.WalkContinue, nil
 		}
-		v, ok := h.AttributeString("id")
-		if !ok {
-			return ast.WalkContinue, nil
+		text := plainText(h, src)
+		if id := names.Name(text); id != "" {
+			f(h, id, text)
 		}
-		id, ok := v.([]byte)
-		if !ok || len(id) == 0 {
-			return ast.WalkContinue, nil
-		}
-		ids[string(id)] = plainText(h, src)
-		return ast.WalkContinue, nil
+		return ast.WalkSkipChildren, nil
 	})
-	return ids
 }
 
-// plainText is the visible text under n, without markup.
+// plainText is the visible text under n, without markup: escapes and character
+// references read, and a picture left out.
 func plainText(n ast.Node, src []byte) string {
 	var b strings.Builder
 	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -160,13 +164,31 @@ func plainText(n ast.Node, src []byte) string {
 		}
 		switch t := c.(type) {
 		case *ast.Text:
-			b.Write(t.Segment.Value(src))
+			v := t.Segment.Value(src)
+			if !t.IsRaw() {
+				v = visible(v)
+			}
+			b.Write(v)
+			if t.SoftLineBreak() || t.HardLineBreak() {
+				b.WriteByte(' ')
+			}
 		case *ast.String:
 			b.Write(t.Value)
+		case *ast.AutoLink:
+			b.Write(t.Label(src))
+		case *ast.Image:
+			if c != n {
+				return ast.WalkSkipChildren, nil
+			}
 		}
 		return ast.WalkContinue, nil
 	})
 	return strings.TrimSpace(b.String())
+}
+
+// visible is source text as a reader sees it.
+func visible(v []byte) []byte {
+	return util.UnescapePunctuations(util.ResolveEntityNames(util.ResolveNumericReferences(v)))
 }
 
 // linkOffset is a byte offset at (or just after) the link's opening bracket:

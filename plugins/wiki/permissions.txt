@@ -1,10 +1,11 @@
 # Wiki plugin: renders files through the git plugin and indexes them through
-# the search plugin. Drafts live in the git backend. It owns one table,
-# wikisignatures, granted by schema approval.
+# the search plugin. Drafts live in the git backend. It owns two tables,
+# wikisignatures and wikisearchfeedback, granted by schema approval.
 subscribe files
 subscribe channel:git.changed
 # Publishes wiki.changed; its schema fragment (wiki.dsl) declares the channel.
 write channel:wiki.changed
+write channel:wiki.repo.*
 invoke handler:git.ls
 invoke handler:git.read
 invoke handler:git.commit
@@ -20,10 +21,11 @@ invoke handler:git.drafts.meta.read
 invoke handler:git.drafts.meta.write
 invoke handler:git.worktrees.delete
 invoke handler:git.log
-invoke handler:git.show
+invoke handler:git.times
 invoke handler:search.repo.register
 invoke handler:search.index
 invoke handler:search.delete
+invoke handler:search.repo.invalidate
 # Signatures: the signer's name and address come from their account, and the
 # people asked to sign are emailed. Reviews and drafts: answers name the people in
 # them (names.go), so that no wiki role needs a grant on users.

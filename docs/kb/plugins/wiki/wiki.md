@@ -1,7 +1,7 @@
 # plugins / wiki
 
 Part of [plugin context pages](../index.md). The wiki plugin serves GLFM
-markdown pages to garnish's wiki viewer. It reads page bodies from the file
+markdown pages and [decks of slides](#decks-of-slides) to garnish's wiki viewer. It reads page bodies from the file
 store or through the [git](../git/git.md) plugin over HTTP, derives the sidebar
 hierarchy from YAML front matter and directory structure, and serves page
 content on demand.
@@ -11,17 +11,21 @@ on backend change events (and on `wiki.refresh`), re-downloading only the files
 that actually changed. A draft's pages (`wiki.tree` and `wiki.draft.pages` with a
 draft) are its own listing with the text of every file that is the same as a
 published one taken from memory, so they cost one listing and a read per page
-that differs, at most eight at a time. The plugin owns one table, `WikiSignatures`, for
-[electronic signatures](#electronic-signatures); until an operator applies it,
-signing is unavailable and everything else works. This
+that differs, at most eight at a time. The plugin owns four tables, `WikiSignatures` for
+[electronic signatures](#electronic-signatures), `WikiSchedules` for
+[publishing at a set time](#publishing-at-a-set-time), `WikiSearchFeedback` for
+[what a search lacks](#search-for-a-screen) and `WikiTranslations` for
+[translations](#translations); until an operator applies them, the first three are
+unavailable, what a translation was made from is forgotten with a restart, and
+everything else works. This
 is the composition pattern the plugin model exists for: the wiki plugin
 owns presentation (tree derivation, page serving) and reaches another
 plugin for storage, with the server authenticating the hop.
 
 ## Handlers
 
-- `wiki.tree { draft?, include_hidden?, lang?, files? }` — `{ nodes, root?, lang?,
-  languages? }`, the sidebar node list and the root folder page; in a wiki with
+- `wiki.tree { draft?, include_hidden?, lang?, files?, data? }` — `{ nodes, root?, lang?,
+  languages?, data? }`, the sidebar node list and the root folder page; in a wiki with
   languages it is [one language's](#languages). A page
   whose front matter says `hidden: true` (or `bookHidden: true`) is left out,
   and a hidden folder page leaves out its folder; the pages stay readable
@@ -43,7 +47,9 @@ plugin for storage, with the server authenticating the hop.
   in `shadowed_page` (it stays readable through `wiki.page`). `root` is the same
   shape for the root folder page, with no children. It is beside `nodes`, never
   one of them, and is absent when there is no such page or when it is hidden
-  outside the editor view; a hidden root page hides nothing else.
+  outside the editor view; a hidden root page hides nothing else. With `data: true`
+  the answer's `data` are the paths of the [data files](#data-files), sorted, whatever
+  the language and the menu; it is absent when there are none.
 - `wiki.meta_schema {}` — the front-matter keys the wiki acts on, as
   `{ fields, groups_in_use }`. `fields` is glimmer's `MetaSchema` JSON (`key`,
   `aliases`, `label`, `help`, `context_help`, `placeholder`, `type`, `required`,
@@ -58,21 +64,25 @@ plugin for storage, with the server authenticating the hop.
   untouched. `groups_in_use` lists the groups for which at least one page of
   the default branch uses one of the group's keys or aliases, spelled exactly;
   the answer does not vary by draft.
-- `wiki.page { slug | path | link, from?, draft?, version? }` — `title`, `path`, and three
+- `wiki.page { slug | path | link, from?, draft?, version? }` — (`path` may be a
+  [data file's](#data-files)) `title`, `path`, and three
   views of the file: `body` (the page without front matter), `source` (the
   whole file exactly as stored: BOM, front matter, line endings) and
   `front_matter` (the raw block, `---` delimiters included, or `""`). It also
   answers `version` (the git blob id of `source`'s bytes: send it back as
   `base_version` on a save) and `head` (the commit it was read at), plus `owner`, `doc_version` (the page's
   own `version` key, as written) and `hidden`. A page is
-  named by `path` (`guides/setup.md`) or `slug` (the path without `.md`). With
+  named by `path` (`guides/setup.md`) or `slug` (the path without `.md`; a
+  [deck](#decks-of-slides)'s is its whole path). With
   `draft` set the file is read from that draft, so a page that exists only in
   the draft is found. With `version` it serves that exact blob (the base of a
   three-way merge); `path` or `slug` then only label the answer. With `link` it
   is the page that link leads to when it is written in the page `from` (a path;
   empty for the root), by the rule `broken_link` checks, so a client can open a
   link its own lookup does not find: another language's page, or one whose file
-  name ends in its language. The answer's `path` says which page that is. A page that
+  name ends in its language. The answer's `path` says which page that is; for an
+  address that a [redirect](#redirects) leads out of these pages the whole answer is
+  `{ moved: "#/…" }`, the application's address to go to. A page that
   does not exist is refused with code `NOT_FOUND` (see
   [Missing pages](#missing-pages)).
 - `wiki.save_many { draft?, draft_name?, message, expect_head?, files, deletes? }`
@@ -100,7 +110,8 @@ plugin for storage, with the server authenticating the hop.
   `moved_from`, the page this one was until now, which must be among `deletes`
   and whose review comes along. `saved` then has `reviews: { <path>: { version,
   review, people? } }`, or `review_error` when the pages are saved and their reviews are
-  not (see [Reviews in a save](#reviews-in-a-save)).
+  not (see [Reviews in a save](#reviews-in-a-save)). `path` may be a
+  [data file's](#data-files), sent as `source`.
 - `wiki.save { slug | path, body | source, remove_front_matter?, base_version?, draft?, message? }`
   — the single-file form, answering `{ draft, version, commit }`. Send exactly
   one of `body` or `source`; both or neither is an error.
@@ -120,9 +131,10 @@ plugin for storage, with the server authenticating the hop.
   refused for staleness. A save that would add a new error is refused the same
   way: a `NOT_ALLOWED` error naming the count and the first few errors, with
   nothing written, so a client that reads only errors never marks it saved.
-- `wiki.page_path { folder?, title, folder_page?, draft? }` — `{ path, slug }`,
+- `wiki.page_path { folder?, title, folder_page?, deck?, draft? }` — `{ path, slug }`,
   the file a new page gets: the title's slug plus `.md` in `folder`, or with
-  `folder_page` the folder `<folder>/<slug>/_index.md`. The slug lower-cases the
+  `folder_page` the folder `<folder>/<slug>/_index.md`; with `deck` both end in `.ss`.
+  The slug lower-cases the
   title, turns white space and `_` into one `-`, drops every other character
   Hugo disallows (`&` is dropped, not spelled `and`), keeps Unicode letters,
   digits and marks, and is `untitled` when nothing is left. A name already used
@@ -139,12 +151,17 @@ plugin for storage, with the server authenticating the hop.
   order, table cells in row order; zero is omitted), plus `code`, `line`,
   `column` and `new`. A page's findings list its front matter first, then its
   links and images in document order. Rules:
-  - `broken_link` (error: the target names no page or file; relative,
-    root-relative, slug, `_index`/`index` folder and percent-encoded forms
+  - `broken_link` (error: the target names no page or file, and no
+    [redirect](#redirects) leads to one; relative, root-relative, slug, `_index`/`index` folder and percent-encoded forms
     resolve, and in a wiki with languages the rules of
     [Languages](#languages); external schemes and code are skipped), `broken_anchor` (error: no
-    heading id on the target page, ids as goldmark's auto ids and `{#id}`
-    attributes give) and `empty_link` (warning).
+    heading of the target page has that anchor, by glimmer's package `anchors`, which
+    the editor, the PDF and search use too) and `empty_link` (warning).
+  - `translation_differs` (warning, anchor kind `file`): a page in another
+    language that is not built as the default language's is: other blocks, or
+    other items, columns, links or images in one. One finding, at the first
+    place. It tells who corrects a translation by hand that something was left
+    out; [wiki.translations](#translations) says which are out of date.
   - `broken_image` (error, anchor kind `image`): an image address that names no
     file of the draft or trunk. It is a file path: relative to the page's own
     folder (a folder page's too), or from the root when it starts with `/`;
@@ -154,6 +171,25 @@ plugin for storage, with the server authenticating the hop.
     three): a case-only correction, `/images/...` for a shared image the page
     reached by the wrong path, then files of the same name, nearest first.
     Adding or removing an image re-checks the pages that use it.
+  - `outside_image` (error, anchor kind `image`): a picture or an embed from a host
+    that `WIKI_IMAGE_HOSTS` does not name (`*`, the default, is any host, `-` none; a
+    host stands for its subdomains too). Nothing is fetched to find out.
+  - `inline_image` (error, always new): a picture a change puts into the text itself,
+    as a `data:` address, with `WIKI_INLINE_IMAGES = refuse`. It is a rule about a
+    change: a picture any page has in its text already is never reported, so such a page
+    can be edited, moved, split and translated. The anchor's target is the start of the
+    address and `…`.
+  - `unknown_icon` (error, anchor kind `image`): `icon:name` with a name that no icon
+    has, with up to three fixes that keep the query. The names are glimmer's built-in
+    icons and the keys of the JSON object in `WIKI_ICONS_FILE`. Without that file a name
+    in a set (`icon:set/name`) is not checked.
+  - `hidden_html` and `stray_backslash` (warnings, anchor kind `text`, `target` the tag
+    or the `\`): a tag no page shows, and a paragraph that ends in a `\`. They are the
+    editor's own format rules, for files that come by git; a client whose editor runs
+    them leaves these out.
+  - `conflict_markers` (error, anchor kind `file`): lines git leaves where it could not
+    merge (`<<<<<<<`, `=======`, `>>>>>>>`), outside code. The anchor's `target` is the
+    whole block.
   - Front matter, when the plugin holds a schema (it does: the same fields
     `wiki.meta_schema` serves). Anchor kind `key` with the schema's defined
     key, or `file` (no key) for invalid YAML. Only defined keys are checked;
@@ -171,6 +207,9 @@ plugin for storage, with the server authenticating the hop.
     `_index.md` and `index.md` only. The evaluator agrees with the editor's meta
     validator on every row of `plugins/wiki/testdata/schema_cases.json`.
 
+  - `guide_…` (errors, whole file with `line`): a line of a [guide file](#editing-a-guide)
+    that means nothing or leads nowhere. Guides are among the answer's files when the
+    change holds them or gives them a new error.
   - `signed_changed` (error, anchor key `signed`, always new): an overlay page
     whose `signed:` key is not the one the page has (see
     [Electronic signatures](#the-signed-block)). It is a rule about a change, so it
@@ -190,13 +229,43 @@ plugin for storage, with the server authenticating the hop.
   gained after the draft was cut stay in, so they are not read as the draft
   deleting them. A file both sides changed is checked as the draft has it.
   Needs the git backend.
+- `wiki.problems { draft?, severity? }`: every finding in the wiki, or in a draft,
+  whoever caused it: `{ head, files: [{path, findings}], counts }`, the pages that have
+  findings only, by path. `severity: "error"` leaves the warnings out of `files`; `counts`
+  has them all the same. `new` is false throughout. Editors and publishers only. A commit
+  is checked once. With `{ rows: true, warnings?, offset?, limit? }` it answers for the
+  plugin's own page instead: `{ note, listed, warnings, rows, total }`, the rows ready to
+  show (`plugin.Rows`), the pages of the window with their findings below them and in each
+  record the `href` of the page.
 - `wiki.inbound { draft?, paths: [path] }` — `{ links: [{from, to, target,
   occurrence, line, text}] }`: each link into any of `paths`, `target` exactly as
   written, leaving out links from pages in `paths`.
-- `wiki.history { slug | path, draft? }` — `{ history: [{ sha, date, message, author,
-  diff }], archived }`: a page's log, newest first, in the draft when `draft` is set.
-  `author` is the name the commit has for whoever made the change (`""` from an older
-  git plugin). `archived` lists the PDFs the archive holds of the page.
+- `wiki.history { slug | path, draft?, limit? }` — `{ history: [{ sha, date, message,
+  author, authors, version, before, diff, doc_version, pdf }], more, archived }`: the
+  versions a page has had, newest first, in the draft when `draft` is set.
+  - A publish is **one** version, with the message it was published with, however many
+    saves the draft had: `author` is who published it and `authors` are those who wrote
+    it. In a draft its own saves come first, one by one. `limit` is 25 unless it is
+    sent, at most 100; `more` says that there are older ones.
+  - `version` is the file's version from then on: `wiki.page { version }` opens it and
+    `wiki.history.restore` puts it back. It is `""` where the page was deleted, as
+    `before`, the version until then, is where it was new.
+  - `doc_version` is the `version` of the front matter then, and `pdf` the name of that
+    version's PDF in the archive: the one made from that very text, else one of the same
+    `doc_version`. Both are `""` when there is none, and for a page that has neither a
+    version now nor a PDF in the archive.
+  - `archived` lists all the PDFs the archive holds of the page.
+  With `{ path, rows: true, offset?, limit?, zone? }` it answers for the plugin's own page
+  instead: `{ note, rows, total }`, the versions and the PDFs from before the wiki, newest first,
+  each with what may be done with it (`can_open`, `can_save`, `can_restore`). `zone` is the name of
+  the person's time zone, such as `Europe/Paris`, for the times in the rows; UTC without it.
+- `wiki.history.restore { slug | path, version, draft? }` — `wiki.save_many`'s answer, or
+  `{ status: "unchanged", draft }` when the page is like that already (editors). The page
+  as it was at `version` is saved to the draft, or to a new one named after it. A page that
+  is gone comes back. Unlike a save, it goes through **with the errors that text has**, such
+  as a link to a page that has moved since: `counts` has them, and the publish gate holds
+  them. The page keeps the [`signed:` key](#the-signed-block) it has now, because nobody
+  has approved this change.
 - `wiki.drafts.list { mine? }` — `{ drafts: [{ id, name, creator, creator_name,
   assignee, assignee_name, created, updated, head, pages, errors, pushed, signatures, review, error? }] }`, sorted by id.
   `errors` is the number of new errors the publish gate would refuse the draft
@@ -223,7 +292,11 @@ plugin for storage, with the server authenticating the hop.
   in one query for all the drafts listed.
 - `wiki.draft.details { draft }` — the draft's row plus `comments` (`[{at,
   author, author_name, text}]`, oldest first), `comments_text` (the thread as one text
-  block with those names, for views), `changes` (`[{path, status}]`, `A`, `M` or `D`) and
+  block with those names, for views; a mention, `[@Name](user:<id>)` in `text` as in a
+  ticket's comments, is just the name there), `changes` (`[{path, status, version, old_version}]`, `A`, `M` or `D`, with the
+  file's version in the draft and the one the draft started from, whose texts
+  `wiki.page { path, version, draft }` answers), `review_pages` (`[{path,
+  comments_open, suggestions, unreadable?}]`, the pages `review` counts) and
   `diagnostics` (the files of the scope-`draft` check, as `wiki.validate`
   answers them). The check runs fresh, never from the cache. When the draft
   cannot be read or checked, `errors` is `null` and `error` says why.
@@ -231,6 +304,16 @@ plugin for storage, with the server authenticating the hop.
   unassigns. It rewrites `draft.json` on the details branch, checked against
   the details version it read; if the details moved meanwhile it reads again
   and tries once more, then answers an error.
+- `wiki.draft.rename { draft, name }` — `{ ok: true, name }`. Only the name people see
+  changes, in `draft.json` as with `wiki.draft.assign`: the draft's id stays, and with
+  it every link, open editor, comment, signature and request. Refused are a name
+  without a letter or digit, one longer than 100 characters or with a line break, and
+  one another draft goes by.
+- `wiki.people { query? }` — `{ people: [{ id, name, email }] }`, by name, at most 50:
+  who a draft can be assigned to or a comment can mention, whose name or address holds
+  `query`. They are the people who may read this repository's pages (`canPerform` with
+  `user`, and with the repository's group); it tells of nobody else on the server.
+  Editors hold it and readers do not.
 - `wiki.draft.create { name }` — `{ id, name }`: an empty draft, made by a
   `git.commit` with `allow_empty` carrying the caller, so they are recorded as
   its creator (and can discard it) before anything is saved.
@@ -260,7 +343,7 @@ plugin for storage, with the server authenticating the hop.
   already gone makes the save start over. So two people acting at once lose and
   double nothing. A draft holding only that file publishes; a draft that still
   adds any other path under `_drafts/` is refused (`NOT_ALLOWED`).
-- `wiki.draft.publish { draft, message?, statuses?, minor_correction? }` —
+- `wiki.draft.publish { draft, message?, statuses?, minor_correction?, skip_change_logs? }` —
   publishers only (see "Who can publish"). The publish gate refuses a draft with a
   [pending suggestion](#publishing-with-suggestions). It validates the draft at
   its head with scope `draft` and refuses when publishing would add any new error,
@@ -275,7 +358,8 @@ plugin for storage, with the server authenticating the hop.
   true` every refusal is data: `invalid` (`new_errors`, `diagnostics`,
   `counts`), `unsigned` (`unsigned: [{path, reason, message, missing,
   any_of?, correction?}]`; `any_of` are people of whom one still has to sign),
-  `unresolved` (`suggestions: [{path, count, unreadable?}]`, `message`), `moved` (`head`: a save landed after validation; review it and
+  `unresolved` (`suggestions: [{path, count, unreadable?}]`, `message`), `change_log`
+  (`change_logs`, `message`: see [A guide's change log](#a-guides-change-log)), `moved` (`head`: a save landed after validation; review it and
   publish again), `trunk_moved` (`trunk`) or `conflict` (`trunk`, `files:
   [{path, base_version, draft_version, trunk_version}]`, each version readable
   with `wiki.page {version}`, so a client resolves the conflict in the draft
@@ -284,6 +368,33 @@ plugin for storage, with the server authenticating the hop.
   did not land is an error. On every refusal the draft is kept and the published
   pages unchanged; the gate may have merged the published changes into the draft,
   or written `signed:` keys there.
+- `wiki.draft.publish_check { draft }` — what to know before publishing: `{ draft,
+  head, trunk, behind, new_errors, suggestions, unsigned, minor_correction,
+  comments_open, stale_translations: [{path, lang, lang_name, of}], change_logs?,
+  schedule?, can_schedule }`. `new_errors`, `suggestions`, `unsigned` and
+  `change_logs` ([a guide's change log](#a-guides-change-log)) are what
+  `wiki.draft.publish` would refuse now; `minor_correction` says whether publishing
+  with it would pass the unsigned pages. `comments_open` threads go with the draft, and
+  `stale_translations` are the pages in other languages that stay as they are although
+  the draft changes the page they translate; neither stops anything. `behind`:
+  something was published since the draft began, which publishing merges first, so it
+  may still refuse for more. Writes nothing. With `rows: true` it answers in words, for
+  [the question before a publish](#the-question-before-a-publish).
+- `wiki.draft.schedule { draft, publish_at, head?, message?, minor_correction?, skip_change_logs? }` —
+  publishers only: publish the draft at a set time; see
+  [Publishing at a set time](#publishing-at-a-set-time).
+- `wiki.draft.unschedule { draft }` — editors: `{ ok: true, cancelled }`. It also clears
+  a failed schedule away.
+- `wiki.draft.sync { draft, head?, trunk?, choices? }` — editors: bring what was
+  published since into the draft, as one merge commit; see
+  [Bringing in published changes](#bringing-in-published-changes).
+- `wiki.draft.revert { draft, paths, head? }` — editors: take the draft's changes to
+  those files back, in one commit: `{ status: "reverted", draft, head, versions }`, or
+  `moved` (`head`) when `head` was sent and is not the draft's commit. A changed or
+  deleted file is again as it was published when the draft began or last took published
+  changes in, so it is none of the draft's changes any more; one the draft added is
+  gone. A page that comes back has its comments again. Not validated: an error that
+  comes back stops the publish. A path the draft does not change is an error.
 - `wiki.draft.discard { draft }` — `{ ok: true }`: discard a draft the caller
   created (the `creator` the git plugin recorded in the draft's details,
   matched to the caller's email, case-insensitively). Another person's draft,
@@ -296,6 +407,24 @@ plugin for storage, with the server authenticating the hop.
   default language's page did, by their commits' times; it costs one `git.log` per
   version of a file, and is absent when the history cannot be read. Both are empty for a
   page that belongs to no one language. See [Languages](#languages).
+- `wiki.translations { draft?, changed? }` (editors) — `{ draft, languages: [{ code,
+  name, folder, guidance, has_guidance, pages, missing, stale, failed }], pages: [{ path,
+  translations: { code: { path, state, error? } } }], extra: [{ code, path }], model }`:
+  how the wiki's translations stand, or a draft's. See [Translations](#translations).
+  With `rows: "files" | "languages"` and `find?` it is a list of
+  [the languages page](#the-languages-page).
+- `wiki.translation.confirm { draft?, paths }` (editors) — `{ confirmed }`: the caller
+  has read these translations and found that they say what their pages say.
+- `wiki.translation.guidance { lang, draft? }` (editors) — `{ draft, path, created }`:
+  add a form for a language's guidance to a draft.
+- `wiki.translate { draft?, pages? | folder? | changed?, languages?, only? }` (editors) —
+  a job: `{ id, draft, by, state, total, done, now, saved, unchanged, failed, review,
+  stopped, message }`. See [Translating](#translating).
+- `wiki.translate.status { job? | draft? }` (editors) — `{ jobs: [job] }`, oldest first;
+  a job is kept for an hour after its end. With `rows: true` it is a list of
+  [the languages page](#the-languages-page).
+- `wiki.translate.cancel { job }` (editors) — the job. One that is over stays as it is, and
+  is put away from that page when the person who started it asks.
 - `wiki.pdf { path | folder | guide, group_id?, draft?, exclude?, lang?, archived? }`
   — `{ file_id, url, expires_at, name, pages, bytes, partial, left_out }`: a
   page, a folder or a guide as a PDF. `url` reads it for 5 minutes and needs no
@@ -305,25 +434,50 @@ plugin for storage, with the server authenticating the hop.
   their images go to (their billing group, else the first of their groups). The
   same document is drawn once. A caller in no group gets an error, for there is
   nowhere to keep it. `guide` is a page whose text is a guide, or a
-  [guide file](#guide-files), then of the language `lang`. `exclude` needs a guide with
-  `partial: true`.
+  [guide file](#guide-files), then of the language `lang`. `exclude` leaves out what
+  the outline names by `path`, and needs `partial: true` on the page, or on the own page
+  of the guide or folder. A partial document says on its cover when it was made. A page
+  that a guide names twice prints once, and the contents list every section and page.
   A published page whose text has a PDF in the archive is answered with that file,
   and `archived` names one from the page's `wiki.history`. `file_id` is for
   clients whose people have `read files`.
-- `wiki.pdf.outline { folder | guide, draft?, lang? }` — `{ title,
-  partial_allowed, entries: [{level, title, path}] }`: what would be printed.
+- `wiki.pdf.outline { path | folder | guide, draft?, lang?, exclude? }` — `{ title,
+  partial_allowed, entries: [{level, title, path}], stranded: [{path, title, text,
+  left_out, left_title}] }`: what would be printed. An entry's `path` is a page, or `#`
+  and a section's name; the own page of a section follows it as an entry. Of a page the
+  entries are its headings to the third level, by `#` and their id. `stranded` are the
+  links that `exclude` would leave without a target: they print as plain text, and a
+  client can ask first. With `rows` it answers for [the print page](#the-print-page).
+- `wiki.guides { draft?, lang? }` — `{ folder, guides: [{path, title, page?, problems}] }`:
+  the [guide files](#guide-files) by title, with how many lines of each need a look: the
+  errors, and the pages that a language does not have. `folder` is where most of them
+  are, for a new one. With `rows: true` it is the list of [the guides page](#the-guides-page).
+- `wiki.guide.create { draft, title }` (editors) — `{ draft, path }`: an empty guide in that
+  folder, and its own page, named after the title, with the caller as its owner.
+- `wiki.guide { path, draft?, lang?, source? }` — `{ path, title, page, page_exists,
+  source?, version?, head?, lines: [{line, path, kind, intro?, title, file?, missing?}],
+  problems: [{line, code, message}] }`: a guide file, and what each line that names a file
+  leads to. `kind` is `page` or `guide`, `path` is as written, `file` is absent when it
+  leads nowhere, and `missing` are the languages without the page. `page` is the guide's
+  own page, or where it would be. With `source` it is that text as the guide at `path`,
+  which need not exist, and the answer has no `source`, `version` and `head`.
 - `wiki.can_publish {}` — publishers only: `{ publisher: true }`. The caller's
   identity carries no roles, so a client probes this handler once; the
   server's refusal means "not a publisher" (hide Publish, offer only discard
   of one's own drafts).
-- `wiki.access {}` — `{ read, edit, publish }` for the caller, so a client can
+- `wiki.improve { text }` — `{ text }`, and `wiki.autolink { text, path, draft? }` —
+  `{ text, links }`: [another version of a text](#help-with-writing), for an editor to
+  accept or reject. Neither writes anything.
+- `wiki.access {}` — `{ read, edit, publish, improve }` for the caller, so a client can
   choose a read-only mode without probing. `read`, `edit` and `publish` are the
   server's [`canPerform`](../../permissions-and-scoping.md) answers for invoking
   `wiki.page`, `wiki.save_many` and `wiki.draft.publish`, asked with the
   caller's [delegated token](../../plugins.md#acting-as-the-caller): the same
   decision the server makes before relaying a call, and no grant of the
   plugin's own. `edit` is also false on a store with no `commit` capability, and
-  `publish` on one with no `publish` capability. A request with no caller token
+  `publish` on one with no `publish` capability. `improve` is whether they may use
+  `wiki.improve` and the chat plugin's models, and it is switched on; whether there is a
+  model is in `chat.models`' answer. A request with no caller token
   (a plugin or the operator token) is `NOT_ALLOWED`, and a failed question is
   an error, never a guess. It is advice for the client only: every handler
   keeps its own grant.
@@ -375,6 +529,12 @@ plugin for storage, with the server authenticating the hop.
   else the first page's reason.
 - `wiki.sign.withdraw { draft, page, reason? }` — `{ status: "withdrawn", draft,
   page, already? }`: the caller takes back their own signature.
+- `wiki.data.read { path | link, from?, draft? }` — `{ path, name, file_id, url,
+  expires_at }` or `{ path, missing: true }`: a short link to a [data file or an
+  attachment](#data-files), from the default branch or the draft named by `draft`, for a reader who follows a link
+  to it. `link` and `from` are resolved as `wiki.page` resolves them. A GET of `url`, with
+  no credential, answers the bytes until `expires_at`. Any other kind of file is refused.
+  Requires the git backend. Every wiki role may call it.
 - `wiki.image.read { slug, ref, draft? }` — `{ path, file_id, url, expires_at }` or
   `{ path, missing: true }`: a short link to a page image, from the default branch
   or the draft named by `draft`. A GET of `url`, with no credential, answers the
@@ -419,7 +579,87 @@ plugin for storage, with the server authenticating the hop.
   answer's `draft` is the worktree the image landed in, forked off the
   default branch when the request had none; the page save rides it. Images
   are not pages, so nothing reloads. Requires the git backend.
+- `wiki.image.import { slug, ref, url, draft? }` — editors: `wiki.image.save` for a
+  picture of another site, which a page pasted from elsewhere brings along and which
+  a browser may not read. The server gets `url` as anybody would see it, with no
+  cookies, and commits it like an upload of the caller's. `ref` has no extension,
+  since the picture's type is told by its content. The server connects to public
+  addresses only: each connection, also after a redirect, is checked by the numeric
+  address it goes to. What it cannot reach within 15 seconds, what asks for a sign-in
+  and what is no PNG, JPEG, GIF, WebP or BMP up to 25 MiB is `NOT_ALLOWED` with the
+  reason, and nothing is made. For the operator: these requests leave from the host
+  the plugin runs on, at an editor's wish, and use no proxy. There is no setting; a
+  host that must not make them is kept from it by its firewall, and only this
+  handler then fails.
 - `wiki.refresh {}` — rebuild from the backend now.
+- `wiki.reindex {}` → `{ ok, pages }` — send every published page to the search index again, and
+  take out what it holds of pages that are gone. For an index that is not what it should be: a
+  reload sends only what changed since the plugin started. Publishers.
+
+## Decks of slides
+
+A `.ss` file is a page too: a deck in SlideScript, the format of glimmer's
+`slidescript` package, which is the only reader of it here. Its first YAML block
+is its front matter, so `title`, `description`, `weight`, `hidden` and `owner`
+mean what they mean in a page. What is different:
+
+- **Slug.** A deck's slug is its whole path: `talks/tour.ss`, and the node of a
+  menu has that slug. A client knows a deck by it.
+- **Addresses.** `/talks/tour`, `/talks/tour/` and `/talks/tour.ss` lead to
+  `talks/tour.ss`, after every markdown form, so `talks/tour.md` beside it wins the
+  first two. `/talks/tour.ss#slide-2` is its second slide; slide anchors are not
+  checked. `wiki.page_path` gives no page or deck a name the other has.
+- **Folder page.** `_index.ss` is the page of a folder with neither `_index.md` nor
+  `index.md`; with one of them it is named in `shadowed_page`.
+- **`wiki.page`** answers the deck's settings as `front_matter` and its slides as
+  `body`; `source` is the text to draw or edit. A `body` save keeps the settings, and
+  its body may start with the settings of the first slide.
+- **Checks.** The links and images of every part of a slide, and the pictures behind
+  slides (`background`, when it is not a colour), are checked as a page's, with their
+  line and column in the file; `occurrence` counts over the whole deck, backgrounds
+  among the images. `not_a_deck` (error, anchor kind `file`) is a file that does not
+  start with a deck's settings, and `deck_markup` (warning, `file`) a part that is not
+  shown as meant. The front-matter schema, `#anchor` and printable-character rules are
+  for markdown.
+- **PDF.** `wiki.pdf` with a deck's `path` has a 16:9 sheet for each slide, every
+  callout shown, and nothing else on it. The menu of a guide has its decks; the PDF
+  of a guide or a folder, and its outline, leave them out.
+- **Search** gets the whole file, as source type `slides`: a hit is a slide.
+- A deck is not signed and has no PDF in the archive. The languages of a page
+  (`wiki.languages`) and endings in file names are for markdown; in a language folder a
+  deck is a page of that language.
+
+## Data files
+
+A `.json`, `.yaml`, `.yml`, `.csv` or `.txt` file beside the pages is a data file: a
+table of values, a sample configuration. Pages link to it as to a page, and the link
+check covers it.
+
+- `wiki.tree { data: true }` lists them, `wiki.page { path }` answers one (`source` and
+  `body` are both the whole file, `front_matter` is `""` and `title` is the file's name),
+  `wiki.history { path }` its log and `wiki.data.read` a link to download it.
+- `wiki.save_many` writes, deletes and moves them in the same commit as pages, with the
+  same `base_version`, draft and event. Send `source`, which may be empty and is written
+  as it is: `body`, `remove_front_matter` and `review` are errors, and so is a
+  `moved_from` between a page and a data file. `wiki.save` is for pages only.
+- They have no front matter: a YAML file that starts with `---` is read and written whole.
+- A `.json` file that is not JSON is an error with the code `invalid_json` on that file,
+  at its `line` and `column`. As with a page's errors, a save or publish that causes it
+  is refused, and one that finds it there is not. An empty file is no error.
+- The file's name decides, in any case. A path with a file or folder whose name starts
+  with a dot, or in `static`, `pdf` or `_drafts` at the root, is refused and not listed:
+  those are the repository's. A file over 1 MiB is not saved or opened as text, and one
+  that is not UTF-8 is not opened; both can be downloaded.
+
+A page can also link to a file that is no text, an **attachment**: `.pdf`, `.doc`,
+`.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp`, `.rtf`, `.png`, `.jpg`,
+`.jpeg`, `.gif`, `.webp`, `.bmp`, `.svg`, `.mp3`, `.mp4` or `.zip`, in the same places as a data
+file. `wiki.data.read` answers a link to download it, and that is all: it is in no listing
+and is not opened, saved or moved. Files of any other kind are not given out, so a
+repository that holds more than its wiki shows readers no more than that.
+
+The roles are those of pages: who may read pages reads and downloads data files, and who
+may save pages saves them.
 
 ## Images without a grant on Files
 
@@ -473,6 +713,33 @@ caller outside the group), and `wiki.save` / `wiki.save_many` for a `body` or
 read `wiki: page not found…`. A draft read that fails for another reason (an
 unknown draft, a git failure) has no `NOT_FOUND` code.
 
+## Redirects
+
+A link and an address find a page by its file's path. When none has it, two more things
+are tried, by the link check, `wiki.page {link}` and so by every client:
+
+- **The wiki's redirects**, a file `_redirects` in the content folder, in the form that
+  Netlify, Cloudflare Pages and GitLab Pages read (`internal/validate/redirects.go`):
+
+  ```
+  /old/setup     /guides/setup.md
+  /staff/*       /people/:splat
+  /runbook/*     #/runbooks/:splat
+  ```
+
+  Both sides are percent-encoded addresses from the wiki's root. A `*` ends an address and
+  stands for its rest, `:splat`. A target that starts with `#/` is an address of the
+  application, such as a page of [another repository](#several-repositories). It is what
+  keeps the links of others alive when a page moves, and those of the site a wiki
+  replaces. It is a file of the repository, so it changes with the pages, in a draft too.
+- **The address a site generator gives the page**: lower case, with hyphens for spaces and
+  without the characters Hugo drops, so `/guides/first-steps/` is `guides/First Steps.md`.
+  Two pages with one such address are not chosen between.
+
+A page that exists goes before a redirect, and a redirect never leads to another. The
+check still reports a link that is wrong in letter case alone, or lacks the `/` before a
+path from the root, with the right form to put there; whoever follows it gets the page.
+
 ## The change event
 
 The plugin publishes the ephemeral event `wiki.changed` on the channel of the
@@ -495,7 +762,10 @@ handlers answer the new state, and not when the operation failed.
 | `wiki.save` / `wiki.save_many` saved | the draft | the files of the save |
 | `wiki.image.save` wrote an image | the draft | the image |
 | `wiki.review.comment`, `wiki.review.write` changed something | the draft | the page, and the one it was moved from |
-| `wiki.draft.create`, `wiki.draft.discard`, `wiki.draft.discard_any`, `wiki.draft.comment`, `wiki.draft.assign` | the draft | none |
+| `wiki.draft.create`, `wiki.draft.discard`, `wiki.draft.discard_any`, `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename` | the draft | none |
+| `wiki.draft.sync` merged | the draft | none |
+| `wiki.draft.schedule`, `wiki.draft.unschedule`, or a schedule that was cancelled or failed | the draft | none |
+| `wiki.draft.revert` took changes back | the draft | the files |
 | `wiki.draft.publish` landed (after the event for the published pages) | the draft, which is usually gone | none |
 | A publish committed to the draft (trunk merged in, `signed:` keys, PDFs, legacy comments moved), even if it was then refused | the draft | when known |
 
@@ -512,6 +782,10 @@ handlers answer the new state, and not when the operation failed.
   fragment, publishing and subscribing are refused; the plugin logs the failed
   publish and the operation stands.
 
+**A repository of a group** announces on `wiki.repo.changed` instead, with `repo` in the
+payload. That channel is `scoped`: an event names the repository's group, and only
+subscribers whose grant reaches it hear it.
+
 ## Editing a page together
 
 People who have the same page of a draft open edit it together over the channel
@@ -524,6 +798,11 @@ talk to each other, and the page is saved as usual.
   neither: the events carry text that is not saved yet, and publishing changes what the
   others have in front of them.
 - The grant is for every page of every draft, as the editors' other grants are.
+- In a repository of a group the name is
+  `doc.wiki_repo.<group id>/<repo>/<draft id, escaped><page path>` and the family is
+  `scoped`: a client publishes with the group's `groupID`, and takes part only where the
+  grant reaches it. A client that has roles in several groups leaves out an event whose
+  group is not the one in the name.
 - Until the fragment is applied the names fall under core's `doc.*`, which nobody
   holds, and until the module is enabled again a group's editors do not have the grant.
   Each person then edits alone.
@@ -554,25 +833,91 @@ draft read (`draft` set) also needs `drafts`.
 |---|---|
 | `wiki.tree`, `wiki.page`, `wiki.languages`, `wiki.page_path` | nothing; the age of translations and `wiki.page {version}` need `versions` |
 | `wiki.refresh`, `wiki.meta_schema`, `wiki.find_pages`, `wiki.get_page`, `wiki.search`, `wiki.views.describe` | nothing |
+| `wiki.search.query`, `wiki.search.answer`, `wiki.search.options`, `wiki.search.feedback`, `wiki.sheet.*` | nothing |
+| `wiki.grep`, `wiki.plan_addition`, `wiki.extract_additions`, `wiki.check_coverage`, `wiki.check_text` | nothing |
 | `wiki.pdf`, `wiki.pdf.outline` | nothing (with `blobs` and `versions` a document reads one commit) |
-| `wiki.history` | `versions` |
-| `wiki.validate`, `wiki.inbound` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
+| `wiki.history`, `wiki.get_history` | `versions` |
+| `wiki.history.restore` | `commit`, `versions`, `drafts` |
+| `wiki.validate`, `wiki.inbound`, `wiki.problems` | `versions`, `blobs`; scope `draft` also `drafts`, `draft_files` |
 | `wiki.save`, `wiki.save_many` | `commit`; a `base_version` also `versions`; a `review` or `moved_from` also `draft_files`, a `review_version` `versions` |
-| `wiki.image.read`, `wiki.image.upload`, `wiki.image.save` | `blobs` |
+| `wiki.save_page` | `commit`, `drafts`, `versions` |
+| `wiki.apply_addition`, `wiki.apply_additions` | `commit`, `drafts`, `draft_files` |
+| `wiki.data.read` | `blobs`; a `link` also `versions` |
+| `wiki.image.read`, `wiki.image.upload`, `wiki.image.save`, `wiki.image.import` | `blobs` |
 | `wiki.draft.pages` | `drafts` |
 | `wiki.draft.create`, `wiki.draft.discard_any` | `drafts` |
 | `wiki.draft.discard` | `drafts`, `draft_files` |
-| `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign` | `draft_files` |
+| `wiki.draft.comments`, `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename` | `draft_files` |
 | `wiki.review.read`, `wiki.review.comment`, `wiki.review.write` | `draft_files`, `drafts`; a `review_version` also `versions` |
-| `wiki.drafts.list`, `wiki.draft.details` | `drafts`, `draft_files`, `versions` |
+| `wiki.drafts.list`, `wiki.draft.details`, `wiki.list_drafts`, `wiki.get_draft` | `drafts`, `draft_files`, `versions` |
 | `wiki.draft.publish` | `publish`, `drafts`, `draft_files`, `commit`, `versions` |
+| `wiki.draft.publish_check`, `wiki.draft.schedule`, `wiki.draft.unschedule` | as `wiki.draft.publish` |
+| `wiki.draft.sync`, `wiki.draft.revert` | `commit`, `drafts`, `draft_files`, `versions` |
 | `wiki.signatures.state`, `wiki.signatures.request`, `wiki.signatures.unrequest`, `wiki.sign`, `wiki.sign.withdraw` | `drafts`, `draft_files`, `versions` |
 | `wiki.signatures.history` | `publish` |
 | `wiki.can_publish` | nothing: it answers for the caller's grant, not the store |
+| `wiki.autolink` | nothing; with a `draft` also `drafts` |
+| `wiki.improve` | nothing: it does not read the store |
 | `wiki.access` | nothing: a missing `commit` or `publish` answers `false` |
 
 The per-draft store and the validation engine are wired only when the store
 declares `drafts`.
+
+## Several repositories
+
+One wiki can show several repositories, each with people of its own. The repository
+in `WIKI_GIT_REPO` (the git plugin's first, when that is empty) is the wiki's first;
+`WIKI_REPOSITORIES` lists the others, as a JSON list on one line:
+
+```ini
+WIKI_GROUP_ID = 0d2f…
+WIKI_TITLE = Guides
+WIKI_REPOSITORIES = [{"name":"runbooks","title":"Runbooks","group_id":"5b0c…","content_dir":"docs"}]
+```
+
+**A repository belongs to a group**, and who may do what in it are the wiki roles held
+in that group or one above it. There are no other roles and no table of who may use
+which repository: an operator enables the module for the group and adds people, as for
+one repository. Somebody who publishes in one repository and has no role in another
+does not learn that the other exists.
+
+- Every handler and model tool takes `repo`, the name; without it the call is about the
+  first. One gate stands before all of them (`repositories.go`): it finds the
+  repository and asks omni whether the caller's grant on that very handler reaches its
+  group ([Plugins](../../plugins.md#one-plugin-several-groups)). A repository one may
+  not use and one that does not exist are both `NOT_FOUND`.
+- `wiki.repos {}` → `{ repos: [{ repo, title, description?, group_id?, access: { read,
+  edit, publish } }] }` lists those the caller may read, in the configured order. It
+  answers with one repository too, and is a model tool when there are several.
+  With `rows: true` it answers rows, for the page `wiki_index` (`pages/wiki_index.glimmer.go`):
+  a card for an operator's screen that sends a wiki to the search index again. The rows are
+  those of the repositories where the caller may (`wiki.reindex`), and without one there is no card.
+- Drafts, reviews, checks and PDFs are each repository's own; two repositories may have
+  a draft of the same name. A signature row carries the repository, and no repository
+  reads another's rows.
+- A copy of a picture and a drawn PDF are kept in the repository's group, never in
+  another group the reader is in.
+- The entry's other settings are the keys of `wiki-plugin.ini` without `WIKI_` and in
+  lower case. What says what a repository is (`title`, `description`, `content_dir`,
+  `language_folders`, `rules_page`, `git_worktree`) an entry has or has not; the rest, such as the
+  brand, is the first's unless the entry has its own. `git_repo` is the name.
+- With `WIKI_SEARCH_REPO_ID` set, each repository has its own index,
+  `<that id>-<name>` unless `search_repo_id` says otherwise, found by those who may
+  invoke `wiki.page` there (`read_grant`, [search](../search/search.md)). A hit's
+  address starts with the repository's name.
+- With several, every repository names a group, the first too; the plugin says what is
+  missing and does nothing until it is there. With one and no `WIKI_GROUP_ID`
+  everything is as without this section.
+
+The name is what a client puts before the addresses of the repository's pages, so
+choose one that is no folder of the first repository. Going from one repository to
+several: set `WIKI_GROUP_ID` to the group that has the wiki roles today, or everybody
+whose role is in another group loses the first repository.
+
+A page links to a page of another repository with the address the client gives it,
+`#/runbooks/guides/setup/`. The checks take a link that starts with `#/` for an address
+of the application and do not look behind it: the writer may not be allowed to read
+that repository, and an error would say what is in it.
 
 ## The content folder
 
@@ -582,7 +927,7 @@ the folder of it that is the wiki's root: with `content`, the file
 to it, and nothing says `content`. Empty, the default, makes the repository's root
 the wiki's.
 
-- **Pages** (`.md`) are only those in the folder. Other files in it (images beside a
+- **Pages** (`.md`, `.ss`) are only those in the folder. Other files in it (images beside a
   page) belong to the wiki too. Nothing else in the repository is listed, linked or
   read, whatever path a caller sends.
 - **`static/`, `pdf/` and `_drafts/`** at the repository's root keep their places and
@@ -646,6 +991,85 @@ language and the rest of this section does not apply.
 `validate.Languages` is the rule; `broken_link`, `wiki.page {link}` and
 `wiki.get_page` all use it.
 
+## Translations
+
+In a wiki with [languages](#languages) every page of the default language has, in every
+other language, a translation that is one of:
+
+| State | |
+|---|---|
+| `current` | it says what the page says |
+| `stale` | the page has changed since |
+| `missing` | there is none; `path` is where it would go |
+| `failed` | the last try to translate it failed, for the reason in `error`; forgotten an hour later or with a restart |
+
+What a translation was made from is remembered in the table `WikiTranslations`: a
+translation in one version says the same as a page in one version, because the model made
+it from that version, found that the change of the page does not touch it, or because
+somebody said so (`wiki.translation.confirm`). A translation nothing is known about, such
+as one written by hand or before there was a table, goes by the times of the commits: it
+is stale when the page's last one is newer. That is one `git.times` per draft and commit.
+
+`changed: true` lists only what a draft makes stale, for a client to offer before it
+publishes. It holds no publish up. `extra` are pages in another language that translate
+no page of the default language.
+
+### Translating
+
+`wiki.translate` starts a job and answers at once; `wiki.translate.status` tells how it
+goes. Each translation is saved to the draft as soon as it is done, as an edit of the
+person who started the job, with the same checks as any save. Without a draft they go to
+that person's draft "Translations". Publishing is what it always is.
+
+- **What is translated**: `pages` (a page into all languages, a translation again into its
+  own), a `folder` of the default language, what a draft `changed`, or every page;
+  `languages` narrows it, and so does `only`: `missing`, or `stale` for those and the
+  ones that are out of date. Only markdown pages in the default language's folder are.
+- **The model** is asked through the chat plugin
+  (`chat.openai.completions`, model `default`), as the person who started the job. So the
+  operator's choice of a model holds here too, what it costs counts against that person's
+  [quota](../../quotas-and-rate-limits.md), and they need the role `chat_user` beside
+  `wiki_editor`; `model` in `wiki.translations` says whether the caller can. A sign-in
+  lasts about an hour: a job that is longer stops there and says so, and starting it again goes on with the rest.
+- **An update** sends only the parts of a page that changed, with what stands around them.
+  The rest of the translation stays word for word, what people have improved included. That
+  takes the version the translation was made from; where it is not known, the page as it
+  was when the translation was last saved stands for it. When the two do not correspond
+  the whole page is translated again.
+- **The checks**: a translation whose headings, lists, tables, code, links or images are
+  not the page's is sent back to the model once with what was wrong, and is a failure if
+  it still is not right. Nothing broken is saved.
+- **What a person should look at**, such as a paragraph left in the source language or a
+  term the guidance wants otherwise, is a comment on the translation in the draft's
+  [review](#comments-and-suggested-edits), beginning with "Translation check:", and in the
+  job's `review`. Translating the page again replaces those nobody has answered.
+- **Images** that a page has in its own language's folder are copied beside the
+  translation when it has none there.
+- **At once** a server has 8 pages at the model, and one job per draft; the next one waits.
+- **Cancelling** stops the questions that are out and saves nothing more. What was saved
+  stays in the draft.
+- **A restart** ends the jobs that run, for they run with a person's sign-in. What they
+  saved stays, and the same request again goes on with what is left.
+
+### Guidance for the translator
+
+`glossary_<code>.md` in a language's folder (`de/glossary_de.md`) tells the model how to
+translate into it, in prose, and is no page to translate itself.
+`wiki.translation.guidance` makes one to fill in. The checks read some of it too:
+
+- under a heading with "preferred terms", a table of term, translation and notes: where
+  the page has the term, the translation must have its translation;
+- under a heading with "never use", a table of form, replacement and notes: a form with a
+  replacement is replaced, one without is reported; between slashes it is a regular
+  expression;
+- `register: formal` or `register: informal`, alone on a line, or a sentence that asks for
+  the formal one;
+- `italics: keep`: words in italics are names and stay as they are;
+- `Do not translate product names: Tideline, Quay`.
+
+A new language is one more folder in `WIKI_LANGUAGE_FOLDERS`, which the operator sets;
+the guidance can be its first file.
+
 ## Guide files
 
 A file that ends in `.manifest` is a guide: a menu, and a document to print. As soon as
@@ -663,7 +1087,7 @@ safety.manifest
 ```
 
 - **`#` and a name** is a section, in the one before it that has fewer `#`.
-- **A path that ends in `.md`** is a page of the section above it. It is written from the
+- **A path that ends in `.md` or `.ss`** is a page of the section above it. It is written from the
   language folder (without languages, from the wiki's root), with or without a `/` in
   front and without the language's ending; case counts only where two names differ by it.
 - **`$` and a path** is the section's own page: it opens with the section, and names it.
@@ -684,16 +1108,129 @@ their pages' `weight`, then title.
 - A guide's node has `guide`, its file. The nodes in it are sections (with `page` when
   they have one) and pages; none has a `folder`, and a page may be in several guides.
 - `wiki.tree { files: true }` is the folders all the same.
-- Moving or deleting a page does not change the guides that name it, and nothing checks
-  their lines yet. A guide is changed in git.
+- Moving or deleting a page does not change the guides that name it. A save or a
+  publish that leaves a line of one leading nowhere is refused, like one that leaves a
+  broken link, so the guide's text goes along in the same save.
 
 A store that lists only pages (the `server` backend) has no guide files.
 
+### Editing a guide
+
+`wiki.save_many` writes, makes and deletes a guide like a page: `path` and the whole text
+as `source`, with the same `base_version`. It may be empty. Reviews, front matter and
+`wiki.save` are for pages only. [`wiki.guide`](#handlers) reads one with what each line
+leads to, and does the same for a text that is not saved yet.
+
+The errors of a guide, each with its `line`:
+
+| Code | The line |
+| --- | --- |
+| `guide_not_found` | names a file that is in no language of the wiki (for a guide in a language folder: not in that one), or a guide that is not there |
+| `guide_not_markdown` | is neither a section, a page nor a guide, like `#Deck` without the space |
+| `guide_section_without_name` | is a `#` and nothing else |
+| `guide_orphan_section` | is a section deeper than the first level with none above it |
+| `guide_intro_without_section` | has a `$` and no section above it |
+| `guide_second_intro` | has the second `$` of its section |
+
+A page that only some languages have is no error: translations come later. `wiki.guide`
+tells which are missing.
+
+### A guide's change log
+
+The own page of a guide is the front of a printed book, and often where its readers learn
+what changed. With `WIKI_GUIDE_CHANGE_LOG = on` a draft that adds, changes or deletes a
+page of a guide is published only when it changes the guide's own page too, the one in
+the language of that page. The refusal is `change_log`, with `change_logs: [{guide,
+title, page, pages}]`; `wiki.draft.details` has the same list ahead of time. The publisher
+sends `skip_change_logs: true` to publish all the same, a `minor_correction` is not asked
+about, and a guide without a page of its own never is. The default is `off`: in many
+wikis that page is an introduction, and nothing is wrong with one that stays as it is.
+
+## Search for a screen
+
+`wiki.search.query { query, mode, lang?, guides?, unlisted?, exclude?, k? }` answers
+published pages, with the places in them in plain text and the bytes to mark:
+
+```json
+{"hits": [{"path": "bread.md", "slug": "bread", "title": "Bread",
+           "sections": [{"title": "Rye", "trail": ["Baking"], "anchor": "rye",
+                         "excerpt": "We bake it daily.", "marks": [[3, 7]]}]}], "total": 1}
+```
+
+| `mode` | Finds | Answers |
+|---|---|---|
+| `smart` | by meaning, through the search plugin's `search.query` and as the caller | one hit per passage in order of rank, 10 unless `k` (at most 20); a page can come twice |
+| `word` | whole words in any case, in the title and the text; with a `*` inside words too | each page once, with every section the words are in; `cut` once there are 500 places |
+| `title` | a part of the title, then of the path | at most 50 pages |
+
+`word` and `title` look through the pages this plugin serves: they work without a search
+plugin and answer for what is published now. The words are looked for as a reader sees the
+line; when they are only in its markup, such as a link's address, the line is shown as it
+is written. `anchor` is the heading's by GitHub's rule, `-1` and on for one that comes again.
+
+**Scope.** In a wiki with languages a search is about the pages of `lang` (the default
+language without it) and of no language, and the default language's that `lang` lacks.
+`guides`, a list of guide files, keeps it to their pages, `unlisted` adds the pages no
+guide has, and `exclude` leaves pages out by path. Hidden pages are found, and so are
+unlisted ones: search is how a reader gets to them.
+
+`wiki.search.answer { question, split?, style?, instructions?, … }` is the search plugin's
+[`search.answer`](../search/search.md#answers) in the same scope: `sources` are hits as above, with
+`cited`, and numbers count them from 1. It runs as the caller too. The server gives it a
+minute.
+
+`wiki.search.options {}` says what the caller can use, `smart` and `answers`, with the texts
+and limits for writing how answers are to be. Both are false without the search plugin
+(`WIKI_SEARCH_REPO_ID = "-"`) or without a grant on it: a person needs the search plugin's
+`search_user` role besides the wiki's.
+
+`wiki.search.reports` lists the last 200 rows of `WikiSearchFeedback`, the newest first, for the
+page `search_reports`, a card for an operator's screen. It comes with a role that may do
+everything in the wiki (`wiki.*`), and it reads the table as the caller, so who has no `read`
+on the table, which `system_admin` has, is refused and sees no card.
+
+`wiki.search.feedback { query, path?, comment?, kind? }` adds a row to `WikiSearchFeedback`,
+a table of the plugin's [schema fragment](#electronic-signatures): something a person `reported`, or a
+question that stayed `unanswered`. Who it was is who the server vouches for. No role can
+read the table by itself.
+
+**In the index** each page's title and front-matter `description` go before every passage of
+it, so a page is also found by what its description says. A changed description is indexed
+again like a changed text.
+
+## Help with writing
+
+Two handlers take a piece of markdown and answer another version of it. They write
+nothing: the client shows the differences as
+[suggested edits](#comments-and-suggested-edits), and the editor decides.
+
+- **`wiki.improve`** has a model write it better. It asks through the
+  [chat](../chat/chat.md) plugin's `chat.openai.completions` with the caller's delegated
+  token, so the wiki has no model and no key of its own, the caller needs the
+  `chat_user` role too, and the cost counts as theirs. `WIKI_IMPROVE_PROMPT` is what the
+  model is told: empty for the built-in words (fix the grammar, make it clearer, keep the
+  meaning, the language and the links), `-` to switch it off, and then no text goes to a
+  model. The text may have 50,000 bytes. The answer comes within three minutes.
+- **`wiki.autolink`** links the pages that the text names by their title, without a
+  model. The first mention of a page is linked, in whole words and any case, and the
+  longer of two titles counts. A title is left alone when two pages have it, when it is
+  one word of three letters or fewer, and when the text links to its page already. Only
+  pages in the language of `path` that the menu shows are linked.
+
+- **invariant:** an answer the model did not finish is refused, never passed on.
+- **invariant:** `wiki.autolink` adds nothing but links, and none in a heading, a link,
+  code or HTML.
+
 ## Model tools
 
-The plugin also advertises model-facing tools on `/mcp` (listed as
-`wiki_find_pages`, `wiki_get_page` and `wiki_search`). The first two read the
-default branch only and print page links in the form `/<slug>`.
+The plugin also advertises model-facing tools on `/mcp`, each under its name with
+`_` for `.` (`wiki_get_page`). They are handlers like the others: a person's client
+calls them over `/plugin/<name>`, and what each needs is a grant to invoke it.
+Readers have the first seven, editors all of them. No tool publishes: what an agent
+writes is a draft, and a person publishes it.
+
+With [several repositories](#several-repositories) every tool takes `repo`, and
+`wiki.repos` is a tool too.
 
 - `wiki.find_pages { query (required), k? }` — find pages whose title or slug
   contains `query` (case-insensitive). Title matches are listed first, then
@@ -708,7 +1245,8 @@ default branch only and print page links in the form `/<slug>`.
   leading `/`, trailing `/`, trailing `.md` are stripped); a folder link
   (`setup`) reads `setup/_index`, and a page of a wiki with
   [languages](#languages) is found without its language folder or ending. Hidden pages are readable. An unknown slug is
-  an error.
+  an error. With `source: true`, or a `draft`, it answers the file as it is stored,
+  front matter included, as JSON: what an agent changes and saves.
 - `wiki.search { query (required), k?, mode? }` — search the wiki's indexed
   pages with the search plugin's hybrid retrieval, over the wiki repository
   only (`allowed_repos` names the repository the plugin indexes into, so the
@@ -726,6 +1264,46 @@ default branch only and print page links in the form `/<slug>`.
   (`results_glfm`) passed through verbatim, so the consumer renders the same
   citations it renders for `search_find`. Zero hits answer
   `No wiki page matches "<query>".` with no sources section.
+- `wiki.grep { query, folder?, k? }` — the lines of the published files that have a
+  literal text, whatever its case, as a word of its own; `*text*` also finds it
+  inside words. It reads front matter and hidden pages too. `k` is 50, at most 200.
+- `wiki.get_history { path, draft?, limit? }` — who changed a page, when and how.
+- `wiki.list_drafts { mine? }` and `wiki.get_draft { draft }` — what is being worked
+  on, and what keeps a draft from being published: errors, suggestions nobody has
+  answered, signatures that are missing.
+- `wiki.save_page { path, content, message, draft?, draft_name? }` — replace a whole
+  file in a draft, a new one without `draft`. **It saves a page with errors**, which no
+  other save does ([Enforcement](#enforcement)), and answers `validation_errors` for the
+  whole draft: an agent makes several pages that link to each other one call at a time,
+  and has to be able to put them right. Such a draft cannot be published. Content
+  without front matter keeps the front matter the page has.
+
+These ask the operator's model through the [chat plugin](../chat/chat.md), as the
+person who asks: they need `chat_user` besides, and it is their quota. Without a chat
+plugin they answer an error that says so.
+
+- `wiki.plan_addition { text, path?, exclude_prefixes?, ... }` — where one fact belongs:
+  the page, a line of it to follow or to replace (`anchor_text`), and the words to put
+  there. The model never writes a page. It names the line, which is looked up in the
+  page, so nothing else can change. The plan says what the wiki already says like it
+  (`already_in_wiki`, `duplicates`). Nothing is written.
+- `wiki.apply_addition` (needs no model) — carries a plan out: a new draft with the
+  change as a pending [suggestion](#comments-and-suggested-edits) and a comment that says
+  where it comes from. A table row, a line of code or a step between two numbered ones
+  cannot be suggested; there the draft's page has the change itself
+  (`status: "edited"`).
+- `wiki.extract_additions { text }` and `wiki.apply_additions { additions }` — the same for
+  a long text: its facts one by one, and up to 20 plans in one draft. Changes of the same
+  line are put together when they can be (`merged`), else the later is left out
+  (`rejected`).
+- `wiki.check_coverage { question, answer, exclude_prefixes?, k?, recheck? }` — whether the
+  wiki states every fact of an answer somebody once gave. The model has to quote the wiki
+  for each, and a quote that is not in the passage counts for nothing; the verdict is
+  worked out from the facts, not taken from the model. What is missing is searched for
+  again by its own words. It searches as `wiki.search` does.
+- `wiki.check_text { text }` — holds a text against the organisation's own rules, kept on
+  the page `WIKI_RULES_PAGE`. It exists only when that is set. There is no verdict without
+  the rules: a page that is gone, or has next to nothing on it, is an error.
 
 There is no API key to manage: the plugin runs on the server's host and
 takes an ephemeral key from the loopback-only `/plugin/bootstrap`
@@ -737,7 +1315,8 @@ The wiki writes pages only through `wiki.save_many` and `wiki.save`, and
 publishes only through `wiki.draft.publish`, so every writer that uses the wiki
 (the editor, MCP, agents) is held to the same rule: a change that causes a new error anywhere is refused, and
 errors already present are reported but never block. The responsibility
-follows the change.
+follows the change. The one exception is `wiki.save_page`, which keeps the error in the
+draft and reports it; the publish refuses it all the same.
 
 - **Saves** validate with scope `change`: the touched pages, plus every page
   with a link or image into a changed path. A delete that leaves inbound links
@@ -750,8 +1329,7 @@ follows the change.
   commits to `git.publish`, which refuses if either moved (see above). When the
   draft and trunk have both changed a file, the gate first has git merge trunk into
   the draft and validates the result, so what is checked is what gets published.
-- What stays open: the format rules the editor runs (hidden HTML, unknown
-  icons, paragraph-ending `\`) are not enforced on the server; `wiki.validate` with
+- What stays open: `wiki.validate` with
   scope `draft`, and the drafts list, check a file both sides changed as the draft
   has it, until a publish merges the two; and a caller holding the git plugin's own
   `git.publish` or `git.worktrees.merge` (its `git_writer` role) can land a draft
@@ -884,6 +1462,92 @@ its own process until the draft is gone. A draft kept because its
 made on it meanwhile stops the publish that would delete it. A draft landed with the
 git plugin's own `git.publish` is not checked.
 
+## Publishing at a set time
+
+`wiki.draft.schedule` has the plugin publish a draft at `publish_at` (RFC 3339, from a
+minute to 90 days ahead), in place of an earlier schedule. It refuses, as data, what no
+time will mend: `invalid`, `unresolved` and `change_log` as `wiki.draft.publish` answers them, and
+`moved` when `head` was sent and is not the draft's commit. Signatures are looked at when
+the time comes, so people may sign until then. `scheduled` answers `schedule: {publish_at,
+by, by_name, message?, minor_correction?, state, error?}`, which `wiki.drafts.list`,
+`wiki.draft.details` and `wiki.draft.publish_check` also give for a draft that has one.
+
+- **invariant:** what is published is what was scheduled. A schedule belongs to one
+  commit of the draft; any save, image or revert after it cancels the schedule, and a
+  comment on the draft says so. The commits a publish makes itself, and a
+  [sync](#bringing-in-published-changes) that left nothing to settle, take it along.
+- **invariant:** it is published in the name of the person who scheduled it and with
+  what they may do **then**: the plugin asks the server whether they may still publish
+  ([Work done later](../../plugins.md)). Somebody who lost the role, or whose account is
+  disabled or gone, publishes nothing.
+- When the time comes it runs the same gate as `wiki.draft.publish`. A refusal ends the
+  schedule as `failed`, with the reason in `error` and in a comment on the draft. A
+  failure of the machinery (git or the network) is tried three times first.
+- The plugin looks every 30 seconds and after a restart, so a draft whose time passed
+  while it was down is published when it is back.
+
+The schedules are in the table `WikiSchedules`, one row per draft, and not in the draft's
+details in the repository: whoever can push there could then have a draft published in
+somebody else's name. Until an operator applies the fragment, `can_schedule` is false
+and scheduling is refused with the reason.
+
+## Bringing in published changes
+
+`wiki.draft.sync` merges the published pages into a draft, which publishing does by
+itself unless both changed the same text. git merges what it can. For a page it
+cannot, `plugins/wiki/internal/merge` does: the draft keeps its text, and the
+published text of each clash becomes a [suggested edit](#comments-and-suggested-edits)
+by "The published page", which people accept or decline like any other. Until then the
+draft [cannot be published](#publishing-with-suggestions), so nothing published is
+undone unseen.
+
+The answer is always data:
+
+- `synced` (`head`, `trunk`, `suggestions: [{path, count, published}]`): merged;
+  the listed pages have clashes to settle.
+- `up_to_date`: the draft has everything published.
+- `conflict` (`head`, `trunk`, `choices: [{path, kind, key?, draft, published,
+  draft_version?, published_version?}]`): what cannot be a suggestion. `kind` is
+  `setting` (a front-matter key both changed; the whole front matter without `key`),
+  `text` (a clash in a table or a code block) or `file` (one side deleted it, or it is
+  no page). Nothing was written. Send the same request again with `head`, `trunk` and
+  `choices: [{path, kind, key?, take}]`, `take` being `draft` or `published`. Choices
+  made about other commits are not used; the answer is then a new `conflict`.
+- `unresolved` (`suggestions`, `message`): clashes of an earlier sync still wait.
+  Merging again would lose what they are about.
+- `moved` (`head`): a save landed meanwhile. Nothing was written.
+
+- **invariant:** the suggestions are in the draft's details before the merge is
+  committed, so no merge exists whose clashes nobody can see.
+- A merged draft may have errors neither side had, such as a link to a page the other
+  deleted. They stop the publish, not the sync.
+- What counts as published is what the git plugin last pulled.
+
+## Mail about drafts
+
+The plugin mails people through `comms.send`, after the request it is about and never
+failing it; a mail that cannot be sent is logged and not tried again. Each person gets a
+mail of their own, with a link to the draft when `WIKI_APP_URL` is set.
+
+| Event | Who is mailed |
+|---|---|
+| `wiki.draft.assign` gives the draft to somebody who did not have it | them |
+| `wiki.draft.comment`, or a new comment thread on a page's text (`wiki.review.*`, or saved with the page); replies mail nobody | the owners of the pages the draft changes, its creator, and those mentioned |
+| `wiki.save` or `wiki.save_many` on a draft signatures were asked for | those it now waits for who were never mailed, or have signed since they were |
+| a scheduled publish happens (`publishNotice`) | the signers of the draft's pages and its creator |
+
+A recipient is always an account: a user id, or an address or a name that names one. A name
+two accounts share names neither. Mentions are those picked from a list
+(`[@Name](user:<id>)`), `@address` and `@name`, the part of an address before its `@`.
+Assignment and comment mail goes only to people who may invoke `wiki.save`, publish mail to
+those who may invoke `wiki.page` (`canPerform` with `user`), so no text a user writes can
+send mail outside the wiki's people. The caller is not mailed about their own act.
+
+`WIKI_NOTIFY = on` sends all of the above; it is off by default. Asking for signatures
+mails either way.
+`WIKI_MAIL_NAME` is what the mail calls the wiki, its title when empty. In a repository of
+a group only people whose role reaches that group are mailed, and links lead into it.
+
 ## Electronic signatures
 
 A page whose front matter names signers (`signatures:`, alias `approvers:`) has to
@@ -975,6 +1639,165 @@ looks at signatures, and neither leaves a row in `WikiSignatures`: the only reco
 commit, so say in its message who decided it. Put a list with people who are still
 there on the page, and the wiki's rules apply again from then on. Better not to get
 there: name two signers, and replace a person before their account goes.
+
+### The problems page
+
+`pages/problems.glimmer.go`, kind `problems`, is the list of `wiki.problems` as a whole
+page, for a host that shows served pages (garnish's `app/servedpage`): it gives the
+parameter `draft` and the commands `open` (with `href`) and `close`.
+
+### The search page
+
+`pages/search.glimmer.go`, kind `search`, looks for pages by meaning, by word and by title,
+with an answer above them where the search plugin has a model, and takes reports about the
+results. The host gives the parameter `lang`; as its row the search that an address asks for
+(`query`, `smart`, `word`, `title`, and `in`, the guides, `:unlisted` for the pages in none);
+and the commands `searched`, with the same values after each search, `open` (`href`),
+`answers`, its list of questions, and `close`. The handlers are those of the search with
+`rows`: `wiki.search.options { rows: true }` has the guides to choose from,
+`wiki.search.query { rows: "ways" | "writer" | "hits" }` the ways that are on, whether an
+answer is written, and a window of what one way found, and `wiki.search.answer { rows: true }`
+the answer with its places. For a caller who may use `wiki.search.feedback` it also notes a
+question that the pages do not answer, and only they are offered to report the results. The
+button for `answers` is there for who may have [a list of questions](#the-list-of-questions).
+A wiki of several repositories is searched one at a time. A host that lets the person choose
+which fills the slot `repositories`, before the ways to search, and has `repositories` true in
+its row. Without that the slot takes no room.
+
+### The list of questions
+
+`pages/answer_sheet.glimmer.go`, kind `answer_sheet`, has a model answer a list of questions
+from the published pages, for a questionnaire that somebody sent or to check what the wiki
+says. The host gives the parameter `lang` and the commands `open` (`href`), `close` and `save`
+(`name`, `text`), which gives the person a file. "Open a CSV…" needs a client whose served
+pages can ask for one: the argument `file` of `wiki.sheet.load` names its ending with `File`,
+and the handler gets `{name, data}`, `data` in base64. In a client without these two the
+questions are typed or pasted, and nothing is saved. No page opens this one: the
+[search page](#the-search-page) has the command `answers`, and the client decides what it opens.
+
+The questions come from a CSV file, are pasted into a row (a column of cells or lines becomes
+a row each) or typed. A row has the question, instructions of its own, the answer, which can be
+corrected, which of the questions in it are not answered, and the pages it rests on; one that is
+unticked is left out of the row's next answer. "How to answer" replaces the model's instructions
+for all rows, and rows answered with others are offered to be answered again. "Stop" drops the
+questions that are not with the model yet. The page shows twenty rows, and more when asked.
+
+**The file** has the columns Question, Instructions, Answer, Sources, Cited Sources, Unanswered
+Questions and Sheet Instructions. A file that is loaded is read by the same headings, in any
+order and with any of them missing; "Questions" and "Original Input" also head the questions,
+"Output" the answers and "Input Sources" the sources. Without a heading for them the questions
+are the first column, and nothing else is read. It is text in UTF-8, with commas, or with
+semicolons or tabs when its headings have them. Rows with an answer are not asked again, also
+in somebody else's file: empty its column Answer to have them asked. A cell that starts as a
+formula does starts with a space in the file, so that a spreadsheet takes it for text. With
+`WIKI_APP_URL` each source has its web address.
+
+**Who may** have an answer written has a list: the search plugin's `search_user`, on a wiki whose
+search plugin has a model, beside a role of the wiki. The plugin asks for each request, as the
+caller, and refuses everybody else; the page then says so and offers nothing. `wiki_viewer` has
+none of `wiki.sheet.*`, since a key with it could clear the list of its owner. Each question is
+asked as the person, and counts for their quota.
+
+**What is kept.** One person has one list for each repository, in the memory of the plugin. No
+table has it, so it is gone when the plugin starts again and a day after its last use: the page
+is for work, and the file is what is kept.
+
+| At most | |
+|---|---|
+| Questions in a list | 1000 |
+| Text in a list | 4 MB |
+| A file that is loaded | 5 MB |
+| Questions of one list that are with the model at a time | 6 |
+| How long a question waits for its turn | 55 minutes; then its row says so |
+| Lists for a repository | 200; one that was not used for an hour makes room, else the next person is refused for now |
+
+### The history page
+
+`pages/page_history.glimmer.go`, kind `page_history`, is a page's versions and what may be
+done with them. The host gives the parameters `draft`, `path` and `title`, the slot
+`comparison` (with `version` and `before`), and the commands `open_version`, `save_pdf`,
+`restore` and `close`. It asks before `restore`, and offers it to editors only.
+
+### The list of drafts
+
+`pages/draft_list.glimmer.go`, kind `draft_list`, has a card for each draft. Opened, a card
+shows when the draft was last changed, what is still to do in it, the files it changes and
+the discussion. The host
+gives the parameter `draft`, the one that comes first and open, `""` for none; the slots
+`changed_file` (`draft`, `path`, `status`, `version`, `before`) and `discussion` (`draft`);
+and the commands `open_draft`, `open_page` (`draft`, `path`, `at`), `publish`, `discard`,
+`rename`, `assign`, `copy_link`, `signatures` and `new_draft`. It is asked for again after
+`wiki.changed`. Its lists are `wiki.drafts.list { rows: true }`, which also says what
+the caller may do, and `wiki.draft.details { rows: "open" | "changes" }`.
+
+### The question before a publish
+
+`pages/draft_publish.glimmer.go`, kind `draft_publish`, says what stands in the way of
+publishing a draft and what goes with it, and asks when. The host gives the parameters `draft`
+and `name`, publishes, and says how that went. Its one list is `wiki.draft.publish_check {
+draft, rows: true, minor?, unlogged?, later?, at? }` with the choices the person has made; the
+answer has a row for each page to look at, and what the page shows: `about`, `stop`, `warn`,
+`info`, which choices to ask, and in `ok` and `ready` what the button says and whether it is
+on. The commands are `send` (`draft`, `head`, `minor`, `unlogged`, `later`, `at`), `translate`,
+`signatures`, `open_page` (`draft`, `path`, `at`) and `close`. Who may not publish sees what
+stands in the way and that it takes a publisher. It only advises: a publish checks again.
+
+### The questions of a sync
+
+`pages/sync_questions.glimmer.go`, kind `sync_questions`, asks which side a draft is to have
+where `wiki.draft.sync` answered `conflict`. The host gives that answer's `head`, `trunk` and
+`choices` with the `draft`, and has the command `bring_in` (`draft`, `head`, `trunk`,
+`choices`, each with its `take`), which sends the call again. The page asks
+`wiki.draft.sync { rows: true, draft, asked, choices?, of?, take? }`: it words the questions
+and keeps what was chosen, and merges and writes nothing.
+
+### What a draft changes
+
+`pages/draft_changes.glimmer.go`, kind `draft_changes`, lists the files that a draft changes
+beside what changed in the one selected: at first `path`, the page that the host opens it
+from. `wiki.draft.details { rows: "changes", front }` also says what may be done with each.
+The host gives the slot `changed_file` and the commands `open_page`, `close` and
+`undo_change` (`draft`, `path`, `status`, `title`), which asks first, since the page may be
+open with text that is not saved.
+
+### Renaming and assigning a draft
+
+`pages/rename_draft.glimmer.go`, kind `rename_draft`, gets `draft` and its `name`, and sends
+`wiki.draft.rename`. `pages/assign_draft.glimmer.go`, kind `assign_draft`, gets `draft`, a
+`title` and `assigned`, the address of who has it now, lists `wiki.people { rows: true,
+query, assigned }` and sends `wiki.draft.assign`. Both close with the command `close`.
+
+### The print page
+
+`pages/print_choice.glimmer.go`, kind `print_choice`, chooses what of a guide, a folder or a
+page is printed. The host gives what `wiki.pdf.outline` takes and a `title`, and has the
+command `print` (`exclude`), since it saves the file. The page asks `wiki.pdf.outline { rows:
+true, exclude, checked, unchecked, find, do }` after every tick: `exclude` is the choice as it
+was answered before, `checked` and `unchecked` the boxes on the screen, and `do` a button's
+`all`, `none`, `back` or `remove`. The answer has the parts in their sections, `exclude` as it
+is now, and in `links`, `back` and `remove` which links would lead nowhere and what can be
+done about them.
+
+### The guides page
+
+`pages/guides.glimmer.go`, kind `guides`, lists the guides of the published pages, or of the
+draft that the host gives as `draft`, with how many lines of each need a look: `wiki.guides {
+rows: true }`. In a draft, an editor can delete a guide, and make one with `wiki.guide.create`,
+which the page then opens. The
+commands of the host are `open_page`, `close`, and `delete_file` (`draft`, `path`, `title`),
+since the file may be open.
+
+### The languages page
+
+`pages/languages.glimmer.go`, kind `languages`, shows how the translations of the wiki stand,
+or of the draft that the host gives as `draft`: `wiki.translations { rows: "files" }` has the
+pages of the default language in their folders with a chip for each other language,
+`rows: "languages"` the languages with their counts and guidance, and `wiki.translate.status {
+rows: true }` the jobs that run and those of the caller that ended, until they are put away.
+Both say `again` while a job runs. What a page, a folder, a language or everything offers is
+in the columns, and only for a caller who may use the model. The commands of the host are
+`translate` (`draft`, `pages`, `folder`, `languages`, `only`), since a host tells of a job on
+every page, and `open_page`.
 
 ### The signatures view
 
@@ -1106,7 +1929,10 @@ path, with a `deletion-v1:` fingerprint.
   signatures still count.
 
 The table is readable and writable by the plugin and by `system_admin`, whose
-changes through the API are in the [audit trail](../../audit-trail.md). Until an operator
+changes through the API are in the [audit trail](../../audit-trail.md). That is how
+signatures from an earlier system are brought: rows with that system's own times
+(`created_at` can be given), its name as `auth_method`, and a `fingerprint` with a prefix
+of its own, which matches no text here, so they are a record and never count for a draft. Until an operator
 applies the fragment, `wiki.signatures.state` answers `available: false` with what
 each page needs, and signing, withdrawing and asking are refused with the reason.
 
@@ -1159,13 +1985,21 @@ syncs the group's roles to the current file (memberships are never touched).
   may do (`wiki.access`), reads and adds comments, on the draft and on its pages'
   text (`wiki.review.read`, `wiki.review.comment`), and signs the pages that
   name them (`wiki.sign`, `wiki.sign.withdraw`, `wiki.signatures.state`, `wiki.signatures.history`).
-- `wiki_editor` saves drafts, uploads images, creates and assigns drafts, suggests edits and settles
-  suggestions (`wiki.review.write`), asks for signatures
+- `wiki_editor` saves drafts, restores earlier versions into them, uploads images, creates and assigns drafts, suggests edits and settles
+  suggestions (`wiki.review.write`), brings published changes into a draft
+  (`wiki.draft.sync`), takes changes back (`wiki.draft.revert`), asks what stands in
+  the way of a publish (`wiki.draft.publish_check`), cancels a scheduled one
+  (`wiki.draft.unschedule`), asks for signatures
   (`wiki.signatures.request`, `wiki.signatures.unrequest`) and discards its own.
-- `wiki_publisher` (`invoke wiki.*`) also publishes, discards anyone's draft
-  and answers `wiki.can_publish`.
+- `wiki_publisher` (`invoke wiki.*`) also publishes, now or at a set time, discards anyone's draft
+  and answers `wiki.can_publish`. The plugin's configuration is not part of `wiki.*`: it
+  is that of every repository ([Plugins](../../plugins.md)).
+- `wiki_viewer` and `wiki_drafter` are for API keys that do less than their owner
+  ([limited keys](../../auth-and-identity.md#limited-keys)). A viewer changes nothing, not even a
+  comment, and has no [list of questions](#the-list-of-questions); a drafter does what an editor does but never publishes, whatever the block below says.
+  Neither signs.
 
-**Day one, every editor also publishes.** `wiki_editor` carries the three
+**Day one, every editor also publishes.** `wiki_editor` carries the four
 publisher handlers in a block marked `editors-also-publish`, so publishing
 never stops when this version ships, before anyone holds `wiki_publisher`:
 
@@ -1194,25 +2028,31 @@ version being upgraded from:
 | `git.commit` | every save |
 | `git.publish`, `git.changes` | `wiki.draft.publish`, and `wiki.validate` with scope `draft` |
 | `git.drafts.meta.read` | `wiki.draft.discard`, `wiki.draft.details`, `wiki.draft.comments`, `wiki.review.read`, `wiki.draft.publish` |
-| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
-| `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details` |
+| `git.drafts.meta.write` | `wiki.draft.comment`, `wiki.draft.assign`, `wiki.draft.rename`, `wiki.review.comment`, `wiki.review.write`, and moving a draft's legacy comments on save and publish |
+| `git.drafts.list` | `wiki.drafts.list`, `wiki.draft.details`, `wiki.draft.rename` |
+| `git.times` | nothing; a translation nothing is remembered of is then never called stale |
 | `read users` | `wiki.sign` (the signer's name and address come from their account), saving a suggestion made by someone else, and [the names](#the-names-of-people) in answers |
 | `read files`, `write files`, `read folders`, `write folders` | the images of pages and `wiki.pdf` |
 | `comms.send` | the emails of `wiki.signatures.request`; the request itself is kept |
 | `write channel:wiki.changed` (also granted by approving the fragment) | the [`wiki.changed`](#the-change-event) event; everything else works |
 
-The `WikiSignatures` fragment is approved separately (`POST /schema/apply`, see
+The fragment with `WikiSignatures`, `WikiSchedules`, `WikiSearchFeedback` and `WikiTranslations` is approved separately (`POST /schema/apply`, see
 [Plugin-owned schema](../../plugin-schema.md)), which also grants the plugin its own
-table and channel. Until then the plugin reports `needs-schema`. A deployment that
+tables and channel. Until then the plugin reports `needs-schema`. A deployment that
 applied an earlier fragment applies this one again for
 [`wiki.changed`](#the-change-event), and re-enables the module per group for the
-roles' subscription. The signature and review handlers reach
-a group's readers and editors when the module is next enabled for it.
+roles' subscription, and for [`WikiTranslations`](#translations), without which the
+plugin forgets with every restart what its translations were made from. The signature and review handlers reach
+a group's readers and editors when the module is next enabled for it, and `wiki.guide.create`
+its editors, drafters and publishers, though the last have it by `wiki.*`: until then they see
+"New" on [the guides page](#the-guides-page) and are refused.
 
 The wiki no longer calls `git.worktrees.create` (drafts are made by
-`git.commit`), so that grant is gone from the manifest. Upgrade the git plugin
+`git.commit`), nor `git.show` (`git.log` answers the diffs), so those grants are gone
+from the manifest. Upgrade the git plugin
 first: `wiki.draft.create` sends `allow_empty`, which an older git plugin
-refuses.
+refuses, and `wiki.history` asks for versions, which an older one leaves out, so that
+no version of a page opens or comes back.
 
 A server whose approved manifest still lists `git.readdir` is missing all of
 them, so the whole wiki is down until the request is approved. Upgrade the git

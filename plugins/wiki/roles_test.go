@@ -46,7 +46,7 @@ func grantedHandlers(t *testing.T, tmpl plugin.RoleTemplate, announced []string)
 // handlers.
 func wikiRoles(t *testing.T) (map[string]map[string]bool, []string) {
 	t.Helper()
-	var announced []string
+	announced := []string{"wiki.repos"} // of the plugin, not of one repository
 	for _, h := range (&server{}).handlers() {
 		announced = append(announced, h.name)
 	}
@@ -83,7 +83,7 @@ func TestRoles_Templates(t *testing.T) {
 			t.Errorf("wiki_publisher lacks %s", h)
 		}
 	}
-	for _, h := range append(slices.Clone(publisherHandlers), "wiki.save", "wiki.save_many", "wiki.review.write", "wiki.draft.discard", "wiki.draft.assign", "wiki.draft.create") {
+	for _, h := range append(slices.Clone(publisherHandlers), "wiki.save", "wiki.save_many", "wiki.review.write", "wiki.draft.discard", "wiki.draft.assign", "wiki.draft.rename", "wiki.people", "wiki.draft.create") {
 		if roles["wiki_reader"][h] {
 			t.Errorf("wiki_reader holds %s", h)
 		}
@@ -137,7 +137,7 @@ func TestRoles_Templates(t *testing.T) {
 			}
 		}
 		for _, h := range announced {
-			if !got[h] && !slices.Contains(publisherHandlers, h) {
+			if !got[h] && !slices.Contains(publisherHandlers, h) && !slices.Contains(upkeepHandlers, h) {
 				t.Errorf("narrowed wiki_editor lacks %s", h)
 			}
 		}
@@ -150,8 +150,38 @@ func TestRoles_Templates(t *testing.T) {
 func TestRoles_EditorsAlsoPublish(t *testing.T) {
 	roles, _ := wikiRoles(t)
 	for h := range roles["wiki_publisher"] {
-		if !roles["wiki_editor"][h] {
+		if !roles["wiki_editor"][h] && !slices.Contains(upkeepHandlers, h) {
 			t.Errorf("wiki_editor lacks %s, which wiki_publisher holds", h)
+		}
+	}
+}
+
+// TestRoles_ForKeys proves what a person can count on when they hand out a key: with
+// wiki_viewer it changes nothing, with wiki_drafter it never publishes, and neither
+// signs in their name. Otherwise they are the reader's and the editor's roles.
+func TestRoles_ForKeys(t *testing.T) {
+	roles, _ := wikiRoles(t)
+	signs := []string{"wiki.sign", "wiki.sign.withdraw"}
+	without := append([]string{"wiki.draft.comment", "wiki.review.comment", "wiki.search.feedback"}, signs...)
+	for _, h := range (&server{}).sheetHandlers() {
+		without = append(without, h.name) // it could clear the list of the key's owner
+	}
+	for _, c := range []struct {
+		role, of string
+		without  []string
+	}{
+		{"wiki_viewer", "wiki_reader", without},
+		{"wiki_drafter", "wiki_editor", append(slices.Clone(publisherHandlers), signs...)},
+	} {
+		for h := range roles[c.of] {
+			if want := !slices.Contains(c.without, h); roles[c.role][h] != want {
+				t.Errorf("%s holds %s: %v. If it only reads, or only changes a draft, add \"invoke %s\" to it in roles.txt; if not, name it here", c.role, h, !want, h)
+			}
+		}
+		for h := range roles[c.role] {
+			if !roles[c.of][h] {
+				t.Errorf("%s holds %s, which %s does not", c.role, h, c.of)
+			}
 		}
 	}
 }

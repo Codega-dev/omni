@@ -61,7 +61,7 @@ func apiKeyLookup(pool registrationDB, plugins *pluginRegistry) auth.APIKeyLooku
 			}
 			return auth.User{ID: id, Kind: "plugin"}, nil
 		}
-		id, kind, rank, err := lookupKeyVerdict(ctx, pool, auth.HashAPIKey(key))
+		k, err := lookupKeyVerdict(ctx, pool, auth.HashAPIKey(key))
 		if err != nil {
 			if isMissingColumn(err) {
 				// Pre-trust-gate schema: fall back to the legacy lookup.
@@ -69,10 +69,13 @@ func apiKeyLookup(pool registrationDB, plugins *pluginRegistry) auth.APIKeyLooku
 			}
 			return auth.User{}, fmt.Errorf("auth: unrecognised API key")
 		}
-		if kind == "plugin" && rank != verdictApprovedRank {
+		if k.kind == "plugin" && k.rank != verdictApprovedRank {
 			return auth.User{}, fmt.Errorf("auth: plugin identity is not approved")
 		}
-		return auth.User{ID: id, Kind: kind}, nil
+		if k.useIsOld {
+			noteKeyUse(ctx, pool, k.id)
+		}
+		return auth.User{ID: k.userID, Kind: k.kind, KeyID: k.id, Limit: limitOf(ctx, pool, k.limits)}, nil
 	}
 }
 
@@ -115,22 +118,41 @@ type keyVerdictDB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// lookupKeyVerdict resolves a key hash to its user plus the strictest
+// presentedKey is what the database says of a key a caller presented.
+type presentedKey struct {
+	id       string // the ApiKeys row
+	userID   string
+	kind     string
+	rank     int
+	limits   string // ApiKeys.limits; "" when the key has none
+	useIsOld bool   // last_used is due to be written
+}
+
+// lookupKeyVerdict resolves a key hash to its row and user plus the strictest
 // trust-verdict rank across that identity's registration rows. Humans
 // (and plugin identities with no row) carry no verdict weight —
 // callers gate on kind == "plugin", never on the rank alone.
-func lookupKeyVerdict(ctx context.Context, db registrationDB, hash string) (id, kind string, rank int, err error) {
-	err = db.QueryRow(ctx,
-		`SELECT u.id::text, u.kind,
-		        COALESCE(MIN(CASE pr.approved WHEN 'rejected' THEN 0 WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 END), 1)
+func lookupKeyVerdict(ctx context.Context, db registrationDB, hash string) (presentedKey, error) {
+	const verdict = `SELECT u.id::text, u.kind,
+		        COALESCE(MIN(CASE pr.approved WHEN 'rejected' THEN 0 WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 END), 1)`
+	const from = `
 		   FROM apikeys a JOIN users u ON u.id = a.user_id
 		   LEFT JOIN plugins pr ON pr.identity = u.id::text
 		  WHERE a.key_hash = $1
 		    AND (a.expires_at IS NULL OR a.expires_at > now())
-		    AND `+notDisabledSQL+`
-		  GROUP BY u.id, u.kind`,
-		hash).Scan(&id, &kind, &rank)
-	return id, kind, rank, err
+		    AND ` + notDisabledSQL
+	var k presentedKey
+	err := db.QueryRow(ctx, verdict+`,
+		        a.id::text, COALESCE(a.limits::text, ''), COALESCE(a.last_used < now() - make_interval(secs => $2), true)`+from+`
+		  GROUP BY u.id, u.kind, a.id, a.limits, a.last_used`,
+		hash, keyUsedEvery.Seconds()).Scan(&k.userID, &k.kind, &k.rank, &k.id, &k.limits, &k.useIsOld)
+	if isMissingColumn(err) {
+		// A server ahead of its schema: no key can have a limit yet.
+		k = presentedKey{}
+		err = db.QueryRow(ctx, verdict+from+`
+		  GROUP BY u.id, u.kind`, hash).Scan(&k.userID, &k.kind, &k.rank)
+	}
+	return k, err
 }
 
 // apiKeyLookupLegacy is the pre-trust-gate key lookup: no verdict join.

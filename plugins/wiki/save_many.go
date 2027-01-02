@@ -14,6 +14,7 @@ import (
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 	"example.com/omni-plugin-wiki/internal/urlize"
 	"example.com/omni-plugin-wiki/internal/validate"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"github.com/ricochet2200/glimmer/editors"
 )
 
@@ -64,6 +65,11 @@ type saveJob struct {
 	expectHead string // existing draft only
 	files      []fileSave
 	deletes    []fileDelete
+	// keepErrors saves a change that causes errors and answers them, where a save
+	// is else refused: for a change of several pages that is made one page at a
+	// time, or for an earlier version put back. The publish gate holds the draft until they are gone. A changed
+	// signed: key is refused all the same.
+	keepErrors bool
 }
 
 // staleEntry is one file whose base_version no longer matches, in the wiki's
@@ -110,7 +116,8 @@ type saveOutcome struct {
 //
 // base_version is the `version` wiki.page answered ("" = the page must not
 // exist, so a create). Without it the file is not checked, and a page that
-// does not exist is refused. A page can be in a draft only: with draft set
+// does not exist is refused. A path that ends in .manifest is a guide file, sent
+// whole as source; it may be empty, and has no review. A page can be in a draft only: with draft set
 // every file is read from, and committed to, that draft. With no draft the
 // commit starts a new one, named after draft_name or the message.
 //
@@ -118,6 +125,9 @@ type saveOutcome struct {
 // that causes new errors anywhere, a delete's inbound links included, is
 // refused. Errors already present never block. Touching a page's `signed:` key
 // is a new error on it (checkSigned).
+//
+// A path may also be a data file's (isDataFile), sent as source: it is saved as it is,
+// and a .json file that is not JSON is an error like a page's (checkData).
 //
 // review is the page's comments and suggestions, under the rules of
 // wiki.review.write and checked with everything else before anything is
@@ -177,7 +187,7 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		if p := strings.TrimSpace(f.Path); isArchived(p) {
 			return nil, errArchiveSave(p)
 		}
-		p, err := resolvePagePath(f.Slug, f.Path)
+		p, err := resolveSavePath(f.Slug, f.Path)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: file %d: %w", i, err)
 		}
@@ -192,8 +202,11 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 			}
 		}
 		if strings.TrimSpace(f.MovedFrom) != "" {
-			if save.movedFrom, err = resolvePagePath("", f.MovedFrom); err != nil {
+			if save.movedFrom, err = resolveSavePath("", f.MovedFrom); err != nil {
 				return nil, fmt.Errorf("wiki: save_many: file %d: moved_from: %w", i, err)
+			}
+			if isDataFile(p) != isDataFile(save.movedFrom) {
+				return nil, fmt.Errorf("wiki: save_many: file %d: moved_from: a page cannot become a data file, nor a data file a page", i)
 			}
 		}
 		job.files = append(job.files, save)
@@ -202,7 +215,7 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 		if p := strings.TrimSpace(d.Path); isArchived(p) {
 			return nil, errArchiveSave(p)
 		}
-		p, err := resolvePagePath(d.Slug, d.Path)
+		p, err := resolveSavePath(d.Slug, d.Path)
 		if err != nil {
 			return nil, fmt.Errorf("wiki: save_many: delete %d: %w", i, err)
 		}
@@ -223,7 +236,8 @@ func (s *server) saveMany(ctx context.Context, body []byte) ([]byte, error) {
 //  2. build every file's bytes and validate the change against that
 //     snapshot (scope change: the touched pages plus every page linking into
 //     a changed path, so a delete's inbound links count);
-//  3. refuse with invalid if the change causes any new error;
+//  3. refuse with invalid if the change causes any new error, unless the
+//     caller keeps them (saveJob.keepErrors), for the publish gate to hold;
 //  4. commit through git.commit pinned to the snapshot: expect_head for an
 //     existing draft, from for a new one. A draft that moved in between
 //     answers moved, so nothing unvalidated is written;
@@ -365,7 +379,10 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 		if err := s.checkSigned(ctx, &check, snap, current); err != nil {
 			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
 		}
-		if check.Counts.NewErrors > 0 {
+		if err := s.checkData(ctx, &check, snap, snap, nil, overlay, nil); err != nil {
+			return saveOutcome{}, fmt.Errorf("wiki: save: %w", err)
+		}
+		if refused(check, job.keepErrors) {
 			return saveOutcome{
 				Status: statusInvalid, Draft: job.draft, Head: snap.Head,
 				NewErrors: newErrors(check), Diagnostics: check.Files, Counts: &check.Counts,
@@ -427,6 +444,14 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 	return out, nil
 }
 
+// refused reports whether a save with this check is refused.
+func refused(check validate.Result, keepErrors bool) bool {
+	if !keepErrors {
+		return check.Counts.NewErrors > 0
+	}
+	return slices.ContainsFunc(newErrors(check), func(f pathFinding) bool { return f.Code == codeSignedChanged })
+}
+
 // fileContent builds the bytes one file is written with, enforcing the
 // front-matter rules: body saves re-attach the base file's front matter
 // byte for byte, source saves may not silently drop it.
@@ -435,6 +460,9 @@ func (s *server) saveOnce(ctx context.Context, job saveJob) (saveOutcome, error)
 // f.base is "" (a create), and otherwise the file as it is now (the draft's
 // when draft is set, else the default branch).
 func (s *server) fileContent(ctx context.Context, draft string, f fileSave) ([]byte, error) {
+	if isDataFile(f.path) {
+		return s.dataContent(ctx, draft, f)
+	}
 	label := strings.TrimSuffix(f.path, ".md")
 	if f.body != nil && f.source != nil {
 		return nil, fmt.Errorf("wiki: save %s: send body or source, not both", label)
@@ -445,6 +473,9 @@ func (s *server) fileContent(ctx context.Context, draft string, f fileSave) ([]b
 	written := f.source
 	if f.body != nil {
 		written = f.body
+	}
+	if isGuide(f.path) {
+		return s.guideContent(ctx, draft, f)
 	}
 	// The check covers the body itself, not the re-attached file, so a body
 	// save cannot blank a page just because its front matter is non-empty.
@@ -464,7 +495,8 @@ func (s *server) fileContent(ctx context.Context, draft string, f fileSave) ([]b
 		return []byte(*f.source), nil
 	}
 	content := *f.body
-	if _, bodyHasFM := frontmatter.Split([]byte(content)); hasFM && bodyHasFM {
+	// The settings of a deck's first slide look like front matter.
+	if _, bodyHasFM := frontmatter.Split([]byte(content)); hasFM && bodyHasFM && !wikitree.IsDeck(f.path) {
 		return nil, fmt.Errorf("wiki: save %s: body starts with front matter; "+
 			"send it as source, or send the page without front matter", label)
 	}
@@ -530,10 +562,11 @@ func (s *server) baseFile(ctx context.Context, draft string, f fileSave) ([]byte
 // --- paths -------------------------------------------------------------------
 
 // resolvePagePath turns a request's slug or path into a clean page file
-// path. path wins when both are sent; a slug is the path without `.md`.
+// path. path wins when both are sent; a slug is the path without `.md`, and the
+// whole path of a deck.
 //
 // **Ensures:** the result is repo-relative with forward slashes, ends in
-// `.md`, and has no empty, `.`, `..` or `.git` segment.
+// `.md` or `.ss`, and has no empty, `.`, `..` or `.git` segment.
 func resolvePagePath(slug, p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -541,15 +574,24 @@ func resolvePagePath(slug, p string) (string, error) {
 		if slug == "" {
 			return "", errors.New("wiki: slug or path is required")
 		}
-		p = slug + ".md"
+		p = wikitree.File(slug)
 	}
-	if !strings.HasSuffix(p, ".md") {
-		return "", fmt.Errorf("wiki: %q is not a page path (pages end in .md)", p)
+	if !wikitree.IsPage(p) {
+		return "", fmt.Errorf("wiki: %q is not a page path (pages end in .md, decks of slides in .ss)", p)
 	}
 	if err := checkRelPath(p); err != nil {
 		return "", err
 	}
 	return p, nil
+}
+
+// resolveSavePath is resolveFilePath for a write or a delete, which a guide file takes
+// too.
+func resolveSavePath(slug, p string) (string, error) {
+	if p := strings.TrimSpace(p); isGuide(p) {
+		return p, checkRelPath(p)
+	}
+	return resolveFilePath(slug, p)
 }
 
 // checkRelPath refuses a path that could leave the repo or touch git's own
@@ -568,10 +610,11 @@ func checkRelPath(p string) error {
 
 // pagePath is wiki.page_path: the file path a new page gets from its title.
 //
-// Request: { folder?, title, folder_page?, draft? }. Answer: { path, slug }.
+// Request: { folder?, title, folder_page?, deck?, draft? }. Answer: { path, slug }.
 // The file name is the title's slug (see urlize.Slug) plus `.md`; with
 // folder_page the title names a new folder and the path is
-// `<folder>/<slug>/_index.md`. A path already used, in the draft or on the
+// `<folder>/<slug>/_index.md`. With deck the file is a deck of slides, ending in
+// `.ss`, and the slug is its whole path. A path already used, in the draft or on the
 // default branch, gets `-2`, `-3` and so on. Nothing is written.
 //
 // **Requires:** title non-blank; folder a clean repo-relative folder or "".
@@ -580,6 +623,7 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 		Folder     string `json:"folder"`
 		Title      string `json:"title"`
 		FolderPage bool   `json:"folder_page"`
+		Deck       bool   `json:"deck"`
 		Draft      string `json:"draft"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -595,7 +639,24 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 		}
 		folder = path.Clean(folder)
 	}
-	draft := strings.TrimSpace(req.Draft)
+	unique := urlize.Unique
+	if req.Deck {
+		unique = urlize.UniqueDeck
+	}
+	existing, err := s.existing(ctx, strings.TrimSpace(req.Draft))
+	if err != nil {
+		return nil, err
+	}
+	p, slug := unique(folder, req.Title, req.FolderPage, existing)
+	return json.Marshal(struct {
+		Path string `json:"path"`
+		Slug string `json:"slug"`
+	}{p, slug})
+}
+
+// existing are the paths that a new page must keep away from: of the published pages and
+// of a draft's files.
+func (s *server) existing(ctx context.Context, draft string) ([]string, error) {
 	if !s.isLoaded() {
 		return nil, s.waitingErr()
 	}
@@ -618,9 +679,5 @@ func (s *server) pagePath(ctx context.Context, body []byte) ([]byte, error) {
 			existing = append(existing, f.Path)
 		}
 	}
-	p, slug := urlize.Unique(folder, req.Title, req.FolderPage, existing)
-	return json.Marshal(struct {
-		Path string `json:"path"`
-		Slug string `json:"slug"`
-	}{p, slug})
+	return existing, nil
 }

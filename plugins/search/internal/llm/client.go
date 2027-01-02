@@ -90,42 +90,51 @@ type completionResponse struct {
 // The system prompt primes the model to cite sources; chunks is the
 // retrieved context; query is the user's original question.
 func (c *Client) Summarize(ctx context.Context, query string, chunks []string) (SummarizeResult, error) {
-	if c.cfg.Endpoint == "" {
-		return SummarizeResult{}, fmt.Errorf("llm: no endpoint configured")
-	}
-
 	var ctx2 strings.Builder
 	for i, chunk := range chunks {
 		fmt.Fprintf(&ctx2, "[%d] %s\n\n", i+1, chunk)
 	}
+	r, err := c.Ask(ctx, "You are a helpful assistant. Answer the user's question concisely "+
+		"using only the provided source excerpts. "+
+		"Do not fabricate information not present in the excerpts.",
+		fmt.Sprintf("Sources:\n%s\nQuestion: %s", ctx2.String(), query), 512)
+	return SummarizeResult{Summary: r.Text, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, CostCents: r.CostCents}, err
+}
 
-	msgs := []message{
-		{
-			Role: "system",
-			Content: "You are a helpful assistant. Answer the user's question concisely " +
-				"using only the provided source excerpts. " +
-				"Do not fabricate information not present in the excerpts.",
-		},
-		{
-			Role:    "user",
-			Content: fmt.Sprintf("Sources:\n%s\nQuestion: %s", ctx2.String(), query),
-		},
+// Reply is a model's answer to Ask and what it cost.
+type Reply struct {
+	Text         string
+	InputTokens  int
+	OutputTokens int
+	// CostCents is as in SummarizeResult.
+	CostCents int64
+}
+
+// Configured reports whether there is an endpoint to ask.
+func (c *Client) Configured() bool { return c.cfg.Endpoint != "" }
+
+// Ask sends one system and one user message and returns the reply, at most maxTokens
+// long.
+func (c *Client) Ask(ctx context.Context, system, user string, maxTokens int) (Reply, error) {
+	if c.cfg.Endpoint == "" {
+		return Reply{}, fmt.Errorf("llm: no endpoint configured")
 	}
+	msgs := []message{{Role: "system", Content: system}, {Role: "user", Content: user}}
 
 	body, err := json.Marshal(completionRequest{
 		Model:     c.cfg.Model,
 		Messages:  msgs,
-		MaxTokens: 512,
+		MaxTokens: maxTokens,
 	})
 	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("llm: marshal request: %w", err)
+		return Reply{}, fmt.Errorf("llm: marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimRight(c.cfg.Endpoint, "/")+"/chat/completions",
 		bytes.NewReader(body))
 	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("llm: build request: %w", err)
+		return Reply{}, fmt.Errorf("llm: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if c.cfg.APIKey != "" {
@@ -134,28 +143,28 @@ func (c *Client) Summarize(ctx context.Context, query string, chunks []string) (
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("llm: request: %w", err)
+		return Reply{}, fmt.Errorf("llm: request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("llm: read response: %w", err)
+		return Reply{}, fmt.Errorf("llm: read response: %w", err)
 	}
 
 	var cr completionResponse
 	if err := json.Unmarshal(raw, &cr); err != nil {
-		return SummarizeResult{}, fmt.Errorf("llm: decode response: %w", err)
+		return Reply{}, fmt.Errorf("llm: decode response: %w", err)
 	}
 	if cr.Error != nil {
-		return SummarizeResult{}, fmt.Errorf("llm: %s", cr.Error.Message)
+		return Reply{}, fmt.Errorf("llm: %s", cr.Error.Message)
 	}
 	if len(cr.Choices) == 0 {
-		return SummarizeResult{}, fmt.Errorf("llm: empty choices in response")
+		return Reply{}, fmt.Errorf("llm: empty choices in response")
 	}
 
-	res := SummarizeResult{
-		Summary: cr.Choices[0].Message.Content,
+	res := Reply{
+		Text: cr.Choices[0].Message.Content,
 	}
 	if cr.Usage != nil {
 		res.InputTokens = cr.Usage.PromptTokens

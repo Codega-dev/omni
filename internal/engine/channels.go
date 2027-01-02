@@ -26,7 +26,9 @@ import (
 // subscribed to; an open channel needs an authenticated caller; a
 // granted or scoped channel runs the BeforeChannel hooks (the permission
 // engine, in production); a scoped channel additionally confines each
-// event to the publisher's group.
+// event to the group it names, for the publisher and for every
+// subscriber: the grant has to be held there or above, not merely
+// somewhere.
 
 // authorizeChannel resolves name to its declaration and checks the caller
 // may perform action ("write" to publish, "subscribe" to listen) on it.
@@ -42,7 +44,7 @@ func (b *schemaBuilder) authorizeChannel(ctx context.Context, name, action strin
 		}
 		return ch, nil
 	default:
-		if err := b.hooks.RunBeforeChannel(ctx, ch, action); err != nil {
+		if err := b.hooks.RunBeforeChannel(ctx, ch, action, ""); err != nil {
 			return ch, err
 		}
 		return ch, nil
@@ -50,9 +52,10 @@ func (b *schemaBuilder) authorizeChannel(ctx context.Context, name, action strin
 }
 
 // requireCallerInGroup enforces the scoped channel's publish rule: the
-// event names a group, and the publisher is a member (directly or by
-// ancestry). Without a group resolver scoping is inert, as for rows.
-func (b *schemaBuilder) requireCallerInGroup(ctx context.Context, channel, groupID string) error {
+// event names a group, the publisher is a member (directly or by
+// ancestry), and their write grant reaches that group. Without a group
+// resolver scoping is inert, as for rows.
+func (b *schemaBuilder) requireCallerInGroup(ctx context.Context, ch ir.ChannelDef, channel, groupID string) error {
 	if groupID == "" {
 		return fmt.Errorf("channel %q is scoped: publish requires a groupID", channel)
 	}
@@ -66,7 +69,7 @@ func (b *schemaBuilder) requireCallerInGroup(ctx context.Context, channel, group
 	if !contains(set.Visible, groupID) {
 		return fmt.Errorf("channel %q: group %q is outside the caller's memberships", channel, groupID)
 	}
-	return nil
+	return b.hooks.RunBeforeChannel(ctx, ch, "write", groupID)
 }
 
 // authorizeSubjects resolves the bulk subscription's types into the
@@ -105,15 +108,20 @@ func (b *schemaBuilder) authorizeSubjects(ctx context.Context, types []string) (
 const groupGateTTL = 10 * time.Second
 
 // eventGate decides, for one subscription, which events the subscriber
-// may see. It caches the subscriber's group set for groupGateTTL.
+// may see. It caches the subscriber's group set, and which of their channel
+// grants reach which group, for groupGateTTL.
 type eventGate struct {
 	b   *schemaBuilder
 	ctx context.Context
 
 	mu      sync.Mutex
 	set     GroupSet
+	reach   map[channelGroup]bool
 	fetched time.Time
 }
+
+// channelGroup is a scoped channel's declared name and an event's group.
+type channelGroup struct{ channel, group string }
 
 // newEventGate builds the gate for the subscription whose context is ctx.
 func (b *schemaBuilder) newEventGate(ctx context.Context) *eventGate {
@@ -124,7 +132,8 @@ func (b *schemaBuilder) newEventGate(ctx context.Context) *eventGate {
 // owner, addressed channel events (publish recipientID) only to their
 // recipient, ticket comments, saved tree filters and board layouts only to a subscriber who
 // may read the row, and events of a @scoped table or a scoped channel only to a
-// subscriber whose visible groups include the event's group. An event of
+// subscriber whose visible groups include the event's group, and for a channel
+// whose subscribe grant reaches that group. An event of
 // a scoped source that names no group is dropped — it cannot be placed.
 // A channel event without an OwnerID keeps today's behavior.
 func (g *eventGate) visible(e eventbus.Event) bool {
@@ -144,7 +153,9 @@ func (g *eventGate) visible(e eventbus.Event) bool {
 	if t := g.b.tableForResourceType(e.ResourceType); t != nil {
 		scoped = t.Directives.Scoped
 	} else if ch, ok := g.b.s.ChannelFor(e.ResourceType); ok {
-		scoped = ch.Access == ir.ChannelScoped
+		if ch.Access == ir.ChannelScoped {
+			return g.groupVisible(e.GroupID) && g.channelReaches(ch, e.GroupID)
+		}
 	}
 	if !scoped {
 		return true
@@ -188,7 +199,29 @@ func (g *eventGate) groupVisible(gid string) bool {
 		if err != nil {
 			return false
 		}
-		g.set, g.fetched = set, time.Now()
+		g.set, g.reach, g.fetched = set, nil, time.Now()
 	}
 	return contains(g.set.Visible, gid)
+}
+
+// channelReaches reports whether the subscriber's grant on ch reaches gid.
+// The answer is kept as long as the group set is. An error drops the event.
+//
+// **Requires:** groupVisible has just answered for the same event.
+func (g *eventGate) channelReaches(ch ir.ChannelDef, gid string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := channelGroup{ch.Name, gid}
+	if ok, known := g.reach[key]; known {
+		return ok
+	}
+	ok, err := g.b.hooks.RunChannelReach(g.ctx, ch, gid)
+	if err != nil {
+		return false
+	}
+	if g.reach == nil {
+		g.reach = map[channelGroup]bool{}
+	}
+	g.reach[key] = ok
+	return ok
 }

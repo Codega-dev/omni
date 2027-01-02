@@ -2,20 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"example.com/omni/plugin"
 )
 
-func TestWikiToolsRegisteredReadOnly(t *testing.T) {
+func TestWikiToolsRegistered(t *testing.T) {
 	specs := wikiToolSpecs()
-	if len(specs) != 3 {
-		t.Fatalf("tool specs = %d, want exactly 3", len(specs))
-	}
+	writes := map[string]bool{"wiki.save_page": true, "wiki.apply_addition": true, "wiki.apply_additions": true}
 	for _, sp := range specs {
-		if !sp.ReadOnly {
-			t.Errorf("tool %s is not read-only", sp.Name)
+		if sp.ReadOnly == writes[sp.Name] {
+			t.Errorf("tool %s says read-only: %v", sp.Name, sp.ReadOnly)
+		}
+		if !json.Valid(sp.InputSchema) {
+			t.Errorf("the schema of %s is no JSON", sp.Name)
 		}
 		if strings.TrimSpace(sp.Description) == "" {
 			t.Errorf("tool %s has an empty description", sp.Name)
@@ -159,5 +161,26 @@ func TestWikiGetPageMissing(t *testing.T) {
 	_, err := s.getPageTool(context.Background(), []byte(`{"slug": "nope"}`))
 	if err == nil || err.Error() != "wiki: page not found: nope" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestWikiTools_Decks proves a deck is found and read by its slug, by a hit's link and by
+// a link without the extension.
+func TestWikiTools_Decks(t *testing.T) {
+	fs := newFakeSource(nil)
+	fs.files["talks/tour.ss"] = fakeFile{content: "---\ntitle: Harbour tour\n---\n# Good morning\n", version: "v"}
+	s := &server{src: fs}
+	if err := s.reload(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.findPagesTool(context.Background(), []byte(`{"query":"tour"}`))
+	if want := "1. [Harbour tour](/talks/tour.ss) — `talks/tour.ss`"; err != nil || string(out) != want {
+		t.Errorf("found %q, %v", out, err)
+	}
+	for _, slug := range []string{"/talks/tour.ss", "/talks/tour.ss#slide-1", "talks/tour"} {
+		out, err := s.getPageTool(context.Background(), []byte(`{"slug":"`+slug+`"}`))
+		if err != nil || !strings.HasPrefix(string(out), "# Harbour tour") || !strings.Contains(string(out), "# Good morning") {
+			t.Errorf("%s: %q, %v", slug, out, err)
+		}
 	}
 }

@@ -57,6 +57,10 @@ func (s *server) blobs() (backend.Blobs, error) {
 	return capable[backend.Blobs](s.src, backend.CapBlobs)
 }
 
+func (s *server) times(st backend.Store) (backend.Times, error) {
+	return capable[backend.Times](st, backend.CapTimes)
+}
+
 // needDrafts is what every handler that works on a draft's changes and details
 // asks first.
 //

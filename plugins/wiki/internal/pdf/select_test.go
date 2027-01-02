@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,7 +34,7 @@ func TestSelect(t *testing.T) {
 	book := testBook()
 
 	t.Run("whole book titles and levels", func(t *testing.T) {
-		got, leftOut := Select(book, nil)
+		got, leftOut := selectPages(book, nil)
 		want := []Page{
 			{Level: 1, Title: "Ferry Harbour", Place: "intro/harbour.md", Markdown: "Where the boats leave."},
 			{Level: 2, Title: "Morning sailings", Place: "going/morning.md", Markdown: "The first boat leaves at dawn."},
@@ -64,7 +65,7 @@ func TestSelect(t *testing.T) {
 			{Level: 1, Section: "Harbour", Intro: "intro/harbour.md", Title: "Ferry Harbour", Markdown: "Where the boats leave."},
 			{Level: 2, Place: "going/morning.md", Title: "Morning sailings", Markdown: "The first boat leaves at dawn."},
 		}
-		got, _ := Select(entries, nil)
+		got, _ := selectPages(entries, nil)
 		want := []Page{
 			{Level: 1, Title: "Ferry Harbour", Place: "intro/harbour.md", Markdown: "Where the boats leave."},
 			{Level: 2, Title: "Morning sailings", Place: "going/morning.md", Markdown: "The first boat leaves at dawn."},
@@ -75,7 +76,7 @@ func TestSelect(t *testing.T) {
 	})
 
 	t.Run("empty page gives no page and empties its section", func(t *testing.T) {
-		got, _ := Select(book, nil)
+		got, _ := selectPages(book, nil)
 		for _, pg := range got {
 			if pg.Title == "Blank page" || pg.Title == "Blank sheet" || pg.Title == "Quiet pier" {
 				t.Errorf("empty page or emptied section kept: %+v", pg)
@@ -84,7 +85,7 @@ func TestSelect(t *testing.T) {
 	})
 
 	t.Run("excluding a page empties a section", func(t *testing.T) {
-		got, leftOut := Select(book, []string{"tickets/desk.md"})
+		got, leftOut := selectPages(book, []string{"tickets/desk.md"})
 		for _, pg := range got {
 			if pg.Title == "Ticket desk" || pg.Title == "Tickets" {
 				t.Errorf("excluded page or emptied section kept: %+v", pg)
@@ -95,26 +96,49 @@ func TestSelect(t *testing.T) {
 		}
 	})
 
-	t.Run("excluding the only page of a nested section drops that section", func(t *testing.T) {
-		got, _ := Select(book, []string{"routes/holiday-sunday.md"})
-		for _, pg := range got {
-			if pg.Title == "Holiday sailings" || pg.Title == "Sunday holiday" {
-				t.Errorf("nested section or its page kept: %+v", pg)
+	t.Run("a section stays for its intro and goes with it", func(t *testing.T) {
+		titles := func(exclude ...string) string {
+			got, _ := selectPages(book, exclude)
+			var out []string
+			for _, pg := range got[6:min(10, len(got))] {
+				out = append(out, pg.Title)
 			}
+			return strings.Join(out, ", ")
 		}
-		foundWinter := false
-		for _, pg := range got {
-			if pg.Title == "Winter timetable" {
-				foundWinter = true
-			}
+		if got, want := titles("routes/holiday-sunday.md"), "Winter timetable, Weekday winter, Holiday sailings, Tickets"; got != want {
+			t.Errorf("without its page: %s, want %s", got, want)
 		}
-		if !foundWinter {
-			t.Error("parent section Winter timetable was dropped")
+		if got, want := titles("routes/holiday-sunday.md", "routes/holiday.md"), "Winter timetable, Weekday winter, Tickets, Ticket desk"; got != want {
+			t.Errorf("without its page and intro: %s, want %s", got, want)
+		}
+	})
+
+	t.Run("a page prints once, at its first place, and names the section it is of", func(t *testing.T) {
+		quay := Entry{Level: 1, Place: "quay.md", Title: "Quay", Markdown: "Here."}
+		again, intro := quay, quay
+		again.Level = 2
+		intro.Section, intro.Intro, intro.Place = "Again", "quay.md", ""
+		got, _ := selectPages([]Entry{quay, {Level: 1, Section: "Sights"}, again, intro, {Level: 2, Place: "mole.md", Title: "Mole", Markdown: "There."}}, nil)
+		want := []Page{
+			{Level: 1, Title: "Quay", Place: "quay.md", Markdown: "Here."},
+			{Level: 1, Title: "Quay"},
+			{Level: 2, Title: "Mole", Place: "mole.md", Markdown: "There."},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("each stranded link says who links to what", func(t *testing.T) {
+		_, got := Select(book, []string{"notes/left.md"})
+		want := []Link{{"going/night.md", "notes/left.md", "the note"}, {"routes/island.md", "notes/left.md", "the pier"}}
+		if !slices.Equal(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
 		}
 	})
 
 	t.Run("excluding a section with hash includes nested sections", func(t *testing.T) {
-		got, _ := Select(book, []string{"#Winter timetable"})
+		got, _ := selectPages(book, []string{"#Winter timetable"})
 		for _, pg := range got {
 			switch pg.Title {
 			case "Winter timetable", "Weekday winter", "Holiday sailings", "Sunday holiday":
@@ -133,7 +157,7 @@ func TestSelect(t *testing.T) {
 	})
 
 	t.Run("links into a left-out page print as plain text", func(t *testing.T) {
-		got, leftOut := Select(book, []string{"notes/left.md"})
+		got, leftOut := selectPages(book, []string{"notes/left.md"})
 		var night, island Page
 		var foundNight, foundIsland, foundLeft bool
 		for _, pg := range got {
@@ -166,7 +190,7 @@ func TestSelect(t *testing.T) {
 	})
 
 	t.Run("same named page in another folder is kept", func(t *testing.T) {
-		got, leftOut := Select(book, []string{"notes/left.md"})
+		got, leftOut := selectPages(book, []string{"notes/left.md"})
 		var night Page
 		found, foundLeft := false, false
 		for _, pg := range got {
@@ -184,7 +208,7 @@ func TestSelect(t *testing.T) {
 			t.Fatal("routes/left.md should not match excluded notes/left.md")
 		}
 		const keptLink = "[the timetable](../routes/left.md)"
-		if !contains(night.Markdown, keptLink) {
+		if !strings.Contains(night.Markdown, keptLink) {
 			t.Errorf("link to routes/left.md was not kept: %q", night.Markdown)
 		}
 		if len(leftOut) != 1 || leftOut[0] != "notes/left.md" {
@@ -198,7 +222,7 @@ func TestSelect(t *testing.T) {
 			{Level: 1, Place: "notes/left.md", Title: "Left", Markdown: "Left out."},
 			{Level: 1, Place: "notes/wide.md", Title: "Wide", Markdown: "Also left out."},
 		}
-		got, leftOut := Select(entries, []string{"notes/left.md", "notes/wide.md"})
+		got, leftOut := selectPages(entries, []string{"notes/left.md", "notes/wide.md"})
 		want := []Page{{
 			Level: 1,
 			Title: "Main",
@@ -221,7 +245,7 @@ func TestSelect(t *testing.T) {
 			{Level: 1, Place: "guide/main.md", Title: "Main", Markdown: "See [the night\ncrossing](../notes/left.md) today and [the pier](\n../notes/left.md) too.\n"},
 			{Level: 1, Place: "notes/left.md", Title: "Left", Markdown: "Left out."},
 		}
-		got, leftOut := Select(entries, []string{"notes/left.md"})
+		got, leftOut := selectPages(entries, []string{"notes/left.md"})
 		want := []Page{{
 			Level:    1,
 			Title:    "Main",
@@ -242,7 +266,7 @@ func TestSelect(t *testing.T) {
 			{Level: 1, Place: "routes.md", Title: "Routes", Markdown: "Routes page."},
 			{Level: 1, Place: "routes/index.md", Title: "Routes index", Markdown: "Index page."},
 		}
-		got, leftOut := Select(entries, []string{"routes/index.md"})
+		got, leftOut := selectPages(entries, []string{"routes/index.md"})
 		if len(got) != 2 || got[0].Markdown != "See [r](../routes) here." {
 			t.Errorf("pages: got %+v, want the link kept and routes/index.md dropped", got)
 		}
@@ -257,7 +281,7 @@ func TestSelect(t *testing.T) {
 			{Level: 1, Place: "guide/main.md", Title: "Main", Markdown: markdown},
 			{Level: 1, Place: "notes/left.md", Title: "Left", Markdown: "Left out."},
 		}
-		got, leftOut := Select(entries, []string{"notes/left.md"})
+		got, leftOut := selectPages(entries, []string{"notes/left.md"})
 		wantMarkdown := strings.Replace(markdown, "See [here](../notes/left.md).", "See here.", 1)
 		if len(got) != 1 || got[0].Markdown != wantMarkdown {
 			t.Fatalf("pages: got %+v, want markdown %q", got, wantMarkdown)
@@ -268,8 +292,8 @@ func TestSelect(t *testing.T) {
 	})
 
 	t.Run("running twice gives equal results", func(t *testing.T) {
-		pages1, left1 := Select(book, []string{"notes/left.md", "tickets/desk.md"})
-		pages2, left2 := Select(book, []string{"notes/left.md", "tickets/desk.md"})
+		pages1, left1 := selectPages(book, []string{"notes/left.md", "tickets/desk.md"})
+		pages2, left2 := selectPages(book, []string{"notes/left.md", "tickets/desk.md"})
 		if !reflect.DeepEqual(pages1, pages2) {
 			t.Errorf("pages differ between runs:\n%+v\n%+v", pages1, pages2)
 		}
@@ -279,11 +303,13 @@ func TestSelect(t *testing.T) {
 	})
 }
 
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
+// selectPages is Select with the places that kept pages link to and it left out.
+func selectPages(entries []Entry, exclude []string) ([]Page, []string) {
+	pages, stranded := Select(entries, exclude)
+	var to []string
+	for _, l := range stranded {
+		to = append(to, l.To)
 	}
-	return false
+	slices.Sort(to)
+	return pages, slices.Compact(to)
 }

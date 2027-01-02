@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -24,11 +25,19 @@ import (
 //     picked up immediately, and long-lived immutable caching for the
 //     fingerprinted assets.
 //
+// An app that has a 404.html is asked about addresses it has no file for, as
+// static hosts do (GitHub and GitLab Pages, Netlify, Cloudflare Pages): the
+// page is the answer to a browser that navigates there, with the status 404.
+// So an app can lead an address of an earlier site to its own form of it. A
+// request for anything but a page, such as a script or a picture, and an app
+// without the file get the plain 404.
+//
 // HTML pages also carry a Content-Security-Policy (webappcsp.go). apiOrigin
 // is the server's public origin, which the app calls for its API.
 func webappHandler(dir, apiOrigin string) http.Handler {
 	fs := http.FileServer(http.Dir(dir))
 	index := &webappPolicy{path: filepath.Join(dir, "index.html"), apiOrigin: apiOrigin}
+	missing := &webappPolicy{path: filepath.Join(dir, "404.html"), apiOrigin: apiOrigin}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Security headers for the app surface:
 		//   - nosniff: don't let a browser MIME-sniff a response into something
@@ -45,6 +54,19 @@ func webappHandler(dir, apiOrigin string) http.Handler {
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			if policy := index.get(); policy != "" {
 				w.Header().Set("Content-Security-Policy", policy)
+			}
+		}
+
+		if wantsPage(r) && !pathExists(dir+filepath.FromSlash(path.Clean("/"+r.URL.Path))) {
+			if page, err := os.ReadFile(missing.path); err == nil {
+				w.Header().Set("Content-Security-Policy", missing.get())
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(http.StatusNotFound)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write(page)
+				}
+				return
 			}
 		}
 
@@ -118,9 +140,20 @@ func hasContentHash(path string) bool {
 	return true
 }
 
+// wantsPage reports whether r is a browser going to an address, rather than a
+// page asking for a file.
+func wantsPage(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
 // acceptsBrotli reports whether the request's Accept-Encoding lists br.
 func acceptsBrotli(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept-Encoding"), "br")
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func fileExists(p string) bool {

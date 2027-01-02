@@ -63,7 +63,9 @@ session, no API key.
 
 A signed-in person manages their own credentials (`cmd/omni/revocation.go`):
 
-- `GET /auth/keys` lists their API keys (never the keys themselves).
+- `GET /auth/keys` lists their API keys (never the keys themselves): name, when each was
+  made, last used and expires, its `limits`, and `current` on the key the request came with.
+- `POST /auth/keys` makes one for a program ([limited keys](#limited-keys)).
 - `DELETE /auth/keys/{id}` revokes one of their own keys; another person's key
   answers 404.
 - `POST /auth/signout-everywhere` bumps their `permission_version`, ending every
@@ -71,8 +73,43 @@ A signed-in person manages their own credentials (`cmd/omni/revocation.go`):
 - `GET /oauth/grants` and `DELETE /oauth/grants/{id}` list and revoke the AI clients signed in as
   them ([OAuth for AI clients](#oauth-for-ai-clients)).
 
-Each records an audit event. Disabling an account, or revoking someone else's key,
-is an operator action through the `Users` and `ApiKeys` tables.
+Each records an audit event. Disabling an account is an operator action through the `Users`
+table, and so is revoking someone else's key, through `ApiKeys` or the page below.
+
+The server serves a page for this, `access_tokens` ([views](plugins/views.md#the-servers-own-pages)),
+which any client that reads served pages can show: a person's keys, one to be made, and their
+connected applications. An operator sees everybody's keys below their own.
+
+### Limited keys
+
+A person can give a program a key that does less than they may:
+
+```http
+POST /auth/keys
+{"name": "Reports script", "expires_in_days": 90,
+ "roles": ["wiki/wiki_reader", "search/search_user"], "groups": ["<group id>"]}
+```
+
+The answer has the key in `key`, once. `roles` are role templates, `<plugin>/<role>` as
+in `GroupRoles.template`; the key may do what one of them allows. `groups` is optional and
+holds the key to those groups and the ones beneath them; the person has to be a member there.
+A key lives 90 days unless `expires_in_days` says otherwise, 365 at most. A key made here
+always has roles; one that may do all its owner may comes from signing in or `omni apikey`.
+
+The limit is a ceiling (`ApiKeys.limits`, `auth.Limit`), never a grant. The person's own
+roles are resolved on every request as always, and the request has to be inside both, so
+the key loses what they lose and gains nothing when they are promoted. A change to a role
+template reaches the keys too. The template tag decides and not the role's name, because
+only the server writes it. Conditional permissions of a template allow a key nothing.
+
+**Where it works.** `/query`, `/subscriptions`, `/files/`, `/plugin/` and `/mcp`, where the
+permission engine decides (`Authenticator.MiddlewareFor`). Every other route answers 401:
+a limited key makes no keys, signs nobody out, signs no page and never passes the operator
+gate, whoever owns it. A delegated token minted from it carries the limit, so a plugin that
+acts for its caller is held to it as well; that token outlives a revoked key by up to an hour,
+as it does for any key.
+
+`last_used` on a key is up to ten minutes behind.
 
 ### API keys
 

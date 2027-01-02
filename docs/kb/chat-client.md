@@ -109,7 +109,10 @@ as text with `IsError` true.
 **Approval rule:** a tool's `NeedsApproval` is false only when
 the server reports it read-only (`annotations.readOnlyHint`) and
 its owner (`_meta` `omni/owner`) is `omni`, `mci` or `search`.
-An absent hint means it writes, so it needs approval.
+An absent hint means it writes, so it needs approval. An application
+whose chat is there to read one plugin's data names that plugin too,
+`NewToolSource(cfg, "wiki")`, so that the person is not asked before
+every page that is read; its writing tools still ask.
 
 ## Models
 
@@ -122,7 +125,11 @@ An absent hint means it writes, so it needs approval.
 `inputs.ChatService`, wrapping one `llmchat.Session` bound to
 `/v1`:
 
-- `SetSystem`, `SetTools`, `SetApprover`, `SetMaxSteps`,
+- `Usage(ctx)` — how full the conversation is and what it cost, from
+  the chat plugin's `chat.conversation.usage` (`Store.Usage` for any
+  conversation).
+- `SetMaxToolCalls`, `SetMaxToolResult`,
+  `SetSystem`, `SetTools`, `SetApprover`, `SetMaxSteps`,
   `SetDefaultModel` — passed to the session.
 - `ConversationID()` — empty until a conversation exists.
 - `SubscribeConversationOpened(fn)` — called with the id and
@@ -141,8 +148,8 @@ An absent hint means it writes, so it needs approval.
   one titled from the message's first line (cut to 40 runes, as
   `TitleOf` does) and publishes it; sets the
   `X-Omni-Conversation` header; delegates to the session. Image
-  attachments are uploaded through `Transport.Upload` and sent as
-  `omni-file:<file id>`. When the context is cancelled it also
+  attachments are uploaded through `Transport.Upload`, once each, and
+  sent as `omni-file:<file id>`. When the context is cancelled it also
   calls `Stop`, so pressing Stop in the Chat stops the saved
   turn.
 

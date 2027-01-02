@@ -251,8 +251,14 @@ func billingGroupOf(ctx context.Context) string {
 // were counted. A cached count above the input count is clamped to it.
 // Zero input and output prices record no spend.
 func priceCents(inputTokens, cachedInputTokens, outputTokens int, seat Seat) int {
+	usd, _ := priceUSD(inputTokens, cachedInputTokens, outputTokens, seat)
+	return int(math.Round(usd * 100))
+}
+
+// priceUSD is priceCents in dollars, not rounded, and false for a seat without a price.
+func priceUSD(inputTokens, cachedInputTokens, outputTokens int, seat Seat) (float64, bool) {
 	if seat.InputPricePerMillion <= 0 && seat.OutputPricePerMillion <= 0 {
-		return 0
+		return 0, false
 	}
 	cached := min(max(cachedInputTokens, 0), inputTokens)
 	cachedPrice := seat.CachedInputPricePerMillion
@@ -262,5 +268,5 @@ func priceCents(inputTokens, cachedInputTokens, outputTokens int, seat Seat) int
 	costUSD := (float64(inputTokens-cached)/1_000_000)*seat.InputPricePerMillion +
 		(float64(cached)/1_000_000)*cachedPrice +
 		(float64(outputTokens)/1_000_000)*seat.OutputPricePerMillion
-	return int(math.Round(costUSD * 100))
+	return costUSD, true
 }

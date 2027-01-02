@@ -55,7 +55,7 @@ func (s *gitStub) handler() http.Handler {
 		}
 		files := []file{}
 		if req.Prefix == "" {
-			files = []file{{"a.md", "v-a"}, {"docs/b.md", "v-b"}, {"img/logo.png", "v-logo"}}
+			files = []file{{"a.md", "v-a"}, {"docs/b.md", "v-b"}, {"docs/tour.ss", "v-t"}, {"img/logo.png", "v-logo"}}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"head": "head-1", "files": files})
 	})
@@ -540,7 +540,7 @@ func TestGit_ListUsesOneLsCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 2 || files[0].Path != "a.md" || files[0].Version != "v-a" || files[1].Path != "docs/b.md" {
+	if len(files) != 3 || files[0].Path != "a.md" || files[0].Version != "v-a" || files[1].Path != "docs/b.md" || files[2].Path != "docs/tour.ss" {
 		t.Errorf("files = %+v", files)
 	}
 	assets, err := src.Assets(ctx)

@@ -30,6 +30,7 @@ func TestStoresImplementWhatTheyDeclare(t *testing.T) {
 		CapDrafts:     func(s Store) bool { _, ok := As[Drafter](s, CapDrafts); return ok },
 		CapPublish:    func(s Store) bool { _, ok := As[Publisher](s, CapPublish); return ok },
 		CapDraftFiles: func(s Store) bool { _, ok := As[DraftFiles](s, CapDraftFiles); return ok },
+		CapTimes:      func(s Store) bool { _, ok := As[Times](s, CapTimes); return ok },
 		CapBlobs:      func(s Store) bool { _, ok := As[Blobs](s, CapBlobs); return ok },
 	}
 	for _, c := range []struct {

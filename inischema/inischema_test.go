@@ -386,6 +386,9 @@ func TestParseIniSchema_RealFiles(t *testing.T) {
 			"GIT_SSH_KEY":       {Label: "SSH private key", Type: ConfigString, RestartRequired: true},
 			"GIT_DRAFT_PREFIX":  {Label: "Draft prefix", Type: ConfigString, RestartRequired: true},
 			"GIT_PULL_INTERVAL": {Label: "Pull interval", Type: ConfigString, RestartRequired: true},
+
+			"GIT_COMMAND_TIMEOUT": {Label: "Time for a git command", Type: ConfigString, RestartRequired: true},
+			"GIT_CLONE_TIMEOUT":   {Label: "Time for a clone", Type: ConfigString, RestartRequired: true},
 		}},
 		{"../configs/auth-plugin.ini", []IniSchemaOption{WithRestartDefault(true)}, map[string]ConfigField{
 			"OMNI_ENDPOINT":         {Label: "Omni endpoint", Type: ConfigString, RestartRequired: true},

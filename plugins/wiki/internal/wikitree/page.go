@@ -4,7 +4,8 @@
 // matter.
 //
 // **invariant:** Slug is the forward-slash-separated relative path of a page
-// without its .md extension; it is unique within a given tree.
+// without its .md extension; it is unique within a given tree. The slug of a
+// deck of slides keeps its extension ("training/deck.ss"): see File.
 package wikitree
 
 import (
@@ -12,15 +13,23 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ricochet2200/glimmer/slidescript"
+
 	"example.com/omni-plugin-wiki/internal/frontmatter"
 )
 
-// Page is a parsed wiki markdown file.
+// Page is a parsed wiki file, markdown or a deck of slides.
 type Page struct {
 	Slug string // e.g. "setup/install"
 	Path string // e.g. "setup/install.md"
 	Meta frontmatter.Meta
-	Body []byte // content after front matter stripped
+	// Front is what stands before Body in the file, the front matter: Front and
+	// Body together are the file.
+	Front string
+	Body  []byte // content after front matter stripped
+	// Deck is the whole file of a deck, which is read from its settings on
+	// (slidescript.Parse), and nil for markdown.
+	Deck []byte
 	// Version is the content-source version token (backend.FileMeta.Version)
 	// of the file this page was parsed from. reload carries it so a later
 	// reload can reuse this page when List reports the same version, skipping
@@ -48,7 +57,8 @@ type PageNode struct {
 	// on folders that have one and on the root page. Absent on other pages.
 	Page string `json:"page,omitempty"`
 	// ShadowedPage is the path of the folder's index.md when it has _index.md
-	// too: the folder page is _index.md, and index.md is in no node.
+	// too: the folder page is _index.md, and index.md is in no node. The same
+	// goes for _index.ss, a deck, beside either.
 	ShadowedPage string `json:"shadowed_page,omitempty"`
 	// Guide is the path of the guide file ("crew.manifest") a node of the menu's first
 	// level was made from. The nodes in it are the guide's sections and pages: a section
@@ -66,12 +76,17 @@ func ParsePage(path string, raw []byte) (*Page, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Page{
-		Slug: slugOf(path),
-		Path: path,
-		Meta: meta,
-		Body: body,
-	}, nil
+	p := &Page{
+		Slug:  slugOf(path),
+		Path:  path,
+		Meta:  meta,
+		Front: string(raw[:len(raw)-len(body)]),
+		Body:  body,
+	}
+	if IsDeck(path) {
+		p.Deck = raw
+	}
+	return p, nil
 }
 
 // DisplayTitle is the page's name in a menu: its title, else its first heading, else its
@@ -80,14 +95,14 @@ func (p *Page) DisplayTitle() string {
 	if p.Meta.Title != "" {
 		return p.Meta.Title
 	}
-	if h := extractH1(p.Body); h != "" {
+	if h := p.heading(); h != "" {
 		return h
 	}
 	name := path.Base(p.Slug)
-	if dir := path.Dir(p.Slug); dir != "." && (name == "_index" || name == "index") {
+	if dir := path.Dir(p.Slug); dir != "." && isIndex(name) {
 		name = path.Base(dir)
 	}
-	return Titleize(name)
+	return Titleize(strings.TrimSuffix(name, slidescript.Extension))
 }
 
 // At is the page as the file at path has it when that file has the same bytes:

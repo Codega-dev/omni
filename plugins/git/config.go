@@ -17,6 +17,10 @@ const (
 	defaultEndpoint     = "http://localhost:8080/query"
 	defaultRepoDir      = "./.garnish-git"
 	defaultPullInterval = 5 * time.Minute
+	// Everybody else waits while a git command runs, but nobody for a clone: until it is
+	// there nothing can be asked of the repository.
+	defaultCommandTimeout = 2 * time.Minute
+	defaultCloneTimeout   = 30 * time.Minute
 )
 
 // gitConfigProd is the RPM-installed file. gitOverlayPaths are the
@@ -75,6 +79,15 @@ type Config struct {
 	SSHKey       string
 	DraftPrefix  string
 	PullInterval time.Duration
+	// CommandTimeout and CloneTimeout stop a git command that takes longer: see
+	// gitrepo.SetLimits.
+	CommandTimeout time.Duration
+	CloneTimeout   time.Duration
+	// GroupID is GIT_GROUP_ID, the first repository's group, and Repositories
+	// the others, GIT_REPOSITORIES, which RepositoriesList has as written.
+	GroupID          string
+	Repositories     []Repository
+	RepositoriesList string
 }
 
 // loadGitConfig reads the config file and applies dev defaults. A non-empty
@@ -102,28 +115,54 @@ func loadGitConfigFrom(values map[string]string) (Config, string) {
 	if repoDir == "" {
 		repoDir = defaultRepoDir
 	}
+	list := get("GIT_REPOSITORIES")
 	cfg := Config{
+		GroupID:          get("GIT_GROUP_ID"),
+		RepositoriesList: list,
+
 		Endpoint:     endpoint,
 		RepoURL:      get("GIT_REPO_URL"),
 		RepoDir:      repoDir,
 		SSHKey:       get("GIT_SSH_KEY"),
 		DraftPrefix:  get("GIT_DRAFT_PREFIX"),
 		PullInterval: defaultPullInterval,
+
+		CommandTimeout: defaultCommandTimeout,
+		CloneTimeout:   defaultCloneTimeout,
 	}
 	// A fault names one value; the others still go back as they are. The
 	// Plugins page shows them and a save writes them all to the file, so a
 	// blank here would replace a good value with an empty one.
-	if raw := get("GIT_PULL_INTERVAL"); raw != "" {
+	fault := ""
+	note := func(reason string) {
+		if fault == "" {
+			fault = reason
+		}
+	}
+	for _, s := range []struct {
+		key string
+		d   *time.Duration
+	}{{"GIT_PULL_INTERVAL", &cfg.PullInterval}, {"GIT_COMMAND_TIMEOUT", &cfg.CommandTimeout}, {"GIT_CLONE_TIMEOUT", &cfg.CloneTimeout}} {
+		raw := get(s.key)
+		if raw == "" {
+			continue
+		}
 		d, err := time.ParseDuration(raw)
 		if err != nil || d <= 0 {
-			return cfg, "GIT_PULL_INTERVAL must be a positive Go duration (e.g. 5m)"
+			note(s.key + " must be a positive Go duration (e.g. 5m)")
+			continue
 		}
-		cfg.PullInterval = d
+		*s.d = d
 	}
 	if cfg.RepoURL == "" {
-		return cfg, "GIT_REPO_URL is required"
+		note("GIT_REPO_URL is required")
 	}
-	return cfg, ""
+	repos, err := parseRepositories(list, cfg.SSHKey)
+	if err != nil {
+		note("GIT_REPOSITORIES: " + err.Error())
+	}
+	cfg.Repositories = repos
+	return cfg, fault
 }
 
 // declareConfig announces the values this plugin owns so the plugins
@@ -179,6 +218,11 @@ func declareValues(cfg Config) map[string]any {
 		"GIT_SSH_KEY":       cfg.SSHKey,
 		"GIT_DRAFT_PREFIX":  cfg.DraftPrefix,
 		"GIT_PULL_INTERVAL": cfg.PullInterval.String(),
+		"GIT_GROUP_ID":      cfg.GroupID,
+		"GIT_REPOSITORIES":  cfg.RepositoriesList,
+
+		"GIT_COMMAND_TIMEOUT": cfg.CommandTimeout.String(),
+		"GIT_CLONE_TIMEOUT":   cfg.CloneTimeout.String(),
 	}
 }
 

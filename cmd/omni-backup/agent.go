@@ -84,9 +84,12 @@ func runAgent() error {
 	backoff := &backupBackoff{}
 	// pgBackoff is the pgBackRest pass's own, so its failures never delay a dump tier.
 	pgBackoff := &backupBackoff{}
+	// auditBackoff is the audit archive's own.
+	auditBackoff := &backupBackoff{}
 	runBackupPass := func(now time.Time) {
-		testRestorePass(st, now)
-		// pgBackRest WAL checks and base backups run in the background,
+		walPassAsync(now)
+		testRestorePassAsync(st, now)
+		// pgBackRest base backups run in the background,
 		// one pass at a time, and never hold backupMu while they run: a
 		// multi-hour base backup must not delay the dump tiers, the audit
 		// archive, the path backups or a schema change's pre-migration backup.
@@ -102,10 +105,13 @@ func runAgent() error {
 		// agent, same credentials, same state file as the DB tiers —
 		// the trail's retention lifecycle rides the backup strategy
 		// instead of growing a second one.
-		if auditArchiveDue(st.LastAuditArchive, now) {
+		if auditArchiveDue(st.LastAuditArchive, now) && !b2Limit.reached(now) && auditBackoff.allowed(now) {
 			if err := archiveAuditPartitions(client, st, now); err != nil {
+				b2Limit.note(err, now)
+				auditBackoff.recordFailure(now)
 				log.Printf("audit-archive: %v", err)
 			} else {
+				auditBackoff.recordSuccess()
 				st.LastAuditArchive = now.UTC().Format(time.RFC3339)
 			}
 		}

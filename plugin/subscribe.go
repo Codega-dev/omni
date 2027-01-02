@@ -24,6 +24,11 @@ const subscriptionID = "1"
 var (
 	reconnectMin = 1 * time.Second
 	reconnectMax = 30 * time.Second
+
+	// subscriptionSettled is how long a subscription must have held for its drop to
+	// count as a first one, with the backoff at the bottom again. The server does not
+	// answer a subscribe; it refuses one at once.
+	subscriptionSettled = 5 * time.Second
 )
 
 // Event is the event envelope handlers receive. It aliases the engine's
@@ -81,6 +86,11 @@ type Subscriber struct {
 	// since your bookmark and handle it as if it had arrived. Set it
 	// through Plugin.OnReconnect to cover every subscription at once.
 	OnReconnect func(ctx context.Context)
+
+	// OnSubscribe, when set, fires as OnReconnect does and also after the first
+	// subscribe. It is for a plugin that keeps a copy of what the events tell of: an
+	// event from between its first read and the first subscribe is lost too.
+	OnSubscribe func(ctx context.Context)
 }
 
 // NewSubscriber builds a Subscriber tied to the same endpoint and
@@ -129,15 +139,23 @@ func (s *Subscriber) Run(ctx context.Context, handler EventHandler) error {
 	for ctx.Err() == nil {
 		resync := attempt > 0
 		attempt++
+		var since time.Time
 		subscribed := func() {
+			since = time.Now()
 			if resync && s.OnReconnect != nil {
 				s.OnReconnect(ctx)
+			}
+			if s.OnSubscribe != nil {
+				s.OnSubscribe(ctx)
 			}
 		}
 		if err := s.runOnce(ctx, handler, subscribed); err != nil && ctx.Err() == nil {
 			// A dropped/failed subscription must not be silent — otherwise a
 			// misconfigured event stream looks identical to "no events yet".
 			log.Printf("plugin: subscription %q dropped, re-dialing: %v", s.Field, err)
+		}
+		if !since.IsZero() && time.Since(since) >= subscriptionSettled {
+			backoff = reconnectMin
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()

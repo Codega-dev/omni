@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -50,7 +51,7 @@ var (
 	// answer does not say which pages exist.
 	errPDFNotFound = pageNotFound("wiki: page not found")
 	errPDFFailed   = errors.New("wiki: could not make the PDF")
-	errPDFExclude  = errors.New("wiki: exclude needs a guide whose page has partial: true")
+	errPDFExclude  = errors.New("wiki: exclude needs partial: true on the page, or on the page of the guide or folder")
 	errPDFEmpty    = errors.New("wiki: there is nothing to print")
 	errPDFNoGroup  = errors.New("wiki: you are in no group, so there is nowhere to keep the PDF")
 )
@@ -87,14 +88,25 @@ type pdfOutlineEntry struct {
 	Level int    `json:"level"`
 	Title string `json:"title"`
 	// Path is what wiki.pdf's exclude takes: a page's place, or '#' and a
-	// section's name.
+	// section's name. Of one page, '#' and the id of a heading.
 	Path string `json:"path"`
+}
+
+// pdfStranded is a link from a page that would print to one that exclude leaves out.
+type pdfStranded struct {
+	Path      string `json:"path"`
+	Title     string `json:"title"`
+	Text      string `json:"text"`
+	LeftOut   string `json:"left_out"`
+	LeftTitle string `json:"left_title"`
 }
 
 type pdfOutlineReply struct {
 	Title          string            `json:"title"`
 	PartialAllowed bool              `json:"partial_allowed"`
 	Entries        []pdfOutlineEntry `json:"entries"`
+	// Stranded are the links that would print as plain text without what exclude names.
+	Stranded []pdfStranded `json:"stranded"`
 }
 
 // pdfLinkTTL is how long the link to a PDF works.
@@ -175,7 +187,7 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, errPDFExclude
 	}
 	// A published page whose text has a PDF in the archive is that file.
-	if page := strings.TrimSpace(req.Path); page != "" && snap.draft == "" {
+	if page := strings.TrimSpace(req.Path); page != "" && snap.draft == "" && !partial {
 		if file, ok := s.archiveOfPage(snap.versions, page); ok {
 			return s.archiveReply(ctx, group, snap, file)
 		}
@@ -183,7 +195,15 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 
 	pages, leftOut := sel.single, []string(nil)
 	if pages == nil {
-		pages, leftOut = pdf.Select(sel.entries, excludes)
+		var stranded []pdf.Link
+		pages, stranded = pdf.Select(sel.entries, excludes)
+		for _, l := range stranded {
+			leftOut = append(leftOut, l.To)
+		}
+		slices.Sort(leftOut)
+		leftOut = slices.Compact(leftOut)
+	} else if partial {
+		pages[0].Markdown = pdf.Cut(pages[0].Markdown, excludes)
 	}
 	if len(pages) == 0 {
 		return nil, errPDFEmpty
@@ -193,7 +213,7 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	if partial {
-		doc.Stamp = "Generated " + now.UTC().Format("2006-01-02 15:04 MST")
+		doc.Stamp = pdf.CoverWordsFor(doc.Language).Generated + " " + now.UTC().Format("2006-01-02 15:04 MST")
 	}
 
 	// Without commits the finished document's own hash stands for the
@@ -268,59 +288,74 @@ func (s *server) pdf(ctx context.Context, body []byte) ([]byte, error) {
 	return s.pdfAnswer(ctx, reply)
 }
 
-// pdfOutline serves wiki.pdf.outline: what a folder or a guide prints, in
-// order.
+// pdfOutline serves wiki.pdf.outline: what a folder or a guide prints, in order, or the
+// sections of a page. A section of a guide that has a page of its own is followed by that
+// page, so that either can be left out. With exclude it also tells which links that
+// would strand, for a person to decide before printing. With rows it answers for the
+// plugin's page, which chooses what to print: see printRows.
 func (s *server) pdfOutline(ctx context.Context, body []byte) ([]byte, error) {
-	var req pdfTarget
+	var req struct {
+		pdfTarget
+		Exclude []string `json:"exclude"`
+		printAsk
+	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.Path) != "" {
-		return nil, errors.New("wiki: an outline is of a folder or a guide")
-	}
-	_, sel, err := s.pdfSelect(ctx, req)
+	_, sel, err := s.pdfSelect(ctx, req.pdfTarget)
 	if err != nil {
 		return nil, err
 	}
-	reply := pdfOutlineReply{Title: sel.title, PartialAllowed: sel.partialAllowed, Entries: []pdfOutlineEntry{}}
-	for i, e := range sel.entries {
-		if !pdfPrints(sel.entries, i) {
-			continue
+	reply := pdfOutlineReply{Title: sel.title, PartialAllowed: sel.partialAllowed, Entries: []pdfOutlineEntry{}, Stranded: []pdfStranded{}}
+	if sel.single != nil {
+		for _, h := range pdf.Sections(sel.title, sel.single[0].Markdown) {
+			reply.Entries = append(reply.Entries, pdfOutlineEntry{Level: h.Level, Title: h.Title, Path: "#" + h.ID})
 		}
-		out := pdfOutlineEntry{Level: e.Level, Title: e.Title, Path: e.Place}
-		if e.Section != "" {
-			out.Path = "#" + e.Section
-			if out.Title == "" {
-				out.Title = e.Section
-			}
+		if req.Rows {
+			return json.Marshal(printRows(reply, true, req.Exclude, req.printAsk, nil))
 		}
-		reply.Entries = append(reply.Entries, out)
+		return json.Marshal(reply)
 	}
+	titles := map[string]string{}
+	add := func(level int, title, place string) {
+		titles[place] = title
+		reply.Entries = append(reply.Entries, pdfOutlineEntry{Level: level, Title: title, Path: place})
+	}
+	for _, e := range pdf.Printed(sel.entries) {
+		switch {
+		case e.Section == "":
+			add(e.Level, e.Title, e.Place)
+		case e.Intro == "":
+			add(e.Level, cmp.Or(e.Title, e.Section), "#"+e.Section)
+		default:
+			add(e.Level, e.Title, "#"+e.Section)
+			add(e.Level+1, e.Title, e.Intro)
+		}
+	}
+	strandedBy := func(exclude []string) (out []pdfStranded) {
+		if len(exclude) == 0 {
+			return nil
+		}
+		_, stranded := pdf.Select(sel.entries, exclude)
+		for _, l := range stranded {
+			out = append(out, pdfStranded{l.From, titles[l.From], l.Text, l.To, titles[l.To]})
+		}
+		return out
+	}
+	if req.Rows {
+		return json.Marshal(printRows(reply, false, req.Exclude, req.printAsk, strandedBy))
+	}
+	reply.Stranded = append(reply.Stranded, strandedBy(req.Exclude)...)
 	return json.Marshal(reply)
-}
-
-// pdfPrints reports whether entries[i] is part of the printed document, by
-// pdf.Select's rule: a page with text, or a section with such a page under it.
-func pdfPrints(entries []pdf.Entry, i int) bool {
-	e := entries[i]
-	if e.Section == "" {
-		return strings.TrimSpace(e.Markdown) != ""
-	}
-	for _, under := range entries[i+1:] {
-		if under.Level <= e.Level {
-			break
-		}
-		if under.Section == "" && strings.TrimSpace(under.Markdown) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // pdfCallerIn reports whether the caller may put files in group, by the rule
 // git applies: a plugin or the server has checked its own user, anyone else
 // must be a member.
 func pdfCallerIn(ctx context.Context, group string) bool {
+	if g := repoGroup(ctx); g != "" {
+		return g == group
+	}
 	id, ok := plugin.IdentityFromContext(ctx)
 	if !ok {
 		return false
@@ -445,6 +480,10 @@ type pdfSelection struct {
 	single         []pdf.Page
 	entries        []pdf.Entry
 	partialAllowed bool
+
+	// deck is the text of a page target that is a deck of slides, whose page in
+	// single then has none.
+	deck string
 }
 
 // pdfSelect resolves a target against the default branch or a draft.
@@ -483,9 +522,15 @@ func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdf
 			return nil, nil, pdfFailed("read "+file, perr)
 		}
 		sel.head, sel.title = file, pdfTitle(p)
+		if err := snap.partial(ctx, sel); err != nil {
+			return nil, nil, err
+		}
 		if page != "" {
 			sel.source = "page:" + file
 			sel.single = []pdf.Page{{Level: 1, Title: sel.title, Place: file, Markdown: string(p.Body)}}
+			if p.Deck != nil {
+				sel.deck, sel.single[0].Markdown = string(p.Deck), ""
+			}
 		} else {
 			sel.source = "guide:" + file
 			err = s.pdfGuide(ctx, snap, sel, p, strings.TrimSpace(t.Lang))
@@ -511,7 +556,7 @@ func (s *server) pdfSelect(ctx context.Context, t pdfTarget) (*pdfSnapshot, *pdf
 func (s *server) pdfFolder(ctx context.Context, snap *pdfSnapshot, sel *pdfSelection, folder string) error {
 	pages := map[string]*wikitree.Page{}
 	for file := range snap.versions {
-		if !strings.HasSuffix(file, ".md") {
+		if !wikitree.IsPage(file) {
 			continue
 		}
 		p, err := snap.page(ctx, file)
@@ -525,15 +570,16 @@ func (s *server) pdfFolder(ctx context.Context, snap *pdfSnapshot, sel *pdfSelec
 	if len(sel.entries) == 0 {
 		return errPDFNotFound
 	}
+	withoutDecks(sel.entries)
 	dir := strings.TrimSuffix(folder, "/")
-	if base := path.Base(dir); base == "index" || base == "_index" {
+	if base := path.Base(dir); base == "index" || base == "_index" || base == "_index.ss" {
 		dir = path.Dir(dir)
 	}
 	sel.source = "folder:" + dir
 	// Only the folder's own page sits at level 1.
 	if own := sel.entries[0]; own.Section == "" && own.Level == 1 {
 		sel.head, sel.title = own.Place, own.Title
-		return nil
+		return snap.partial(ctx, sel)
 	}
 	name := []rune(strings.NewReplacer("-", " ", "_", " ").Replace(path.Base(dir)))
 	name[0] = unicode.ToUpper(name[0])
@@ -545,12 +591,6 @@ func (s *server) pdfFolder(ctx context.Context, snap *pdfSnapshot, sel *pdfSelec
 // folder it is in; a guide in none is read in the language asked for, else in the
 // default one. A page the guide names that does not exist is left out.
 func (s *server) pdfGuide(ctx context.Context, snap *pdfSnapshot, sel *pdfSelection, g *wikitree.Page, lang string) error {
-	raw, err := snap.read(ctx, sel.head)
-	if err != nil {
-		return pdfFailed("read "+sel.head, err)
-	}
-	sel.partialAllowed, _ = pdfFrontMatter(raw)
-
 	root, pathLang := s.languageFolder(sel.head)
 	if langs := languagesOf(s.scope); root == "" && len(langs.Codes) > 0 {
 		code := langs.Codes[0]
@@ -585,7 +625,7 @@ func (s *server) pdfGuideFile(ctx context.Context, snap *pdfSnapshot, sel *pdfSe
 	}
 	var all []string
 	for f := range snap.versions {
-		if strings.HasSuffix(f, ".md") {
+		if wikitree.IsPage(f) {
 			all = append(all, f)
 		}
 	}
@@ -609,12 +649,10 @@ func (s *server) pdfGuideFile(ctx context.Context, snap *pdfSnapshot, sel *pdfSe
 		if err != nil {
 			return pdfFailed("read "+own, err)
 		}
-		raw, err := snap.read(ctx, own)
-		if err != nil {
-			return pdfFailed("read "+own, err)
-		}
 		sel.head, sel.title = own, p.DisplayTitle()
-		sel.partialAllowed, _ = pdfFrontMatter(raw)
+		if err := snap.partial(ctx, sel); err != nil {
+			return err
+		}
 		sel.entries = slices.Insert(sel.entries, 0, pdf.Entry{Level: 1, Place: placeFrom(g.root, own)})
 	} else {
 		at := func(f string) *wikitree.Page {
@@ -627,6 +665,16 @@ func (s *server) pdfGuideFile(ctx context.Context, snap *pdfSnapshot, sel *pdfSe
 		sel.title = guideTitle(l, file, all, at, read)
 	}
 	return snap.fill(ctx, sel)
+}
+
+// partial reads from the document's own page whether a print may leave parts out.
+func (sn *pdfSnapshot) partial(ctx context.Context, sel *pdfSelection) error {
+	raw, err := sn.read(ctx, sel.head)
+	if err != nil {
+		return pdfFailed("read "+sel.head, err)
+	}
+	sel.partialAllowed, _ = pdfFrontMatter(raw)
+	return nil
 }
 
 // placeFrom is file as a path relative to the folder root.
@@ -657,6 +705,7 @@ func (snap *pdfSnapshot) fill(ctx context.Context, sel *pdfSelection) error {
 		}
 		e.Title, e.Markdown = pdfTitle(p), string(p.Body)
 	}
+	withoutDecks(sel.entries)
 	return nil
 }
 
@@ -680,6 +729,9 @@ func languagesOf(sc sign.Scope) validate.Languages {
 // pdfTitle is a page's front-matter title, else its first heading, else its
 // file name.
 func pdfTitle(p *wikitree.Page) string {
+	if p.Deck != nil {
+		return p.DisplayTitle()
+	}
 	if t := strings.TrimSpace(p.Meta.Title); t != "" {
 		return t
 	}
@@ -723,6 +775,7 @@ func (s *server) pdfDocument(ctx context.Context, snap *pdfSnapshot, sel *pdfSel
 		Brand:    brand,
 		Draft:    snap.draft != "",
 		Pages:    pages,
+		Deck:     sel.deck,
 	}
 	if sel.head == "" {
 		return doc, nil
@@ -735,12 +788,13 @@ func (s *server) pdfDocument(ctx context.Context, snap *pdfSnapshot, sel *pdfSel
 	if err != nil {
 		return doc, pdfFailed("read "+sel.head, err)
 	}
+	words := pdf.CoverWordsFor(language)
 	doc.Description = p.Meta.Description
 	if _, footer := pdfFrontMatter(raw); footer != "" {
 		doc.Brand.Confidential = footer
 	}
 	if p.Meta.Version != "" {
-		doc.Facts = append(doc.Facts, pdf.Fact{Label: "Version", Value: p.Meta.Version})
+		doc.Facts = append(doc.Facts, pdf.Fact{Label: words.Version, Value: p.Meta.Version})
 	}
 	if !doc.Draft {
 		signed, err := pdfSignatures(raw)
@@ -748,12 +802,12 @@ func (s *server) pdfDocument(ctx context.Context, snap *pdfSnapshot, sel *pdfSel
 			return doc, pdfFailed("signatures of "+sel.head, err)
 		}
 		if latest := latestSignature(signed); latest != "" {
-			doc.Facts = append(doc.Facts, pdf.Fact{Label: "Approved", Value: latest})
+			doc.Facts = append(doc.Facts, pdf.Fact{Label: words.Approved, Value: latest})
 			doc.Year, _ = strconv.Atoi(latest[:min(4, len(latest))])
 		}
 	}
 	if p.Meta.Owner != "" {
-		doc.Facts = append(doc.Facts, pdf.Fact{Label: "Owner", Value: p.Meta.Owner})
+		doc.Facts = append(doc.Facts, pdf.Fact{Label: words.Owner, Value: p.Meta.Owner})
 	}
 	return doc, nil
 }
@@ -776,7 +830,9 @@ func (s *server) pdfFill(ctx context.Context, snap *pdfSnapshot, sel *pdfSelecti
 			}
 		}
 	}
-	doc.Images = pdfPictures(ctx, snap, sel.root, doc.Pages)
+	if doc.Images = pdfPictures(ctx, snap, sel.root, doc.Pages); doc.Deck != "" {
+		doc.Images = deckPictures(ctx, snap, sel.head, doc.Deck)
+	}
 	if doc.Year != 0 {
 		return nil
 	}

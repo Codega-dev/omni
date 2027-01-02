@@ -128,6 +128,13 @@ routes/night.md
 			wantEntries: []pdf.Entry{{Level: 1, Place: "docking-pt-BR.md"}},
 		},
 		{
+			name:        "decks, one in the language",
+			src:         "tour.ss\nTalks/dock.SS\n",
+			lang:        "de",
+			files:       []string{"tour.ss", "talks/dock-de.ss"},
+			wantEntries: []pdf.Entry{{Level: 1, Place: "tour.ss"}, {Level: 1, Place: "talks/dock-de.ss"}},
+		},
+		{
 			name:         "not_markdown and not_found skip with line",
 			src:          "timetable.txt\nmissing.md\n",
 			wantResolved: []string{"1:not_markdown:timetable.txt", "2:not_found:missing.md"},

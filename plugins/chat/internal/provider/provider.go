@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Message is one transcript row in the OpenAI shape. Assistant rows carry
@@ -207,33 +208,58 @@ func (o *openai) Chat(ctx context.Context, model string, messages []Message, too
 		return Result{}, fmt.Errorf("chat: marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/chat/completions", bytes.NewReader(reqBody))
+	resp, err := Send(ctx, o.http, o.cfg, reqBody, sessionID)
 	if err != nil {
-		return Result{}, fmt.Errorf("chat: build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if o.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+o.cfg.APIKey)
-	}
-	if o.cfg.UserAgent != "" {
-		req.Header.Set("User-Agent", o.cfg.UserAgent)
-	}
-	if o.cfg.SessionHeader != "" && sessionID != "" {
-		req.Header.Set(o.cfg.SessionHeader, sessionID)
-	}
-
-	resp, err := o.http.Do(req)
-	if err != nil {
-		return Result{}, fmt.Errorf("chat: model request: %w", err)
+		return Result{}, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
-		return Result{}, fmt.Errorf("chat: model endpoint %s: %s", resp.Status, strings.TrimSpace(string(raw)))
-	}
-
 	return readStream(resp.Body, onUpdate)
+}
+
+// Send posts body, a completion request, to the server of cfg and returns the answer that
+// begins to stream; the caller closes it. A server that is busy is asked again a few times,
+// as retryWait says. The error of any other refusal, or of the last attempt, carries the
+// status and the start of what the server said.
+func Send(ctx context.Context, client *http.Client, cfg Config, body []byte, sessionID string) (*http.Response, error) {
+	address := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/") + "/chat/completions"
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("chat: build request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if cfg.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+		}
+		if cfg.UserAgent != "" {
+			req.Header.Set("User-Agent", cfg.UserAgent)
+		}
+		if cfg.SessionHeader != "" && sessionID != "" {
+			req.Header.Set(cfg.SessionHeader, sessionID)
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("chat: model request: %w", err)
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+			return resp, nil
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
+		resp.Body.Close()
+		refused := fmt.Errorf("chat: model endpoint %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		if !busy(resp.StatusCode) {
+			return nil, refused
+		}
+		wait, again := retryWait(attempt, resp.Header.Get("Retry-After"), time.Now())
+		if end, ends := ctx.Deadline(); !again || ends && time.Until(end) <= wait {
+			return nil, refused
+		}
+		if err := sleep(ctx, wait); err != nil {
+			return nil, fmt.Errorf("chat: model request: %w", err)
+		}
+	}
 }
 
 // wireMessages renders messages in the OpenAI shape. Content is never

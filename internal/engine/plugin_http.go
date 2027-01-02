@@ -43,7 +43,9 @@ type PluginHTTPHandler struct {
 	// Long LLM-backed handlers outlive the 30s default — review.ask runs a
 	// multi-round tool loop over the row, its shots, and its contract —
 	// so they name a longer budget here instead of 504ing mid-thought.
-	// Handlers absent from the map wait Timeout.
+	// Handlers absent from the map wait Timeout. Set it before the first
+	// call: every call reads it without a lock, so a later write can crash
+	// the server. A budget known only at call time goes to CallWithin.
 	Timeouts map[string]time.Duration
 	// EnrichIdentity, when set, fills the email / group_ids fields of
 	// the identity the server vouches for. It receives the base
@@ -70,6 +72,10 @@ type PluginHTTPHandler struct {
 	// plugin's "auth." resolution trusts its body, so a client must not
 	// reach it). A matching name answers 404, as if no such handler existed.
 	ServerOnlyPrefixes []string
+
+	// Own are the handlers of the server itself, by their whole name, which
+	// begins with OwnPrefix. A client calls them as it calls a plugin's.
+	Own map[string]OwnHandler
 
 	// Authorize, when non-nil, gates handler invocation: the proxy calls it
 	// as Authorize(ctx, "invoke", "handler:<name>") before relaying, for
@@ -222,6 +228,15 @@ func (h *PluginHTTPHandler) Call(ctx context.Context, handler string, body []byt
 	return h.call(ctx, handler, body, nil)
 }
 
+// CallWithin is Call with a round-trip budget for this one call. A budget
+// the Timeouts map names for handler still wins.
+func (h *PluginHTTPHandler) CallWithin(ctx context.Context, handler string, body []byte, budget time.Duration) ([]byte, error) {
+	if d, ok := h.Timeouts[handler]; ok && d > 0 {
+		budget = d
+	}
+	return h.callWithin(ctx, handler, body, nil, budget)
+}
+
 // call is Call, plus the redemption of the proof the request carried (nil for
 // none). The proof is used up after the caller's right to the handler is
 // known and before the plugin sees anything, so a refused or unroutable call
@@ -230,8 +245,16 @@ func (h *PluginHTTPHandler) Call(ctx context.Context, handler string, body []byt
 // **invariant:** with a redeem the call reaches the plugin only if it
 // succeeded; a refused proof never continues as a call without one.
 func (h *PluginHTTPHandler) call(ctx context.Context, handler string, body []byte, redeem redeemFunc) ([]byte, error) {
+	return h.callWithin(ctx, handler, body, redeem, h.timeoutFor(handler))
+}
+
+// callWithin is call with the round-trip budget given.
+func (h *PluginHTTPHandler) callWithin(ctx context.Context, handler string, body []byte, redeem redeemFunc, budget time.Duration) ([]byte, error) {
 	if h.serverOnly(handler) {
 		return nil, ErrServerOnly
+	}
+	if isOwn(handler) {
+		return h.callOwn(ctx, handler, body, redeem != nil)
 	}
 	if h.Authorize != nil {
 		if err := h.Authorize(ctx, "invoke", "handler:"+strings.ToLower(handler)); err != nil {
@@ -255,7 +278,7 @@ func (h *PluginHTTPHandler) call(ctx context.Context, handler string, body []byt
 			return h.Delegate(mctx, u, pluginIdentity)
 		})
 	}
-	cctx, cancel := context.WithTimeout(ctx, h.timeoutFor(handler))
+	cctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	identity := h.identityFor(ctx)
 	// Set last and unconditionally, so nothing upstream can supply them.
@@ -304,7 +327,7 @@ func (h *PluginHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	result, err := h.call(r.Context(), handler, body, h.redeemer(r))
+	result, err := h.call(WithAuditRequest(r.Context(), r.RemoteAddr, "plugin"), handler, body, h.redeemer(r))
 	var proofErr *SigningProofError
 	switch {
 	case errors.As(err, &proofErr):

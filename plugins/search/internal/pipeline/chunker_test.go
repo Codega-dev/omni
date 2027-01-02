@@ -143,7 +143,7 @@ func TestChunkify_SlugsHeadingsAndKeepsProvenance(t *testing.T) {
 		Content: "body", StartLine: 3, EndLine: 4, Kind: "heading",
 	}}
 	c := Chunkify(secs, "", "")[0]
-	if c.SectionAnchor != Slug("The Elevation Ladder") {
+	if c.SectionAnchor != "the-elevation-ladder" {
 		t.Errorf("anchor = %q", c.SectionAnchor)
 	}
 	if c.SectionLevel != 2 || c.SectionTitle != "The Elevation Ladder" {

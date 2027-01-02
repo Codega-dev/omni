@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestSubscriber_DeadServerIsDetected(t *testing.T) {
 // must fire, with the field name, on each one after.
 func TestPlugin_OnReconnectFiresOnEveryResubscribeButTheFirst(t *testing.T) {
 	shrinkSDKLiveness(t)
-	var connections, catchUps, catchUpsDuringFirst atomic.Int32
+	var connections, subscribes, catchUps, catchUpsDuringFirst atomic.Int32
 	catchUpsDuringFirst.Store(-1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
@@ -89,6 +90,7 @@ func TestPlugin_OnReconnectFiresOnEveryResubscribeButTheFirst(t *testing.T) {
 	s.Field = "ticketsEvents"
 	var gotField atomic.Value
 	s.OnReconnect = func(context.Context) { catchUps.Add(1); gotField.Store(s.Field) }
+	s.OnSubscribe = func(context.Context) { subscribes.Add(1) }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
@@ -114,6 +116,9 @@ func TestPlugin_OnReconnectFiresOnEveryResubscribeButTheFirst(t *testing.T) {
 	// keepalive would race the restore under -race.
 	cancel()
 	<-runDone
+	if s, c := subscribes.Load(), catchUps.Load(); s != c+1 {
+		t.Errorf("OnSubscribe fired %d times and OnReconnect %d; want one more, for the first connection", s, c)
+	}
 }
 
 // TestPlugin_OnReconnectReachesEverySubscriber: the plugin-level hook is
@@ -127,6 +132,7 @@ func TestPlugin_OnReconnectReachesEverySubscriber(t *testing.T) {
 	p.OnEventTypes([]string{"git.changed"}, func(context.Context, Event) error { return nil })
 	var fields []string
 	p.OnReconnect(func(_ context.Context, field string) { fields = append(fields, field) })
+	p.OnSubscribe(func(_ context.Context, field string) { fields = append(fields, "every "+field) })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Run installs the hooks, then returns at once.
@@ -136,8 +142,9 @@ func TestPlugin_OnReconnectReachesEverySubscriber(t *testing.T) {
 			t.Fatalf("subscriber %q has no reconnect hook", rh.subscriber.Field)
 		}
 		rh.subscriber.OnReconnect(context.Background())
+		rh.subscriber.OnSubscribe(context.Background())
 	}
-	if len(fields) != 2 || fields[0] != "ticketsEvents" || fields[1] != "events" {
-		t.Errorf("hook saw fields %v, want [ticketsEvents events]", fields)
+	if got := strings.Join(fields, ", "); got != "ticketsEvents, every ticketsEvents, events, every events" {
+		t.Errorf("the hooks saw %s", got)
 	}
 }

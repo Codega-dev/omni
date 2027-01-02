@@ -116,12 +116,16 @@ is the bytes the handler returned.
 | `p.Query / p.Mutate(ctx, q, vars, &out)` | Typed-decoded GraphQL query / mutation |
 | `p.Client.HTTPClient(timeout)` | An `http.Client` for hand-built requests to omni, such as calls to another plugin, that keeps up with the plugin's key |
 | `p.Publish(ctx, type, payload)` | Emit an ephemeral event (no table, no row) |
+| `p.PublishTo(ctx, groupID, type, payload)` | The same on a `scoped` channel, for one group |
+| `p.Client.CallerMayInvoke(ctx, handler, groupID)` | Whether the caller holds the grant to invoke `handler` for that group |
 | `p.Dedup.Seen(ev)` | Idempotency guard — first line of every side-effecting event handler |
 | `p.Run(ctx)` | Connect everything; block until ctx is done |
+| `ask.New(p.Client)`, `ask.JSON` (`plugin/ask`) | One question to the operator's model through the chat plugin, as the caller (under `plugin.AsCaller`): their `chat_user`, their quota. Streams, so it may take longer than one call's budget; asks again when the model is busy or its JSON is none |
 
 `p.Run` blocks until the context is cancelled, running every registered subscriber
 and the reverse-RPC handler connection in their own goroutines, each reconnecting on
-drop with exponential backoff (**1s → 30s** cap). It returns early only on a
+drop with exponential backoff (**1s → 30s** cap, from 1s again after a connection that
+held). It returns early only on a
 programmer error (an empty handler name, a nil handler, a missing field) — transient
 network failures never bubble out, they stay inside the reconnect loop.
 
@@ -398,8 +402,38 @@ p.Tool("notes.add", "Add a note for the caller.", schema, func(ctx context.Conte
   [Calling another plugin](#calling-another-plugin)), which carries the caller token under
   `AsCaller` and the plugin's key otherwise. `p.Client.Bearer(ctx)` returns that token for a
   request sent some other way.
+- **Work done later.** A caller token is gone when its request is. A plugin that does
+  something later for the person who ordered it (publish at nine tomorrow) asks again at that
+  time, with its own key: `canPerform(resource: "handler:<name>", action: "invoke", user: $id)`.
+  Only the plugin that serves the handler may name another user; everyone else is refused,
+  whatever the answer. A disabled or deleted account may do nothing, and a grant taken away
+  counts at once.
 - **Tests.** `plugin.WithCallerToken(ctx, token)` fabricates the envelope's token for a
   handler under test, as `plugin.WithIdentity` does for the identity.
+
+### One plugin, several groups
+
+omni lets a call through to a handler when the caller holds its `invoke` grant in any group. For
+a plugin with one subject that is the whole question. A plugin that keeps something of its own
+for each of several groups (a repository, a mailbox) has to ask one more: may this person do
+this *here*?
+
+```go
+if ok, err := p.Client.CallerMayInvoke(ctx, "docs.read", repo.GroupID); err != nil {
+    return nil, err
+} else if !ok {
+    return nil, plugin.Refusef(plugin.CodeNotFound, "there is no repository %q", name)
+}
+```
+
+- The operator enables the module for each of the groups, and the templates of `roles.txt` do the
+  rest: a role held in a group above reaches all of them, one held in a neighbour none.
+- The question goes to omni's permission engine as the caller, so the plugin decides nothing
+  itself. Ask it in one place that every handler passes, before the request's subject is touched.
+- Answer a refusal as you answer a name that does not exist, or the refusal tells that it does.
+- Events go out with `p.PublishTo` on a channel declared `access scoped`.
+
+The wiki plugin's repositories are the worked example ([wiki](plugins/wiki/wiki.md)).
 
 ### Calling another plugin
 
@@ -503,6 +537,11 @@ nil filter subscribes to everything on that field. The subscriber reconnects
 automatically on drop with the same 1s→30s backoff; the handler never sees the
 reconnect.
 
+An event is delivered once, to who is listening. `p.OnReconnect(fn)` runs after every
+re-subscribe, to catch up on what was missed; `p.OnSubscribe(fn)` runs after the first
+one too, for a plugin that keeps a copy of what its events tell of and read it before it
+listened.
+
 A plugin can also **emit** ephemeral events with `p.Publish(ctx, type, payload)` — a
 signal with no table and no row, delivered to subscribers of
 `events(types: [...])`. It is the symmetric inverse of `OnEvent`: relay a signal
@@ -595,7 +634,9 @@ given, `template` set to `<plugin>/<name>`) with its `RolePermissions`.
 Re-enabling syncs the rows to the current template (adds and removes
 rules; never touches memberships). `invoke handler.*` in a template
 expands to the plugin's announced handlers at instantiation and on
-re-sync. Membership in those roles is then ordinary `Memberships` rows.
+re-sync, all but the plugin's configuration (`<name>.config.describe` and
+`<name>.config.set`) and its log (`<name>.logs.read`): those are shared by every
+group the plugin serves, so only a template that names the handlers grants them. Membership in those roles is then ordinary `Memberships` rows.
 
 ---
 
@@ -808,7 +849,8 @@ the identical shape an external repo uses.
   that reasons about handlers assumes that prefix: `roles.txt`
   wildcards (`invoke git.*`) expand against announced names, and the
   `<name>.views.describe` convention finds the view handler by name.
-  Nothing in the server enforces the prefix — a misnamed handler
+  Nothing in the server enforces the prefix, except that it refuses `omni.`,
+  [its own](plugins/views.md#the-servers-own-pages) — a misnamed handler
   registers and serves fine, then silently misses its role grants —
   so `mci plugin check` verifies it instead.
 - **The server stays dumb.** A plugin owns its domain's semantics; the

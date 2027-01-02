@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -144,6 +143,9 @@ func (r *Repo) blobSizesLocked(ids []string) (map[string]blobInfo, error) {
 			if m := notOurRef.FindStringSubmatch(err.Error()); m != nil {
 				return nil, fmt.Errorf("gitrepo: unknown version %q", m[1])
 			}
+			if errors.Is(err, errTooLong) {
+				return nil, fmt.Errorf("gitrepo: fetch %d blobs: %w", len(missing), err)
+			}
 			log.Printf("git plugin: fetching %d blobs at once, falling back to one by one: %v", len(missing), err)
 		}
 		// Lazy fetching on, for whatever the fetch did not bring.
@@ -171,10 +173,12 @@ var notOurRef = regexp.MustCompile(`not our ref ([0-9a-f]{40})`)
 //
 // **On error:** nothing is promised to have arrived.
 func fetchObjects(dir string, ids []string) error {
-	_, err := runInput(dir, idLines(ids),
-		"-c", "fetch.negotiationAlgorithm=noop", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
-		"fetch", "origin", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--stdin")
-	return err
+	return keepNoParts(dir, func() error {
+		_, err := runInput(dir, idLines(ids),
+			"-c", "fetch.negotiationAlgorithm=noop", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+			"fetch", "origin", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--stdin")
+		return err
+	})
 }
 
 // checkBlobs runs `git cat-file --batch-check` over ids. With lazy false, an
@@ -186,8 +190,8 @@ func fetchObjects(dir string, ids []string) error {
 // **Ensures:** on success there is one entry per id.
 // **On error:** git failed, or (lazy) an object is unknown.
 func checkBlobs(dir string, ids []string, lazy bool) (map[string]blobInfo, error) {
-	full := append(sshConfig(), "-C", dir, "cat-file", "--batch-check")
-	cmd := exec.Command("git", full...)
+	full := []string{"-C", dir, "cat-file", "--batch-check"}
+	cmd := gitCommand(commandLimit, full...)
 	cmd.Stdin = strings.NewReader(idLines(ids))
 	if !lazy {
 		cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
@@ -224,6 +228,9 @@ func checkBlobs(dir string, ids []string, lazy bool) (map[string]blobInfo, error
 		_ = cmd.Process.Kill()
 	}
 	err = cmd.Wait()
+	if errors.Is(err, errTooLong) {
+		return nil, fmt.Errorf("gitrepo: cat-file: %w", err)
+	}
 	if short {
 		if lazy {
 			return nil, fmt.Errorf("gitrepo: unknown version %q", ids[len(info)])
@@ -243,7 +250,7 @@ func idLines(ids []string) string { return strings.Join(ids, "\n") + "\n" }
 //
 // **On error:** the error carries git's stderr.
 func runInput(dir, stdin string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append(append(sshConfig(), "-C", dir), args...)...)
+	cmd := gitCommand(commandLimit, append([]string{"-C", dir}, args...)...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out

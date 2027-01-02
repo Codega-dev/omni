@@ -26,6 +26,22 @@ func WithAcceptedAudience(ctx context.Context, resource string) context.Context 
 	return context.WithValue(ctx, audienceKey{}, resource)
 }
 
+// errLimited is returned when a limited credential is presented to an endpoint
+// that does not hold its callers to a limit.
+var errLimited = errors.New("auth: this key is limited and not valid for this endpoint")
+
+// limitedKey marks a request context whose endpoint admits a limited credential.
+type limitedKey struct{}
+
+func withLimited(ctx context.Context) context.Context {
+	return context.WithValue(ctx, limitedKey{}, true)
+}
+
+func admitsLimited(ctx context.Context) bool {
+	ok, _ := ctx.Value(limitedKey{}).(bool)
+	return ok
+}
+
 // acceptedAudience reads the audience WithAcceptedAudience stored, or "".
 func acceptedAudience(ctx context.Context) string {
 	a, _ := ctx.Value(audienceKey{}).(string)
@@ -76,6 +92,9 @@ func (a *Authenticator) SetBoundLookup(fn BoundLookup) {
 //
 // **invariant:** a JWT with an audience passes only where the request context
 // accepts exactly that audience; Middleware accepts none.
+// **invariant:** a limited credential (User.Limit) gets 401: an endpoint that
+// decides by who the caller is, and not through the permission engine, would not
+// hold them to the limit. MiddlewareFor is for the endpoints that do.
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return a.middleware("", next)
 }
@@ -84,9 +103,15 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 // resource: it additionally admits a JWT whose audience is exactly resource,
 // and carries that acceptance in the request context so a second
 // authentication further in (the MCP schema gate) agrees. An empty resource
-// behaves as Middleware.
+// admits no such JWT. It also admits a limited credential, so what the endpoint
+// lets a caller do has to be decided by the permission engine.
 func (a *Authenticator) MiddlewareFor(resource string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler { return a.middleware(resource, next) }
+	return func(next http.Handler) http.Handler {
+		inner := a.middleware(resource, next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			inner.ServeHTTP(w, r.WithContext(withLimited(r.Context())))
+		})
+	}
 }
 
 // MiddlewareOnly admits only a JWT whose audience is exactly resource and
@@ -138,6 +163,14 @@ func (a *Authenticator) middleware(resource string, next http.Handler) http.Hand
 
 // authenticate verifies a credential and returns its user.
 func (a *Authenticator) authenticate(ctx context.Context, token string) (User, error) {
+	user, err := a.verify(ctx, token)
+	if err == nil && user.Limit != nil && !admitsLimited(ctx) {
+		return User{}, errLimited
+	}
+	return user, err
+}
+
+func (a *Authenticator) verify(ctx context.Context, token string) (User, error) {
 	if strings.Count(token, ".") == 2 {
 		user, err := a.issuer.Verify(token)
 		if err != nil {
@@ -181,9 +214,10 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (User, e
 // audience and that the bound lookup resolved to a group is admitted: an API
 // key, an audience-less session, a delegated token or a token for any other
 // audience is refused, so a connection can never outrun the endpoint that
-// mounted it. Without an accepted audience it is Authenticate unchanged.
+// mounted it. Without an accepted audience it is Authenticate, except that it
+// admits a limited credential: what may be subscribed to is a grant like any other.
 func (a *Authenticator) AuthenticateConnection(ctx context.Context, token string) (User, error) {
-	user, err := a.authenticate(ctx, token)
+	user, err := a.authenticate(withLimited(ctx), token)
 	if err != nil {
 		return user, err
 	}

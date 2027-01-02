@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"example.com/omni-plugin-wiki/internal/images"
+	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
 )
 
@@ -133,7 +134,7 @@ func (s *server) imageSave(ctx context.Context, body []byte) ([]byte, error) {
 }
 
 // imageRead answers a short link to a page image, from the default branch or a
-// draft. The page's file path is its slug plus ".md", so no page lookup is
+// draft. The page's file path is known from its slug (wikitree.File), so no page lookup is
 // needed and a page that exists only in a draft can still resolve its images.
 //
 // The request names the page (slug), the markdown reference the page uses
@@ -172,7 +173,7 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 	if s.files == nil {
 		return nil, errors.New("wiki: images require file storage")
 	}
-	repoPath, err := images.ResolveRef(req.Slug+".md", req.Ref)
+	repoPath, err := images.ResolveRef(wikitree.File(req.Slug), req.Ref)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: image %s: %w", req.Ref, err)
 	}
@@ -204,11 +205,15 @@ func (s *server) imageRead(ctx context.Context, body []byte) ([]byte, error) {
 }
 
 // callerReadGroup chooses the group an image export or upload lands in: the
+// repository's when it has one (repoGroup), else the
 // caller's billing group when it has one, else the smallest of its groups, so
 // that a group's bytes stay in the group and repeated reads reuse the same row. The
 // server's group resolver hands a plugin caller every group, so the handler
 // derives the group from the user's identity itself.
 func callerReadGroup(ctx context.Context) (string, error) {
+	if g := repoGroup(ctx); g != "" {
+		return g, nil
+	}
 	id, _ := plugin.IdentityFromContext(ctx)
 	if g := strings.TrimSpace(id.BillingGroupID); g != "" {
 		return g, nil
@@ -243,6 +248,9 @@ func imageAnswer(draft, path, ref string, written bool) ([]byte, error) {
 // server's group resolver gives a plugin caller every group, so the handler
 // checks the user's memberships itself rather than trusting the query scope.
 func callerOwnsGroup(ctx context.Context, groupID string) bool {
+	if g := repoGroup(ctx); g != "" {
+		return g == groupID
+	}
 	id, ok := plugin.IdentityFromContext(ctx)
 	if !ok {
 		return false

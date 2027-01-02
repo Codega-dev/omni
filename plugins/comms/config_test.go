@@ -188,9 +188,9 @@ func TestDeclareConfig_RegistersConfigHandlers(t *testing.T) {
 	if err := p.Run(ctx); err != context.Canceled {
 		t.Fatalf("Run with cancelled context = %v, want context.Canceled", err)
 	}
-	// comms.send plus the two conventional config handlers.
-	if n := p.HandlerCount(); n != 3 {
-		t.Errorf("HandlerCount = %d, want 3 (comms.send + config describe/set)", n)
+	// comms.send plus the conventional handlers for the configuration and the log.
+	if n := p.HandlerCount(); n != 4 {
+		t.Errorf("HandlerCount = %d, want 4 (comms.send, config describe/set, logs.read)", n)
 	}
 }
 

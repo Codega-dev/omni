@@ -18,7 +18,14 @@ type langWords struct {
 	SigTitle         string
 	SigMeaning       string
 	SigDate          string
+	Cover            CoverWords
 }
+
+// CoverWords are the labels of the facts a cover may have, in one language.
+type CoverWords struct{ Version, Approved, Owner, Generated string }
+
+// CoverWordsFor is the labels for a language tag, as Document.Language is read.
+func CoverWordsFor(lang string) CoverWords { return wordsFor(lang).Cover }
 
 // wordsFor is the table for a language tag such as "de" or "de-AT".
 func wordsFor(lang string) langWords {
@@ -36,6 +43,7 @@ func wordsFor(lang string) langWords {
 			SigTitle:         "Titel",
 			SigMeaning:       "Bedeutung",
 			SigDate:          "Datum",
+			Cover:            CoverWords{Version: "Version", Approved: "Freigegeben", Owner: "Verantwortlich", Generated: "Erstellt"},
 		}
 	case "fr":
 		return langWords{
@@ -49,6 +57,7 @@ func wordsFor(lang string) langWords {
 			SigTitle:         "Titre",
 			SigMeaning:       "Sens",
 			SigDate:          "Date",
+			Cover:            CoverWords{Version: "Version", Approved: "Approuvé", Owner: "Responsable", Generated: "Généré"},
 		}
 	case "es":
 		return langWords{
@@ -62,6 +71,7 @@ func wordsFor(lang string) langWords {
 			SigTitle:         "Cargo",
 			SigMeaning:       "Significado",
 			SigDate:          "Fecha",
+			Cover:            CoverWords{Version: "Versión", Approved: "Aprobado", Owner: "Responsable", Generated: "Generado"},
 		}
 	case "it":
 		return langWords{
@@ -75,6 +85,7 @@ func wordsFor(lang string) langWords {
 			SigTitle:         "Titolo",
 			SigMeaning:       "Significato",
 			SigDate:          "Data",
+			Cover:            CoverWords{Version: "Versione", Approved: "Approvato", Owner: "Responsabile", Generated: "Generato"},
 		}
 	case "pt":
 		return langWords{
@@ -88,6 +99,7 @@ func wordsFor(lang string) langWords {
 			SigTitle:         "Cargo",
 			SigMeaning:       "Significado",
 			SigDate:          "Data",
+			Cover:            CoverWords{Version: "Versão", Approved: "Aprovado", Owner: "Responsável", Generated: "Gerado"},
 		}
 	default: // en
 		return langWords{
@@ -101,6 +113,7 @@ func wordsFor(lang string) langWords {
 			SigTitle:         "Title",
 			SigMeaning:       "Meaning",
 			SigDate:          "Date",
+			Cover:            CoverWords{Version: "Version", Approved: "Approved", Owner: "Owner", Generated: "Generated"},
 		}
 	}
 }

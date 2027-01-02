@@ -19,16 +19,18 @@ import (
 	"example.com/omni-plugin-wiki/internal/backend"
 	"example.com/omni-plugin-wiki/internal/brand"
 	"example.com/omni-plugin-wiki/internal/frontmatter"
+	"example.com/omni-plugin-wiki/internal/images"
 	"example.com/omni-plugin-wiki/internal/pdf"
 	"example.com/omni-plugin-wiki/internal/sign"
 	"example.com/omni-plugin-wiki/internal/validate"
 	"example.com/omni-plugin-wiki/internal/wikitree"
 	"example.com/omni/plugin"
+	"example.com/omni/plugin/ask"
 )
 
 // server holds the shared state that the wiki plugin handlers operate on.
 //
-// **invariant:** pages is replaced whole, under mu, and never changed after; hashes mirrors the search index — slug → sha256(Body) as last
+// **invariant:** pages is replaced whole, under mu, and never changed after; hashes mirrors the search index — slug → sha256 of what is indexed as last
 // successfully written to the search plugin — so a reload retries any index
 // or delete that failed (syncSearch un-records failures under mu).
 // **invariant:** anything beyond reading is reached through the capability
@@ -37,6 +39,10 @@ import (
 // them together. Saves are validated whenever val is set, so on the git
 // backend no save skips validation.
 type server struct {
+	// repo is the repository's name, "" for the first, and group its group, "" for
+	// none (repositories.go).
+	repo, group string
+
 	src          backend.Store
 	searchClient *searchClient // nil if WIKI_SEARCH_REPO_ID is "-"
 
@@ -47,8 +53,12 @@ type server struct {
 	callerBearer func(ctx context.Context) string
 
 	// graph is omni's GraphQL API for what is asked as the caller
-	// (wiki.access). main sets p.Client. Nil makes wiki.access an error.
+	// (wiki.access), and about who scheduled a publish. main sets p.Client. Nil
+	// makes wiki.access an error.
 	graph graphClient
+
+	// improver has a model improve texts (improve.go). Nil when that is switched off.
+	improver *improver
 
 	// gitAt opens a store bound to a draft's worktree for draft-aware reads
 	// and comments. Nil on a store without drafts.
@@ -60,6 +70,8 @@ type server struct {
 
 	// uploads seals who may save which upload (image_upload.go).
 	uploads uploadSeal
+	// fetcher gets the pictures of other sites (image_import.go).
+	fetcher images.Fetcher
 
 	// pdfs stores drawn PDFs in a group's file storage.
 	pdfs pdfStore
@@ -72,13 +84,27 @@ type server struct {
 	// pdfSizes holds the pdfSize of stored PDFs by group and file id.
 	pdfSizes sync.Map
 
+	// rulesPage is the path of the page wiki.check_text reads, "" for none.
+	rulesPage string
+
 	// brand is the configured brand for printed documents.
 	brand brand.Brand
+
+	// guideChangeLog has a publish ask for guides' change logs (changeLogGate).
+	guideChangeLog bool
 
 	// scope describes the repository's language folders.
 	scope sign.Scope
 	// changed remembers when files last changed (languages.go).
 	changed changedTimes
+	// notices mails about drafts (notify.go).
+	notices notices
+
+	// translations is what translating needs and remembers (translations.go).
+	translations translating
+
+	// sheets are the lists of questions that people have answered (sheet.go).
+	sheets sheets
 
 	// val answers wiki.validate and wiki.inbound and validates every save and
 	// publish; it indexes links per tree commit. Nil on a store without
@@ -93,8 +119,19 @@ type server struct {
 	// now is the clock reviews are stamped with; nil is time.Now.
 	now func() time.Time
 
+	// model answers for the tools that ask one (addition.go); main sets the chat
+	// plugin (plugin/ask). With nil they say so.
+	model ask.Model
+
 	// signs is what the signature handlers need besides the repository.
 	signs signing
+
+	// schedules keeps the scheduled publishes; nil on a store without drafts.
+	schedules scheduleStore
+	// keepFeedback keeps what people say of a search (search_feedback.go).
+	keepFeedback func(ctx context.Context, row feedbackRow) error
+	// readFeedback reads the last of it as the caller (upkeep_rows.go).
+	readFeedback func(ctx context.Context) ([]feedbackReport, error)
 
 	// publish emits an ephemeral event (see events.go). main sets p.Publish;
 	// nil publishes nothing.
@@ -109,7 +146,8 @@ type server struct {
 	mu     sync.RWMutex
 	pages  map[string]*wikitree.Page
 	guides map[string]guideFile // of the same listing as pages, by path
-	hashes map[string]string    // slug → sha256(Body)
+	moved  *validate.Redirects  // of the same listing, nil without any
+	hashes map[string]string    // slug → sha256 of about and Text
 	// loaded reports whether any reload has ever succeeded. Until it is
 	// true, tree and page report the waiting error instead of an empty
 	// result that looks like a wiki with no pages.
@@ -171,13 +209,17 @@ func (s *server) rebuild() (head string, paths []string, changed bool, err error
 	newPages, err := loadPages(ctx, s.src, files, prev, func(f backend.FileMeta, raw []byte) {
 		// A file replaced since the listing is not the version listed.
 		if s.val != nil && backend.BlobVersion(raw) == f.Version {
-			s.val.Prime(f.Version, raw)
+			s.val.Prime(f.Path, f.Version, raw)
 		}
 	})
 	if err != nil {
 		return "", nil, false, err
 	}
 
+	moved := loadRedirects(ctx, s.src, others)
+	s.mu.Lock()
+	s.moved = moved
+	s.mu.Unlock()
 	s.swap(newPages, loadGuides(ctx, s.src, others, guides))
 	if !first {
 		paths = changedPaths(prev, newPages)
@@ -303,6 +345,26 @@ func (s *server) retryInitialLoad(ctx context.Context) {
 	}
 }
 
+// catchUp reads the pages again, and goes on trying until that worked once: after a
+// restart of omni this plugin may be back before the one that has the files.
+func (s *server) catchUp(ctx context.Context) {
+	lastLogged := ""
+	for delay := initialRetryBase; ctx.Err() == nil; delay = min(2*delay, initialRetryMax) {
+		err := s.reload()
+		if err == nil {
+			return
+		}
+		if msg := err.Error(); msg != lastLogged {
+			log.Printf("wiki plugin: read what was published meanwhile: %v — retrying", err)
+			lastLogged = msg
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+	}
+}
+
 // --- handlers ----------------------------------------------------------------
 
 // tree is wiki.tree: the menu of the published pages or of a draft (menu).
@@ -312,6 +374,7 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 		IncludeHidden bool   `json:"include_hidden"`
 		Lang          string `json:"lang"`
 		Files         bool   `json:"files"`
+		Data          bool   `json:"data"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -334,7 +397,14 @@ func (s *server) tree(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return json.Marshal(s.menu(pages, guides, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""}))
+	out := s.menu(pages, guides, menuOf{lang: req.Lang, files: req.Files, hidden: req.IncludeHidden || draft != ""})
+	if req.Data {
+		var err error
+		if out.Data, err = s.dataPaths(ctx, draft); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(out)
 }
 
 // treeResponse is wiki.tree's answer. Root is the root folder page, beside the
@@ -347,6 +417,8 @@ type treeResponse struct {
 	Root      *wikitree.PageNode   `json:"root,omitempty"`
 	Lang      string               `json:"lang,omitempty"`
 	Languages []wikiLanguage       `json:"languages,omitempty"`
+	// Data are the paths of the wiki's data files, when they were asked for.
+	Data []string `json:"data,omitempty"`
 }
 
 // pageResponse is wiki.page's answer. Body is the page without front matter;
@@ -382,12 +454,13 @@ func newPageResponse(p *wikitree.Page, raw []byte) pageResponse {
 }
 
 // page serves one file. The file is named by path (`guides/setup.md`) or by
-// slug (`guides/setup`); with draft set it is read from that draft's worktree,
+// slug (`guides/setup`, `guides/tour.ss`); with draft set it is read from that draft's worktree,
 // so a page that exists only in the draft is found. With version it serves
 // that exact blob instead (the base of a three-way merge); path or slug then
 // only label the answer. With link it is the page that link leads to, as written
-// in the page at from, by the rule the link check uses (validate.ResolveLink);
-// path in the answer says which page that is.
+// in the page at from, by the rule the link check uses (validate.Site);
+// path in the answer says which page that is, or the answer is only { moved }, the
+// application's address that a redirect leads to. path may name a data file (dataPage).
 func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 	var req struct {
 		Slug    string `json:"slug"`
@@ -405,11 +478,17 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 		if strings.TrimSpace(req.Slug+req.Path+req.Version) != "" {
 			return nil, errors.New("wiki: a link names the page by itself: send no slug, path or version with it")
 		}
-		file, err := s.linkedPage(ctx, draft, req.From, req.Link)
+		file, away, err := s.linkedPage(ctx, draft, req.From, req.Link)
 		if err != nil {
 			return nil, err
 		}
+		if away != "" {
+			return json.Marshal(map[string]string{"moved": away})
+		}
 		req.Path = file
+	}
+	if file := strings.TrimSpace(req.Path); isDataFile(file) {
+		return s.dataPage(ctx, draft, file, strings.TrimSpace(req.Version))
 	}
 	named := strings.TrimSpace(req.Slug) != "" || strings.TrimSpace(req.Path) != ""
 	var path string
@@ -482,46 +561,52 @@ func (s *server) page(ctx context.Context, body []byte) ([]byte, error) {
 // linkedPage is the page a link written in the page at from leads to, in the
 // published pages or a draft.
 //
+// The wiki's redirects count, and an address as a site generator writes it
+// (validate.Site). away is the address of the application a redirect gives instead.
+//
 // **On a link that leads to no page:** NOT_FOUND.
-func (s *server) linkedPage(ctx context.Context, draft, from, link string) (string, error) {
+func (s *server) linkedPage(ctx context.Context, draft, from, link string) (file, away string, err error) {
 	from = strings.TrimSpace(from)
 	if from != "" {
 		if err := checkRelPath(from); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	var has func(string) bool
+	if isDataLink(link) {
+		file, err := s.linkedData(ctx, draft, from, link)
+		return file, "", err
+	}
+	var pages []string
+	var moved *validate.Redirects
 	if draft == "" {
 		if !s.isLoaded() {
-			return "", s.waitingErr()
+			return "", "", s.waitingErr()
 		}
 		s.mu.RLock()
-		pages := s.pages
-		s.mu.RUnlock()
-		has = func(p string) bool {
-			slug, ok := strings.CutSuffix(p, ".md")
-			return ok && pages[slug] != nil
+		moved = s.moved
+		for _, p := range s.pages {
+			pages = append(pages, p.Path)
 		}
+		s.mu.RUnlock()
 	} else {
 		store, err := s.draftSource(draft)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		files, err := store.List(ctx)
+		files, others, err := listAll(ctx, store)
 		if err != nil {
-			return "", fmt.Errorf("wiki: list draft %s: %w", draft, err)
+			return "", "", fmt.Errorf("wiki: list draft %s: %w", draft, err)
 		}
-		paths := make(map[string]bool, len(files))
 		for _, f := range files {
-			paths[f.Path] = true
+			pages = append(pages, f.Path)
 		}
-		has = func(p string) bool { return paths[p] }
+		moved = loadRedirects(ctx, store, others)
 	}
-	file, _ := validate.ResolveLink(languagesOf(s.scope), has, from, strings.TrimSpace(link))
-	if file == "" {
-		return "", pageNotFound("wiki: no page at %s", link)
+	file, away = validate.NewSite(languagesOf(s.scope), pages, moved).Resolve(from, strings.TrimSpace(link))
+	if file == "" && away == "" {
+		return "", "", pageNotFound("wiki: no page at %s", link)
 	}
-	return file, nil
+	return file, away, nil
 }
 
 func (s *server) refresh(_ context.Context, _ []byte) ([]byte, error) {
@@ -641,65 +726,23 @@ func commentAuthor(ctx context.Context) string {
 	return "anonymous"
 }
 
-// history answers a page's commit log with per-commit diffs, newest
-// first. The page is named by slug or path. Draft scopes the read to a draft
-// worktree.
-func (s *server) history(ctx context.Context, body []byte) ([]byte, error) {
-	var req struct {
-		Slug  string `json:"slug"`
-		Path  string `json:"path"`
-		Draft string `json:"draft"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.Slug) == "" && strings.TrimSpace(req.Path) == "" {
-		return nil, fmt.Errorf("wiki: slug is required")
-	}
-	path, err := resolvePagePath(req.Slug, req.Path)
-	if err != nil {
-		return nil, err
-	}
-	draft := strings.TrimSpace(req.Draft)
-	store, err := s.historySource(ctx, path, draft)
-	if err != nil {
-		return nil, err
-	}
-	versions, err := capable[backend.Versions](store, backend.CapVersions)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := versions.History(ctx, draft, path, 25)
-	if err != nil {
-		return nil, fmt.Errorf("wiki: history %s: %w", path, err)
-	}
-	type row struct {
-		Sha     string `json:"sha"`
-		Date    string `json:"date"`
-		Message string `json:"message"`
-		Author  string `json:"author"`
-		Diff    string `json:"diff"`
-	}
-	rows := make([]row, 0, len(entries))
-	for _, e := range entries {
-		rows = append(rows, row{Sha: e.Sha, Date: e.Date, Message: e.Message, Author: e.Author, Diff: e.Diff})
-	}
-	snap, err := s.pdfSnapshotOf(ctx, "") // the archive is the published branch's
-	if err != nil {
-		return nil, fmt.Errorf("wiki: the page archive: %w", err)
-	}
-	return json.Marshal(struct {
-		History []row `json:"history"`
-		// Archived are the PDFs the page archive holds of the page, oldest
-		// first: what was published, and never changed since.
-		Archived []archivedPDF `json:"archived"`
-	}{rows, archivedIn(snap.versions, s.archiveFolder(path))})
-}
-
 // historySource finds the store that reads path's log: the served tree on
 // default, a draft worktree otherwise (where the page may exist only in the
 // draft).
 func (s *server) historySource(ctx context.Context, path, draft string) (backend.Store, error) {
+	if isDataFile(path) {
+		snap, err := s.filesAt(ctx, draft)
+		if err != nil {
+			return nil, err
+		}
+		if snap.Files()[path] == "" {
+			return nil, pageNotFound("wiki: file not found: %s", path)
+		}
+		if draft == "" {
+			return s.src, nil
+		}
+		return s.draftSource(draft)
+	}
 	slug := strings.TrimSuffix(path, ".md")
 	if draft == "" {
 		s.mu.RLock()
@@ -757,7 +800,7 @@ func (s *server) syncSearch(old, new map[string]string, pages map[string]*wikitr
 			continue
 		}
 		p := pages[slug]
-		if err := s.searchClient.index(ctx, slug, p.Meta.Title, string(p.Body)); err != nil {
+		if err := s.searchClient.index(ctx, slug, about(p), string(p.Text())); err != nil {
 			log.Printf("wiki: search index %s: %v", slug, err)
 			s.markUnindexed(slug, hash)
 		}
@@ -797,10 +840,17 @@ func (s *server) markUndeleted(slug, hash string) {
 	s.mu.Unlock()
 }
 
+// about is what the index is told of a page besides its text, and puts before each
+// passage of it: the title and the description. A description says in a reader's words
+// what the page is for, which its passages often do not.
+func about(p *wikitree.Page) string {
+	return strings.TrimSpace(p.Meta.Title + "\n" + p.Meta.Description)
+}
+
 func computeHashes(pages map[string]*wikitree.Page) map[string]string {
 	h := make(map[string]string, len(pages))
 	for slug, p := range pages {
-		sum := sha256.Sum256(p.Body)
+		sum := sha256.Sum256(append([]byte(about(p)+"\x00"), p.Text()...))
 		h[slug] = fmt.Sprintf("%x", sum)
 	}
 	return h
@@ -813,6 +863,19 @@ type searchClient struct {
 	baseURL string
 	repoID  string
 	http    *http.Client
+	// title, base and group are the repository's (of).
+	title, base, group string
+}
+
+// of makes c the client of the repository cfg describes.
+func (c *searchClient) of(cfg Config) {
+	c.title, c.group = cfg.Title, cfg.GroupID
+	if cfg.Name != "" {
+		c.base = "/" + cfg.Name
+		if c.title == "" {
+			c.title = cfg.Name
+		}
+	}
 }
 
 func newSearchClient(omni *plugin.Client, repoID string) *searchClient {
@@ -828,25 +891,41 @@ func newSearchClient(omni *plugin.Client, repoID string) *searchClient {
 	return &searchClient{
 		baseURL: baseURL,
 		repoID:  repoID,
-		http:    omni.HTTPClient(30 * time.Second),
+		http:    omni.HTTPClient(searchTimeout),
 	}
 }
 
 func (c *searchClient) ensureRepo(ctx context.Context) error {
-	return c.call(ctx, "search.repo.register", map[string]any{
+	title := c.title
+	if title == "" {
+		title = "Wiki"
+	}
+	repo := map[string]any{
 		"repo_id":        c.repoID,
-		"display_name":   "Wiki",
-		"base_url":       "",
+		"display_name":   title,
+		"base_url":       c.base,
 		"allowed_groups": []string{},
-	}, nil)
+	}
+	if c.group != "" {
+		// Those may find a page who may read it. The group is what a search plugin
+		// goes by that does not know read_grant: fewer people, never more.
+		repo["allowed_groups"] = []string{c.group}
+		repo["read_grant"] = map[string]any{"handler": "wiki.page", "group_id": c.group}
+	}
+	return c.call(ctx, "search.repo.register", repo, nil)
 }
 
-func (c *searchClient) index(ctx context.Context, slug, title, body string) error {
+// index sends a page's text (Page.Text). A deck is split by its slides.
+func (c *searchClient) index(ctx context.Context, slug, about, body string) error {
+	sourceType := "markdown"
+	if wikitree.IsDeck(slug) {
+		sourceType = "slides"
+	}
 	return c.call(ctx, "search.index", map[string]any{
 		"repo_id":             c.repoID,
 		"doc_id":              slug,
-		"source_type":         "markdown",
-		"context_description": title,
+		"source_type":         sourceType,
+		"context_description": about,
 		"content":             body,
 		"metadata":            map[string]string{"path": slug},
 	}, nil)
@@ -869,6 +948,17 @@ func (c *searchClient) query(ctx context.Context, bearer string, body, result an
 
 func (c *searchClient) call(ctx context.Context, handler string, body, result any) error {
 	return c.callWith(plugin.AsSelf(ctx), "", handler, body, result)
+}
+
+// searchError is an answer of the search plugin, or of omni in front of it, that is none.
+type searchError struct {
+	handler string
+	status  int
+	body    string
+}
+
+func (e *searchError) Error() string {
+	return fmt.Sprintf("wiki: search %s: server %d: %s", e.handler, e.status, e.body)
 }
 
 // callWith posts one handler call to the search plugin under bearer, the token
@@ -894,8 +984,7 @@ func (c *searchClient) callWith(ctx context.Context, bearer, handler string, bod
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("wiki: search %s: server %d: %s",
-			handler, resp.StatusCode, strings.TrimSpace(string(payload)))
+		return &searchError{handler, resp.StatusCode, strings.TrimSpace(string(payload))}
 	}
 	if result != nil {
 		return json.Unmarshal(payload, result)

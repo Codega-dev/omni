@@ -43,6 +43,7 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 	for _, t := range turns {
 		turnByComment[t.CommentID] = t
 	}
+	pictures := s.threadPictures(ctx, id)
 	items := make([]threadItem, 0, len(comments))
 	for _, c := range comments {
 		it := threadItem{comment: c}
@@ -69,6 +70,7 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 	})
 
 	var h History
+	arguments := map[string]string{} // of the calls so far, by id
 	for _, it := range items {
 		role := "user"
 		status := ""
@@ -89,6 +91,7 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 			}
 			h.Rows = append(h.Rows, inputs.ChatMessage{
 				ID: it.comment.ID, Role: inputs.ChatRoleUser, Text: text,
+				Attachments: pictures[it.comment.ID],
 			})
 		case "assistant":
 			if status == "error" && strings.TrimSpace(text) == "" {
@@ -99,9 +102,15 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 				if it.turn != nil && strings.TrimSpace(it.turn.ToolCalls) != "" {
 					calls = parseToolCalls(it.turn.ToolCalls)
 				}
+				for _, c := range calls {
+					arguments[c.ID] = c.Arguments
+				}
 				h.Messages = append(h.Messages, llmchat.Message{
 					Role: "assistant", Content: text, ToolCalls: calls,
 				})
+			}
+			if strings.TrimSpace(text) == "" && it.turn != nil && len(parseToolCalls(it.turn.ToolCalls)) > 0 {
+				continue // it only called tools, whose rows follow
 			}
 			h.Rows = append(h.Rows, inputs.ChatMessage{
 				ID: it.comment.ID, Role: inputs.ChatRoleAssistant, Text: text,
@@ -121,6 +130,10 @@ func (s *Store) Load(ctx context.Context, id string) (History, error) {
 				h.Messages = append(h.Messages, llmchat.Message{
 					Role: "tool", Content: it.turn.ToolOutput, ToolCallID: it.turn.ToolCallID,
 				})
+			}
+			// A tool that ran at the client is stored with its result only.
+			if a := strings.TrimSpace(it.turn.ToolArgs); a == "" || a == "null" {
+				it.turn.ToolArgs = arguments[it.turn.ToolCallID]
 			}
 			h.Rows = append(h.Rows, toolRow(it.comment.ID, it.turn))
 		case "approval":
@@ -302,6 +315,31 @@ func (s *Store) threadComments(ctx context.Context, ticketID string) ([]threadCo
 		rows = append(rows, threadComment{ID: r.ID, Body: r.Body, Resolution: r.Resolution, CreatedAt: parseTime(r.CreatedAt)})
 	}
 	return rows, nil
+}
+
+// threadPictures names the pictures sent with each comment, by its id. The plugin sends
+// them to the model again from the thread, so the row shows that they are there and no
+// more. A conversation whose pictures cannot be listed opens without them.
+func (s *Store) threadPictures(ctx context.Context, ticketID string) map[string][]inputs.ChatAttachment {
+	var out struct {
+		Rows []struct {
+			CommentID string `json:"commentId"`
+			Kind      string `json:"kind"`
+		} `json:"ticketAttachments"`
+	}
+	if err := s.cfg.Transport.Query(ctx,
+		`query($t: UUID!) { ticketAttachments(filter: {ticketId: {_eq: $t}}) { commentId kind } }`,
+		map[string]any{"t": ticketID}, &out); err != nil {
+		return nil
+	}
+	pictures := map[string][]inputs.ChatAttachment{}
+	for _, r := range out.Rows {
+		if r.Kind == "screenshot" {
+			name := fmt.Sprintf("Picture %d", len(pictures[r.CommentID])+1)
+			pictures[r.CommentID] = append(pictures[r.CommentID], inputs.ChatAttachment{Name: name})
+		}
+	}
+	return pictures
 }
 
 func (s *Store) threadTurns(ctx context.Context, ticketID string) ([]threadTurn, error) {

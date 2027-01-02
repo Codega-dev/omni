@@ -173,8 +173,10 @@ func (t draftTrees) needsTrunk(d *draftSigns) bool {
 type publishRun struct {
 	draft, message string
 	minor          bool
-	// head is the last commit this run made, "" before one. The next pass must
-	// find the draft at it, or someone else saved in between.
+	skipLogs       bool // of guides: changeLogGate
+	// head is the last commit this run made, or the one it was asked to publish;
+	// "" before either. The next pass must find the draft at it, or someone else
+	// saved in between.
 	head string
 	// before is each page as it stood when trunk was merged into the draft; nil
 	// until this run does that.
@@ -428,6 +430,7 @@ func (s *server) gateCommit(ctx context.Context, run *publishRun, head string, r
 	switch res.Status {
 	case backend.StatusCommitted:
 		run.head = res.Commit
+		s.moveSchedule(ctx, run.draft, head, res.Commit)
 		// A commit that merges trunk changes more than its ops name.
 		var paths []string
 		if req.MergeTrunk == "" {

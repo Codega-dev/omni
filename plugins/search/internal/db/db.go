@@ -124,6 +124,9 @@ type Repo struct {
 	IndexName     string
 	AllowedGroups []string
 	OwnerUserID   string
+	// ReadHandler and ReadGroup, when set, say who sees the repo in place of
+	// AllowedGroups: whoever may invoke that handler for that group.
+	ReadHandler, ReadGroup string
 }
 
 // InsertRepo records a repo, refreshing the descriptive columns when it
@@ -137,13 +140,15 @@ type Repo struct {
 func (d *DB) InsertRepo(ctx context.Context, r Repo) error {
 	r.AllowedGroups = nonNilStrings(r.AllowedGroups)
 	_, err := d.pool.Exec(ctx, `
-		INSERT INTO search_repos (repo_id, display_name, base_url, index_name, allowed_groups, owner_user_id)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO search_repos (repo_id, display_name, base_url, index_name, allowed_groups, owner_user_id, read_handler, read_group)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (repo_id)
 		DO UPDATE SET display_name   = EXCLUDED.display_name,
 		              base_url       = EXCLUDED.base_url,
-		              allowed_groups = EXCLUDED.allowed_groups`,
-		r.RepoID, r.DisplayName, r.BaseURL, r.IndexName, r.AllowedGroups, r.OwnerUserID)
+		              allowed_groups = EXCLUDED.allowed_groups,
+		              read_handler   = EXCLUDED.read_handler,
+		              read_group     = EXCLUDED.read_group`,
+		r.RepoID, r.DisplayName, r.BaseURL, r.IndexName, r.AllowedGroups, r.OwnerUserID, r.ReadHandler, r.ReadGroup)
 	return err
 }
 
@@ -157,7 +162,7 @@ func (d *DB) DeleteRepo(ctx context.Context, repoID string) error {
 // ListRepos returns all registered repos.
 func (d *DB) ListRepos(ctx context.Context) ([]Repo, error) {
 	rows, err := d.pool.Query(ctx,
-		`SELECT repo_id, display_name, base_url, index_name, allowed_groups, owner_user_id FROM search_repos ORDER BY repo_id`)
+		`SELECT repo_id, display_name, base_url, index_name, allowed_groups, owner_user_id, read_handler, read_group FROM search_repos ORDER BY repo_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +170,7 @@ func (d *DB) ListRepos(ctx context.Context) ([]Repo, error) {
 	var out []Repo
 	for rows.Next() {
 		var r Repo
-		if err := rows.Scan(&r.RepoID, &r.DisplayName, &r.BaseURL, &r.IndexName, &r.AllowedGroups, &r.OwnerUserID); err != nil {
+		if err := rows.Scan(&r.RepoID, &r.DisplayName, &r.BaseURL, &r.IndexName, &r.AllowedGroups, &r.OwnerUserID, &r.ReadHandler, &r.ReadGroup); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -177,9 +182,9 @@ func (d *DB) ListRepos(ctx context.Context) ([]Repo, error) {
 func (d *DB) GetRepo(ctx context.Context, repoID string) (Repo, error) {
 	var r Repo
 	err := d.pool.QueryRow(ctx,
-		`SELECT repo_id, display_name, base_url, index_name, allowed_groups, owner_user_id
+		`SELECT repo_id, display_name, base_url, index_name, allowed_groups, owner_user_id, read_handler, read_group
 		   FROM search_repos WHERE repo_id = $1`, repoID).
-		Scan(&r.RepoID, &r.DisplayName, &r.BaseURL, &r.IndexName, &r.AllowedGroups, &r.OwnerUserID)
+		Scan(&r.RepoID, &r.DisplayName, &r.BaseURL, &r.IndexName, &r.AllowedGroups, &r.OwnerUserID, &r.ReadHandler, &r.ReadGroup)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Repo{}, fmt.Errorf("db: repo %q not found", repoID)
 	}
@@ -299,6 +304,17 @@ func (d *DB) InvalidateAllDocs(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// InvalidateRepoDocs is InvalidateAllDocs for one repo, and lists its documents.
+func (d *DB) InvalidateRepoDocs(ctx context.Context, repoID string) ([]string, error) {
+	rows, err := d.pool.Query(ctx,
+		`UPDATE search_documents SET content_hash = '', source_version = '' WHERE repo_id = $1 RETURNING doc_id`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return nonNilStrings(ids), err
 }
 
 // GetDoc returns the doc record, or an error if not found.

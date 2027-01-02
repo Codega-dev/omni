@@ -5,20 +5,27 @@
 # wiki.changed, which names drafts and paths and no page's text. Editors and
 # publishers also hold doc.wiki.*, on which people edit a page together: its
 # events carry the text being typed, and whoever publishes there edits with them,
-# so readers do not.
+# so readers do not. wiki.repo.* and doc.wiki_repo.* are the same two for a
+# repository that belongs to a group.
 # They also hold wiki.sign: being named on a page is what lets a person sign it,
 # and a signer need not be an editor. Readers comment on a page's text
 # (wiki.review.comment); only editors hold wiki.review.write, which changes
 # suggested edits too. Editors save drafts, assign them, ask for
-# signatures and discard their own; publishers also publish and discard
-# anyone's draft.
+# signatures, cancel a scheduled publish and discard their own; publishers also
+# publish, now or at a set time, and discard anyone's draft.
 #
-# The publisher handlers (wiki.draft.publish, wiki.draft.discard_any,
+# The publisher handlers (wiki.draft.publish, wiki.draft.schedule, wiki.draft.discard_any,
 # wiki.can_publish) are publisher-only by design. Day-one decision: every
 # editor also publishes, so publishing never stops when this ships. The
 # block marked below grants editors exactly the publisher handlers; to
 # narrow, give the chosen people wiki_publisher, delete the block and
 # re-enable the module for each group.
+#
+# A role counts for the repositories of the group it is held in and of the groups
+# under it (WIKI_REPOSITORIES); wiki.repos lists those a person may read.
+#
+# Translating is an editor's (wiki.translate and the handlers beside it). The model is
+# asked as the person, so they also need chat_user of the chat plugin.
 #
 # No role has a grant on files, by design: wiki.image.read answers a short link
 # and wiki.image.upload takes one image for wiki.image.save.
@@ -27,15 +34,23 @@
 # explicitly because the model tools are named one by one. It runs the
 # search plugin as the caller, so the person still needs their own grant
 # to invoke search.query.
+#
+# wiki.sheet.* is about the caller's own list of questions and nobody else's. Having them
+# answered takes the search plugin's search.answer, which the plugin asks for each time.
+# wiki_viewer has none of it: with the key of a person it could clear that person's list.
 
 [wiki_reader]
 subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
 invoke wiki.tree
 invoke wiki.access
+invoke wiki.repos
 invoke wiki.page
 invoke wiki.languages
 invoke wiki.pdf
 invoke wiki.pdf.outline
+invoke wiki.guides
+invoke wiki.guide
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
@@ -52,24 +67,56 @@ invoke wiki.signatures.history
 invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.views.describe
+invoke wiki.data.read
 invoke wiki.image.read
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
+invoke wiki.search.query
+invoke wiki.search.answer
+invoke wiki.sheet.rows
+invoke wiki.sheet.load
+invoke wiki.sheet.add
+invoke wiki.sheet.edit
+invoke wiki.sheet.remove
+invoke wiki.sheet.ask
+invoke wiki.sheet.stop
+invoke wiki.sheet.how
+invoke wiki.sheet.file
+invoke wiki.search.options
+invoke wiki.search.feedback
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
 
 [wiki_editor]
 subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
 subscribe channel:doc.wiki.*
 write channel:doc.wiki.*
+subscribe channel:doc.wiki_repo.*
+write channel:doc.wiki_repo.*
 invoke wiki.tree
 invoke wiki.access
+invoke wiki.repos
 invoke wiki.page
 invoke wiki.languages
+invoke wiki.translations
+invoke wiki.translation.confirm
+invoke wiki.translation.guidance
+invoke wiki.translate
+invoke wiki.translate.status
+invoke wiki.translate.cancel
 invoke wiki.pdf
 invoke wiki.pdf.outline
+invoke wiki.guides
+invoke wiki.guide
+invoke wiki.guide.create
 invoke wiki.meta_schema
 invoke wiki.validate
 invoke wiki.inbound
+invoke wiki.problems
 invoke wiki.history
 invoke wiki.draft.pages
 invoke wiki.draft.comments
@@ -79,13 +126,22 @@ invoke wiki.review.comment
 invoke wiki.review.write
 invoke wiki.views.describe
 invoke wiki.refresh
+invoke wiki.improve
+invoke wiki.autolink
 invoke wiki.save
 invoke wiki.save_many
+invoke wiki.history.restore
 invoke wiki.page_path
 invoke wiki.drafts.list
 invoke wiki.draft.details
 invoke wiki.draft.assign
+invoke wiki.draft.rename
+invoke wiki.people
 invoke wiki.draft.create
+invoke wiki.draft.sync
+invoke wiki.draft.revert
+invoke wiki.draft.publish_check
+invoke wiki.draft.unschedule
 invoke wiki.draft.discard
 invoke wiki.signatures.state
 invoke wiki.signatures.history
@@ -93,23 +149,196 @@ invoke wiki.sign
 invoke wiki.sign.withdraw
 invoke wiki.signatures.request
 invoke wiki.signatures.unrequest
+invoke wiki.data.read
 invoke wiki.image.read
 invoke wiki.image.upload
 invoke wiki.image.save
+invoke wiki.image.import
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
+invoke wiki.search.query
+invoke wiki.search.answer
+invoke wiki.sheet.rows
+invoke wiki.sheet.load
+invoke wiki.sheet.add
+invoke wiki.sheet.edit
+invoke wiki.sheet.remove
+invoke wiki.sheet.ask
+invoke wiki.sheet.stop
+invoke wiki.sheet.how
+invoke wiki.sheet.file
+invoke wiki.search.options
+invoke wiki.search.feedback
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
+invoke wiki.save_page
+invoke wiki.plan_addition
+invoke wiki.apply_addition
+invoke wiki.extract_additions
+invoke wiki.apply_additions
+invoke wiki.check_coverage
+invoke wiki.check_text
 # BEGIN editors-also-publish (day-one decision; delete to narrow)
 invoke wiki.draft.publish
+invoke wiki.draft.schedule
 invoke wiki.draft.discard_any
 invoke wiki.can_publish
 # END editors-also-publish
 
 [wiki_publisher]
 subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
 subscribe channel:doc.wiki.*
 write channel:doc.wiki.*
+subscribe channel:doc.wiki_repo.*
+write channel:doc.wiki_repo.*
 invoke wiki.*
 invoke wiki.find_pages
 invoke wiki.get_page
 invoke wiki.search
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
+invoke wiki.save_page
+invoke wiki.plan_addition
+invoke wiki.apply_addition
+invoke wiki.extract_additions
+invoke wiki.apply_additions
+invoke wiki.check_coverage
+invoke wiki.check_text
+
+# The last two are for API keys (POST /auth/keys): what a program may do for the
+# person whose key it has. A viewer changes nothing at all. A drafter prepares
+# drafts and cannot publish one, whatever is decided about editors above. Neither
+# signs: a signature is the person's own act.
+
+[wiki_viewer]
+subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
+invoke wiki.tree
+invoke wiki.access
+invoke wiki.repos
+invoke wiki.page
+invoke wiki.languages
+invoke wiki.pdf
+invoke wiki.pdf.outline
+invoke wiki.guides
+invoke wiki.guide
+invoke wiki.meta_schema
+invoke wiki.validate
+invoke wiki.inbound
+invoke wiki.history
+invoke wiki.drafts.list
+invoke wiki.draft.details
+invoke wiki.draft.pages
+invoke wiki.draft.comments
+invoke wiki.review.read
+invoke wiki.signatures.state
+invoke wiki.signatures.history
+invoke wiki.views.describe
+invoke wiki.data.read
+invoke wiki.image.read
+invoke wiki.find_pages
+invoke wiki.get_page
+invoke wiki.search
+invoke wiki.search.query
+invoke wiki.search.answer
+invoke wiki.search.options
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
+
+[wiki_drafter]
+subscribe channel:wiki.changed
+subscribe channel:wiki.repo.*
+subscribe channel:doc.wiki.*
+write channel:doc.wiki.*
+subscribe channel:doc.wiki_repo.*
+write channel:doc.wiki_repo.*
+invoke wiki.tree
+invoke wiki.access
+invoke wiki.repos
+invoke wiki.page
+invoke wiki.languages
+invoke wiki.translations
+invoke wiki.translation.confirm
+invoke wiki.translation.guidance
+invoke wiki.translate
+invoke wiki.translate.status
+invoke wiki.translate.cancel
+invoke wiki.pdf
+invoke wiki.pdf.outline
+invoke wiki.guides
+invoke wiki.guide
+invoke wiki.guide.create
+invoke wiki.meta_schema
+invoke wiki.validate
+invoke wiki.inbound
+invoke wiki.problems
+invoke wiki.history
+invoke wiki.draft.pages
+invoke wiki.draft.comments
+invoke wiki.draft.comment
+invoke wiki.review.read
+invoke wiki.review.comment
+invoke wiki.review.write
+invoke wiki.views.describe
+invoke wiki.refresh
+invoke wiki.improve
+invoke wiki.autolink
+invoke wiki.save
+invoke wiki.save_many
+invoke wiki.history.restore
+invoke wiki.page_path
+invoke wiki.drafts.list
+invoke wiki.draft.details
+invoke wiki.draft.assign
+invoke wiki.draft.rename
+invoke wiki.people
+invoke wiki.draft.create
+invoke wiki.draft.sync
+invoke wiki.draft.revert
+invoke wiki.draft.publish_check
+invoke wiki.draft.unschedule
+invoke wiki.draft.discard
+invoke wiki.signatures.state
+invoke wiki.signatures.history
+invoke wiki.signatures.request
+invoke wiki.signatures.unrequest
+invoke wiki.data.read
+invoke wiki.image.read
+invoke wiki.image.upload
+invoke wiki.image.save
+invoke wiki.image.import
+invoke wiki.find_pages
+invoke wiki.get_page
+invoke wiki.search
+invoke wiki.search.query
+invoke wiki.search.answer
+invoke wiki.sheet.rows
+invoke wiki.sheet.load
+invoke wiki.sheet.add
+invoke wiki.sheet.edit
+invoke wiki.sheet.remove
+invoke wiki.sheet.ask
+invoke wiki.sheet.stop
+invoke wiki.sheet.how
+invoke wiki.sheet.file
+invoke wiki.search.options
+invoke wiki.search.feedback
+invoke wiki.grep
+invoke wiki.get_history
+invoke wiki.list_drafts
+invoke wiki.get_draft
+invoke wiki.save_page
+invoke wiki.plan_addition
+invoke wiki.apply_addition
+invoke wiki.extract_additions
+invoke wiki.apply_additions
+invoke wiki.check_coverage
+invoke wiki.check_text

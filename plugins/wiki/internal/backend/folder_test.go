@@ -72,7 +72,7 @@ func paths(l []FileMeta) []string {
 func TestInFolder_Paths(t *testing.T) {
 	repo := &repoStub{files: []FileMeta{
 		{Path: "port docs/_index.md"}, {Path: "port docs/guides/tides.md"}, {Path: "port docs/images/a.png"},
-		{Path: "port docs/static/notes.md"}, {Path: "port docs/static/lost.png"},
+		{Path: "port docs/static/notes.md"}, {Path: "port docs/static/tour.ss"}, {Path: "static/tour.ss"}, {Path: "port docs/static/lost.png"},
 		{Path: "static/images/a.png"}, {Path: "static/readme.md"}, {Path: "pdf/guides/tides/x.pdf"},
 		{Path: "_drafts/d_comments.json"}, {Path: "README.md"}, {Path: "ci.yml"}, {Path: "port docs 2/x.md"},
 	}}
@@ -82,6 +82,7 @@ func TestInFolder_Paths(t *testing.T) {
 		"guides/tides.md":         "port docs/guides/tides.md",
 		"images/a.png":            "port docs/images/a.png",
 		"static/notes.md":         "port docs/static/notes.md",
+		"static/tour.ss":          "port docs/static/tour.ss",
 		"static/images/a.png":     "static/images/a.png",
 		"pdf/guides/tides/x.pdf":  "pdf/guides/tides/x.pdf",
 		"_drafts/d_comments.json": "_drafts/d_comments.json",

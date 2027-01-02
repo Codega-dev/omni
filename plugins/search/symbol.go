@@ -107,7 +107,7 @@ func (s *server) symbol(ctx context.Context, body []byte) ([]byte, error) {
 
 	callerID, hasID := plugin.IdentityFromContext(ctx)
 	principals := callerPrincipals(callerID, hasID)
-	repoIDs, err := s.visibleRepoIDs(ctx, req.RepoID, callerID, hasID)
+	repoIDs, err := s.visibleRepoIDs(ctx, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -315,13 +315,14 @@ func renderSymbolGLFM(m symbolMatch) string {
 
 // visibleRepoIDs resolves the repo scope: one named repo when given, else
 // every repo the caller can see.
-func (s *server) visibleRepoIDs(ctx context.Context, repoID string, callerID plugin.Identity, hasID bool) ([]string, error) {
+func (s *server) visibleRepoIDs(ctx context.Context, repoID string) ([]string, error) {
+	sees := s.seer(ctx)
 	if repoID != "" {
 		r, err := s.db.GetRepo(ctx, repoID)
 		if err != nil {
 			return nil, fmt.Errorf("unknown repo %q: %w", repoID, err)
 		}
-		if !callerCanSee(r.AllowedGroups, callerID.GroupIDs, hasID) {
+		if !sees(r) {
 			return nil, fmt.Errorf("unknown repo %q", repoID)
 		}
 		return []string{repoID}, nil
@@ -332,7 +333,7 @@ func (s *server) visibleRepoIDs(ctx context.Context, repoID string, callerID plu
 	}
 	var ids []string
 	for _, r := range all {
-		if callerCanSee(r.AllowedGroups, callerID.GroupIDs, hasID) {
+		if sees(r) {
 			ids = append(ids, r.RepoID)
 		}
 	}

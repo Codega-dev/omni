@@ -2,7 +2,7 @@ package validate
 
 import (
 	"fmt"
-	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -10,8 +10,8 @@ import (
 // Findings runs the rules over page p of the view: front matter, links,
 // images and the text the page prints.
 //
-// **Ensures:** one finding per problem link, in document order; none for a
-// path that is not a page of the view. Rules:
+// **Ensures:** one finding per problem link, in document order; for a file that is
+// not a page, what its FileKind finds. Rules:
 //   - empty_link (warning): a link with no destination;
 //   - broken_link (error): a link to a file the tree does not hold, with a
 //     fix when one repair is unambiguous;
@@ -19,21 +19,30 @@ import (
 //     leads to, with a fix when one heading is the obvious meant one;
 //   - unprintable_character (warning): a character of the page's text no
 //     bundled font can draw, which prints as an empty box.
+//   - conflict_markers (error): the lines git leaves where it could not merge;
+//   - translation_differs (warning): a translation built otherwise than the
+//     default language's page (translationFinding);
+//   - not_a_deck (error) and deck_markup (warning): a deck of slides that
+//     cannot be read as one, or a part of it that is not shown as meant.
+//
+// Of a deck the links, the images and the two rules of its own are checked;
+// front matter, #anchors in it and characters are not.
 //
 // External targets and links inside code are not checked. A character inside
 // code is not checked either.
 //
-// Images are checked by imageFindings (broken_image), front matter by the
+// Images are checked by imageFindings (broken_image), what the page holds by
+// contentFindings, as far as the wiki's Policy asks, front matter by the
 // engine's schema, when it has one, and the page's text by printableFindings.
 // The result lists the schema findings first, then the links, images and
 // unprintable characters in document order.
 func (v *View) Findings(p string) []Finding {
 	pg := v.page(p)
 	if pg == nil {
-		return nil
+		return slices.Clone(v.otherFindings()[p])
 	}
 	var out []Finding
-	if sc := v.snap.schema; sc != nil {
+	if sc := v.snap.schema; sc != nil && !pg.deck {
 		out = sc.findings(pg.meta, p)
 	}
 	var body []Finding
@@ -42,8 +51,17 @@ func (v *View) Findings(p string) []Finding {
 			body = append(body, f)
 		}
 	}
+	body = append(body, v.contentFindings(pg)...)
 	body = append(body, v.imageFindings(p, pg)...)
-	body = append(body, printableFindings(pg)...)
+	if pg.deck {
+		body = append(body, pg.problems...)
+	} else {
+		body = append(body, printableFindings(pg)...)
+		body = append(body, conflictFindings(pg)...)
+		if f, ok := v.translationFinding(p, pg); ok {
+			body = append(body, f)
+		}
+	}
 	sort.SliceStable(body, func(i, j int) bool {
 		if body[i].Line != body[j].Line {
 			return body[i].Line < body[j].Line
@@ -70,7 +88,7 @@ func (v *View) check(from string, pg *Parsed, lk Link) (Finding, bool) {
 
 	// Same-page anchor.
 	if written == "" {
-		if !hasAnchor || anc == "" {
+		if !hasAnchor || anc == "" || pg.deck {
 			return Finding{}, false
 		}
 		if hasHeading(pg.Headings, anc) {
@@ -85,6 +103,9 @@ func (v *View) check(from string, pg *Parsed, lk Link) (Finding, bool) {
 	}
 
 	res := resolve(v, from, lk.Target)
+	if res.Away != "" {
+		return Finding{}, false
+	}
 	if res.File == "" {
 		base.Code = CodeBrokenLink
 		base.Message = fmt.Sprintf("This links to %s, which doesn't exist.", written)
@@ -112,7 +133,7 @@ func hasHeading(ids map[string]string, anchor string) bool {
 	if _, ok := ids[anchor]; ok {
 		return true
 	}
-	if d, err := url.PathUnescape(anchor); err == nil {
+	if d := decode(anchor); d != anchor {
 		_, ok := ids[d]
 		return ok
 	}

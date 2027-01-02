@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,105 +32,141 @@ func requireIntegration(t *testing.T) string {
 	return bin
 }
 
-func itRun(t *testing.T, dir, name string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command(filepath.Join(dir, name), args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s %v: %v: %s", name, args, err, out)
-	}
-	return string(out)
-}
-
-func itPsql(t *testing.T, bin, data string, port int, sql string) string {
-	t.Helper()
-	cmd := exec.Command(filepath.Join(bin, "psql"), "-h", data, "-p", fmt.Sprint(port), "-U", "postgres", "-w", "-X", "-A", "-t", "-d", "postgres", "-c", sql)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("psql %q: %v: %s", sql, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
+// TestRestoreIntegration_PgBackRest runs the agent's own code against the
+// real pgBackRest and PostgreSQL: archive settings, stanza, base backup,
+// change log confirmation and test restore. The fakes in the other tests
+// accept any command line, so only this test notices one the real programs
+// refuse. The repository is a local directory instead of B2; everything else
+// in the configuration is what the agent renders.
 func TestRestoreIntegration_PgBackRest(t *testing.T) {
 	bin := requireIntegration(t)
 	root := t.TempDir()
-	data := filepath.Join(root, "data")
-	repo := filepath.Join(root, "repo")
-	conf := filepath.Join(root, "pgbackrest.conf")
-	port, port2 := 56432, 56433
-
-	if err := os.MkdirAll(data, 0700); err != nil {
+	// A socket path is limited to about 100 characters, so not in root.
+	sock, err := os.MkdirTemp("/tmp", "omnibk")
+	if err != nil {
 		t.Fatal(err)
 	}
-	itRun(t, bin, "initdb", "-D", data, "-U", "postgres")
-	itRun(t, bin, "pg_ctl", "-D", data, "-o", fmt.Sprintf("-p %d -k %s", port, data), "-l", filepath.Join(root, "log"), "start")
-	t.Cleanup(func() {
-		_ = exec.Command(filepath.Join(bin, "pg_ctl"), "-D", data, "stop", "-m", "immediate").Run()
-	})
+	t.Cleanup(func() { os.RemoveAll(sock) })
+	data := filepath.Join(sock, "data")
 
-	if err := os.WriteFile(conf, []byte(fmt.Sprintf("[global]\nrepo1-type=posix\nrepo1-path=%s\nrepo1-retention-full=2\n[omni]\npg1-path=%s\npg1-port=%d\npg1-user=postgres\n", repo, data, port)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	pbr := func(args ...string) {
+	oldCfg, oldRun, oldWait := cfg, runCmd, scratchWaitFunc
+	t.Cleanup(func() { cfg, runCmd, scratchWaitFunc = oldCfg, oldRun, oldWait })
+	cfg.PGHost, cfg.PGUser, cfg.PGDatabase = sock, "postgres", "postgres"
+	cfg.PgDataDir, cfg.PgUnit = data, "test-unit"
+	cfg.PgBackRestConfig = filepath.Join(root, "pgbackrest.conf")
+	cfg.B2Prefix, cfg.B2Bucket, cfg.B2KeyID, cfg.B2AppKey = "backups/dom", "bucket", "id", "key"
+
+	run := func(name string, args ...string) {
 		t.Helper()
-		cmd := exec.Command("pgbackrest", append([]string{"--config=" + conf, "--stanza=omni"}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("pgbackrest %v: %v: %s", args, err, out)
+		if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %v: %s", name, args, err, out)
 		}
 	}
-	pbr("stanza-create")
-	itPsql(t, bin, data, port, "ALTER SYSTEM SET archive_mode=on")
-	itPsql(t, bin, data, port, "ALTER SYSTEM SET archive_command='pgbackrest --config="+conf+" --stanza=omni archive-push %p'")
-	itPsql(t, bin, data, port, "SELECT pg_reload_conf()")
-	itPsql(t, bin, data, port, "CREATE TABLE marker(id int PRIMARY KEY, v text)")
-	itPsql(t, bin, data, port, "INSERT INTO marker VALUES (1,'before')")
-	pbr("backup", "--type=full")
-	itPsql(t, bin, data, port, "INSERT INTO marker VALUES (2,'after')")
-	itPsql(t, bin, data, port, "SELECT pg_switch_wal()")
-	// Wait for the WAL to be archived.
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if itPsql(t, bin, data, port, "SELECT COALESCE(last_archived_wal,'') FROM pg_stat_archiver") != "" {
-			break
+	pgCtl := filepath.Join(bin, "pg_ctl")
+	startArgs := []string{"-D", data, "-l", filepath.Join(root, "log"), "-o", "-k " + sock + " -c listen_addresses=''"}
+	run(filepath.Join(bin, "initdb"), "-D", data, "-U", "postgres", "-A", "trust")
+	run(pgCtl, append(startArgs, "start")...)
+	t.Cleanup(func() { _ = exec.Command(pgCtl, "-D", data, "stop", "-m", "immediate").Run() })
+
+	// The rendered configuration, with a local repository in place of B2.
+	var conf []string
+	for _, l := range strings.Split(pgBackRestConfig("https://s3.us-east-005.backblazeb2.com", ""), "\n") {
+		switch {
+		case l == "repo1-type=s3":
+			l = "repo1-type=posix"
+		case strings.HasPrefix(l, "repo1-s3-"):
+			continue
+		case strings.HasPrefix(l, "repo1-path="):
+			p := strings.TrimPrefix(l, "repo1-path=")
+			if !strings.HasPrefix(p, "/") {
+				t.Fatalf("repository path %q does not start with /", p)
+			}
+			l = "repo1-path=" + root + p
 		}
-		time.Sleep(time.Second)
+		conf = append(conf, l)
 	}
-	out, err := exec.Command("pgbackrest", "--config="+conf, "--stanza=omni", "info", "--output=json").CombinedOutput()
-	if err != nil {
-		t.Fatalf("info: %v: %s", err, out)
+	if err := os.WriteFile(cfg.PgBackRestConfig, []byte(strings.Join(conf, "\n")), 0600); err != nil {
+		t.Fatal(err)
 	}
-	b, ok, err := newestUsableBackup(out, "18")
-	if err != nil || !ok {
-		t.Fatalf("newestUsableBackup ok=%v err=%v", ok, err)
-	}
-	restore := filepath.Join(root, "restore")
-	cmd := exec.Command("pgbackrest", "--config="+conf, "--stanza=omni", "restore",
-		"--set="+b.Label, "--pg1-path="+restore, "--archive-mode=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("restore: %v: %s", err, out)
-	}
-	// Start the restored cluster through the step 2 code paths:
-	// scratchServerArgs for the overrides, runScratchCtl for the start
-	// (as postgres via runuser when root), scratchPsql for queries.
-	if err := runScratchCtl(restore, port2); err != nil {
-		t.Fatalf("start restored cluster: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = exec.Command(filepath.Join(bin, "pg_ctl"), "-D", restore, "stop", "-m", "immediate").Run()
-	})
-	deadline = time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if v, err := scratchPsql(restore, port2, "postgres", "SELECT pg_is_in_recovery()"); err == nil && v == "f" {
-			break
+	restarts := 0
+	runCmd = func(name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && args[0] == "restart" {
+			restarts++
+			return exec.Command(pgCtl, append(startArgs, "-m", "fast", "restart")...).Output()
 		}
-		time.Sleep(time.Second)
+		return oldRun(name, args...)
 	}
-	got, err := scratchPsql(restore, port2, "postgres", "SELECT v FROM marker WHERE id=2")
-	if err != nil {
-		t.Fatalf("query restored cluster: %v", err)
+
+	if err := pgBackRestSpoolDirOwned(); err != nil && os.Geteuid() == 0 {
+		t.Fatal(err)
 	}
-	if got != "after" {
-		t.Fatalf("row after base backup: got %q, want after", got)
+	for _, dir := range []string{pgBackRestSpoolDir(), pgBackRestLogDir()} {
+		if err := os.MkdirAll(dir, 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Twice: the second round is every later start of the agent.
+	for i := 0; i < 2; i++ {
+		if err := ensureArchiveSettings(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensurePgBackRestStanza(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if restarts != 1 {
+		t.Errorf("PostgreSQL restarted %d times, want 1", restarts)
+	}
+	if _, ok, err := newestUsableBackupFromInfo(); ok || err != nil {
+		t.Fatalf("before the first backup: ok=%v err=%v, want no backup and no error", ok, err)
+	}
+
+	psql := func(sql string) {
+		t.Helper()
+		run(filepath.Join(bin, "psql"), "-h", sock, "-U", "postgres", "-w", "-X", "-c", sql)
+	}
+	psql("CREATE TABLE marker(id int PRIMARY KEY, v text)")
+	if err := pgBackRestBackup("full", "2.32.3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgBackRestBackup("incr", "2.32.3"); err != nil {
+		t.Fatal(err)
+	}
+	b, ok, err := newestUsableBackupFromInfo()
+	if err != nil || !ok || b.TimescaleDB != "2.32.3" {
+		t.Fatalf("newest backup %+v ok=%v err=%v, want one annotated 2.32.3", b, ok, err)
+	}
+
+	psql("INSERT INTO marker VALUES (2,'after')")
+	st := &localState{}
+	pgBackRestWALCheck(st, time.Now())
+	if st.LastBackupAt["wal"] == "" {
+		t.Fatal("the change log was not confirmed")
+	}
+
+	oldPlace := placeTimescaleFunc
+	placeTimescaleFunc = func(string) (func(), error) { return func() {}, nil }
+	t.Cleanup(func() { placeTimescaleFunc = oldPlace })
+	row := ""
+	scratchWaitFunc = func(scratch string, port int) error {
+		if err := oldWait(scratch, port); err != nil {
+			return err
+		}
+		var err error
+		row, err = scratchPsql(scratch, port, "postgres", "SELECT v FROM marker WHERE id=2")
+		return err
+	}
+	ran, err := runTestRestore(st, time.Now())
+	if err != nil || !ran {
+		t.Fatalf("test restore: ran=%v err=%v", ran, err)
+	}
+	if row != "after" {
+		t.Errorf("row written after the base backup: got %q, want after", row)
+	}
+	if _, err := os.Stat(scratchDirFunc()); !os.IsNotExist(err) {
+		t.Errorf("the scratch directory is still there: %v", err)
+	}
+	if err := pgBackRestExpire(); err != nil {
+		t.Errorf("expire: %v", err)
 	}
 }

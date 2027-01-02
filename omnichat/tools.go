@@ -16,17 +16,23 @@ import (
 // person: it initializes once, keeps tools/list for the source's
 // life, and calls tools/call. A tool's NeedsApproval is false only
 // when the server reports it read-only and its owner is omni, mci
-// or search; an absent hint means it writes. An isError result is
-// returned as text with IsError true. A mutate result sets
-// ToolResult.Meta[MetaFiled] per filedIDs.
-func NewToolSource(cfg Config) llmchat.ToolSource {
-	return &mcpSource{cfg: cfg, client: &http.Client{}}
+// or search, or one of trust: plugins whose reading tools the
+// application lets run without asking. An absent hint means it writes.
+// An isError result is returned as text with IsError true. A mutate
+// result sets ToolResult.Meta[MetaFiled] per filedIDs.
+func NewToolSource(cfg Config, trust ...string) llmchat.ToolSource {
+	trusted := map[string]bool{"omni": true, "mci": true, "search": true}
+	for _, owner := range trust {
+		trusted[owner] = true
+	}
+	return &mcpSource{cfg: cfg, client: &http.Client{}, trusted: trusted}
 }
 
 // mcpSource is one llmchat.ToolSource over one /mcp endpoint.
 type mcpSource struct {
-	cfg    Config
-	client *http.Client
+	cfg     Config
+	client  *http.Client
+	trusted map[string]bool // the owners whose reading tools run without asking
 
 	mu     sync.Mutex
 	init   bool
@@ -34,8 +40,6 @@ type mcpSource struct {
 	byName map[string]llmchat.Tool
 	seq    int
 }
-
-var trustedOwners = map[string]bool{"omni": true, "mci": true, "search": true}
 
 func (s *mcpSource) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	s.mu.Lock()
@@ -134,7 +138,7 @@ func (s *mcpSource) loadTools(ctx context.Context) error {
 		owner, _ := t.Meta["omni/owner"].(string)
 		tool := llmchat.Tool{
 			Name: t.Name, Description: t.Description, Parameters: t.InputSchema,
-			NeedsApproval: !(readOnly && trustedOwners[owner]),
+			NeedsApproval: !(readOnly && s.trusted[owner]),
 		}
 		tools = append(tools, tool)
 		byName[t.Name] = tool

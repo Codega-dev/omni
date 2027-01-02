@@ -156,6 +156,8 @@ func (w *world) nameOf(p *person) string {
 //	POST /omni/start           start it, and wait until the wiki answers
 //	POST /signin?who=eli       a new key for that person, from a new sign-in
 //	POST /chat?who=eli         install the chat plugin, with a scripted model, for them
+//	POST /search?who=eli       install the search plugin, with scripted models, for them
+//	POST /operator?who=pat     make that person an operator (omni admin grant)
 //	POST /push?path=a.md       commit the body to the published branch past omni
 //	POST /languages?folders=en,de  the wiki plugin again, with these language folders
 //	POST /app?dir=/built       publish a folder as the web app the server has at "/"
@@ -230,6 +232,23 @@ func (w *world) holdControl(secret string, jobs chan<- func()) http.Handler {
 		}
 		return "", fmt.Errorf("nobody is called %q", r.URL.Query().Get("who"))
 	})
+	handle("POST /search", func(r *http.Request, _ string) (string, error) {
+		for _, p := range w.staff() {
+			if strings.HasPrefix(p.email, r.URL.Query().Get("who")+"@") {
+				return "", w.addSearch(p)
+			}
+		}
+		return "", fmt.Errorf("nobody named %s", r.URL.Query().Get("who"))
+	})
+	handle("POST /operator", func(r *http.Request, _ string) (string, error) {
+		for _, p := range w.staff() {
+			if strings.HasPrefix(p.email, r.URL.Query().Get("who")+"@") {
+				w.omni("admin", "grant", "--email", p.email)
+				return "", nil
+			}
+		}
+		return "", fmt.Errorf("nobody is called %q", r.URL.Query().Get("who"))
+	})
 	handle("POST /push", func(r *http.Request, body string) (string, error) {
 		w.pushPast(r.URL.Query().Get("path"), body)
 		return "", nil
@@ -240,6 +259,14 @@ func (w *world) holdControl(secret string, jobs chan<- func()) http.Handler {
 		}
 		w.answers(w.t, w.rita)
 		return "", nil
+	})
+	handle("POST /repository", func(r *http.Request, body string) (string, error) {
+		var pages map[string]string
+		if err := json.Unmarshal([]byte(body), &pages); err != nil {
+			return "", err
+		}
+		q := r.URL.Query()
+		return "", w.addRepository(q.Get("name"), q.Get("title"), pages, q["editor"])
 	})
 	handle("POST /app", func(r *http.Request, _ string) (string, error) {
 		return w.publishApp(r.URL.Query().Get("dir"))
