@@ -188,6 +188,43 @@ func fallbackEntry(id, name, host string) json.RawMessage {
 	return b
 }
 
+// modelLabels maps a model id to the label CHAT_MODELS gives it. An id
+// listed without a label of its own has no entry.
+func modelLabels(cfg Config) map[string]string {
+	labels := map[string]string{}
+	for _, e := range offeredModels(cfg) {
+		if e.Label != e.ID {
+			labels[e.ID] = e.Label
+		}
+	}
+	return labels
+}
+
+// withName returns a server's model entry with its name set to the
+// configured label, every other field as the server sent it. A server
+// may list a model under an alias that says nothing about what runs
+// there; the label in CHAT_MODELS is the operator's name for it. An
+// empty label, or an entry that is not an object, is returned as is.
+func withName(raw json.RawMessage, label string) json.RawMessage {
+	if label == "" {
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return raw
+	}
+	name, err := json.Marshal(label)
+	if err != nil {
+		return raw
+	}
+	fields["name"] = name
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 func (s *server) allowedModelIDs() (map[string]bool, bool) {
 	if strings.TrimSpace(s.cfg.Models) == "" {
 		return nil, false
@@ -210,6 +247,7 @@ func (s *server) openAIModels(ctx context.Context, _ []byte) ([]byte, error) {
 		return openAIError(401, err.Error(), "authentication_error", "unauthenticated"), nil
 	}
 	allowed, filtering := s.allowedModelIDs()
+	labels := modelLabels(s.cfg)
 	var data []json.RawMessage
 	seenEndpoints := map[string]bool{}
 	for idx, si := range s.seats() {
@@ -217,7 +255,7 @@ func (s *server) openAIModels(ctx context.Context, _ []byte) ([]byte, error) {
 		entries, failed := s.fetchSeatModels(s.baseCtx(), si.seat, false)
 		if failed {
 			host := endpointHost(si.seat.Endpoint)
-			data = append(data, fallbackEntry(si.seat.Model, "", host))
+			data = append(data, fallbackEntry(si.seat.Model, labels[si.seat.Model], host))
 			if !si.strong {
 				for _, e := range offeredModels(s.cfg) {
 					if e.ID == si.seat.Model {
@@ -237,7 +275,7 @@ func (s *server) openAIModels(ctx context.Context, _ []byte) ([]byte, error) {
 			if filtering && !allowed[e.id] {
 				continue
 			}
-			seatData = append(seatData, e.raw)
+			seatData = append(seatData, withName(e.raw, labels[e.id]))
 		}
 		// The default server's configured model leads the list; its
 		// other entries follow in the order the server gave.

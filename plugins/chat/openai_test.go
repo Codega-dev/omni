@@ -192,6 +192,57 @@ func modelIDs(t *testing.T, raw []byte) []string {
 	return ids
 }
 
+// TestOpenAIModels_ConfiguredLabelIsTheName: a label in CHAT_MODELS is
+// the name clients show, whether the server answers (with or without a
+// name of its own) or not. The entry's other fields stay, and an id
+// listed without a label keeps the server's name.
+func TestOpenAIModels_ConfiguredLabelIsTheName(t *testing.T) {
+	type entry struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Extra int    `json:"extra"`
+	}
+	list := func(endpoint string) map[string]entry {
+		t.Helper()
+		srv := &server{store: newFakeStore(), rootCtx: context.Background(), cfg: Config{
+			Default:         Seat{Endpoint: endpoint, Model: "alias"},
+			Models:          "alias=Real Name (local),named=Ours,plain",
+			TurnTimeoutSecs: 10,
+		}}
+		raw, err := srv.openAIModels(openAICtx("u1"), []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body := decodeStatusBody(t, raw)
+		var got struct {
+			Data []entry `json:"data"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode: %v (%s)", err, body)
+		}
+		out := map[string]entry{}
+		for _, e := range got.Data {
+			out[e.ID] = e
+		}
+		return out
+	}
+	up := newFakeUpstream(t, `{"object":"list","data":[{"id":"alias","extra":7},{"id":"named","name":"Theirs"},{"id":"plain","name":"Server Name"}]}`, 200, nil)
+	got := list(up.srv.URL)
+	for id, want := range map[string]entry{
+		"alias": {ID: "alias", Name: "Real Name (local)", Extra: 7},
+		"named": {ID: "named", Name: "Ours"},
+		"plain": {ID: "plain", Name: "Server Name"},
+	} {
+		if got[id] != want {
+			t.Errorf("%s = %+v, want %+v", id, got[id], want)
+		}
+	}
+	down := newFakeUpstream(t, `{}`, 500, nil)
+	if got := list(down.srv.URL)["alias"].Name; got != "Real Name (local)" {
+		t.Errorf("name with the server down = %q, want the configured label", got)
+	}
+}
+
 func TestOpenAIModels_DefaultModelFirst(t *testing.T) {
 	d := newFakeUpstream(t, `{"object":"list","data":[{"id":"b","object":"model"},{"id":"a","object":"model"},{"id":"c","object":"model"}]}`, 200, nil)
 	s := newFakeUpstream(t, `{"object":"list","data":[{"id":"x","object":"model"},{"id":"y","object":"model"}]}`, 200, nil)

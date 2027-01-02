@@ -156,7 +156,8 @@ whose comment the plugin's own user wrote as `error`
 and `chat.openai.completions.cancel` serve omni's `/v1` routes. Each seat's
 endpoint is treated as a model server: `chat.openai.models` asks every
 configured server for `GET <endpoint>/models` (once per distinct endpoint,
-cached 60 s) and passes entries through unchanged, filtered to `CHAT_MODELS`
+cached 60 s) and passes entries through, a label in `CHAT_MODELS` replacing the
+entry's `name` and nothing else, filtered to `CHAT_MODELS`
 plus the two seat models when `CHAT_MODELS` is non-empty. A server whose
 list cannot be read contributes its configured model (and, for the default
 server, the `CHAT_MODELS` ids with their labels). `chat.openai.completions`
