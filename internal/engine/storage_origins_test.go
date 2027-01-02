@@ -22,10 +22,8 @@ table Alphas {
 		t.Fatalf("StorageOrigins() = %v, want empty", eng.StorageOrigins())
 	}
 
-	prev := storage.Credentials{}
-	// Restore whatever was installed before; SetCredentials(nil) clears.
-	// The test's own credentials must not leak into other tests.
-	t.Cleanup(func() { storage.SetCredentials(prev) })
+	// The cleanup clears the test's credentials.
+	t.Cleanup(func() { storage.SetCredentials(nil) })
 	storage.SetCredentials(storage.Credentials{
 		"AWS_ACCESS_KEY_ID":     "id",
 		"AWS_SECRET_ACCESS_KEY": "secret",
