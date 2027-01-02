@@ -64,6 +64,9 @@ update themselves every hour (`omni-update.timer`, see "Automatic updates" in
 
 ## Retention
 
-The index covers the newest three releases. Older releases stay on GitHub and
+`build-rpm.sh` ends by running `scripts/prune-rpmbuild.sh`, which keeps only
+the three newest releases in `~/rpmbuild` (over all packages together) and
+drops source archives of other versions; a prune failure warns but does not
+fail the build. The index covers the newest three releases. Older releases stay on GitHub and
 can be downloaded by hand; `dnf` no longer sees them. Deleting a release
 rebuilds the index without it, which is how a bad build is withdrawn.
