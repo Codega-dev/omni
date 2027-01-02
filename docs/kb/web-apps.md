@@ -173,6 +173,19 @@ The app surface carries the same security headers and CSP as the static
 webapp directory: `nosniff`, `no-referrer`, `DENY` framing, and a CSP that
 pins the app's API origin.
 
+`connect-src` names the app's own origin, the API origin over `https` and
+`wss`, and the exact origin of each `@storage` backend in the served schema
+that hands out presigned URLs. These origins are taken from the backend
+itself: for example the bucket's virtual-hosted host, the endpoint host with
+`path_style`, and `api.cloudinary.com`/`res.cloudinary.com`. There is never
+a wildcard. Backends omni serves itself (local, Drive byte mode) and
+reference backends add nothing. The policy follows schema reloads without a
+restart.
+
+The bucket's CORS rules must allow the site's origin for `GET` and `PUT`
+(including the preflight `OPTIONS`); otherwise the browser still refuses
+the request.
+
 An app may show pages of other sites in frames, such as a film or a shared
 document. It names their sites in its `index.html`, and the CSP lets the
 browser frame those and no other:
