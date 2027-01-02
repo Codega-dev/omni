@@ -2,22 +2,33 @@ package storage
 
 import (
 	"context"
+	"net"
+	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	smithyendpoints "github.com/aws/smithy-go/endpoints"
 )
 
-// virtualHostResolver forces virtual-hosted addressing (bucket.host)
-// even when the AWS SDK would fall back to path style because the bucket
-// name is not a valid DNS label (e.g. shorter than 3 characters). The
-// default endpoint resolver only virtual-hosts DNS-compatible bucket
-// names; the rest get path style regardless of UsePathStyle. Backends
-// that expect virtual hosting (AWS S3, R2, Backblaze B2) need the bucket
-// in the host, and BrowserOrigins relies on the real presigned host.
+// virtualHostResolver virtual-hosts (bucket.host) only the one case the
+// AWS SDK's default resolver gets wrong for this server: a single
+// lowercase DNS label bucket (^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$, no
+// dots) shorter than 3 characters, on a hostname endpoint, when the SDK
+// returned a path-style endpoint. The SDK falls back to path style for
+// DNS-safe names shorter than 3 characters, such as the test bucket 'b',
+// even though virtual-hosting them is safe.
+//
+// Every other bucket keeps the SDK's addressing unchanged: dotted,
+// uppercase, or underscored names, buckets already virtual-hosted by the
+// SDK, IP-address endpoints, and ForcePathStyle (path_style=true).
+// Backends that expect virtual hosting (AWS S3, R2, Backblaze B2) get
+// the bucket in the host for the short-label case, and BrowserOrigins
+// relies on the real presigned host.
 type virtualHostResolver struct {
 	next s3.EndpointResolverV2
 }
+
+var singleLabelBucket = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func newVirtualHostResolver() s3.EndpointResolverV2 {
 	return &virtualHostResolver{next: s3.NewDefaultEndpointResolverV2()}
@@ -35,7 +46,14 @@ func (r *virtualHostResolver) ResolveEndpoint(ctx context.Context, params s3.End
 		return ep, nil
 	}
 	bucket := *params.Bucket
+	if !singleLabelBucket.MatchString(bucket) {
+		return ep, nil
+	}
 	if strings.HasPrefix(ep.URI.Host, bucket+".") {
+		return ep, nil
+	}
+	host := ep.URI.Hostname()
+	if net.ParseIP(host) != nil {
 		return ep, nil
 	}
 	ep.URI.Host = bucket + "." + ep.URI.Host
