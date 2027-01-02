@@ -248,7 +248,11 @@ func appHostHandler(route appRoute, d appHostDeps) http.Handler {
 		}
 		fmu.Lock()
 		if cachedFiles == nil || cachedDir != dir {
-			cachedFiles = webappHandler(dir, d.publicOrigin)
+			var storageOrigins func() []string
+			if d.eng != nil {
+				storageOrigins = d.eng.StorageOrigins
+			}
+			cachedFiles = webappHandler(dir, d.publicOrigin, storageOrigins)
 			cachedDir = dir
 		}
 		files := cachedFiles

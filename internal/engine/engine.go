@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,10 +39,10 @@ import (
 // every new WebSocket connection observes a fully-built schema — never a
 // partial one, and never a build that failed.
 type Engine struct {
-	schema   atomic.Pointer[graphql.Schema]
-	ws       *WebSocketHandler
-	storages FileStorages
-	router   *PluginRouter
+	schema atomic.Pointer[graphql.Schema]
+	ws     *WebSocketHandler
+	state  atomic.Pointer[engineState]
+	router *PluginRouter
 
 	// Retained so Reload can rebuild the schema against a new IR without
 	// re-creating the data source or event hub. cfg.Permissions and
@@ -58,6 +59,38 @@ type Engine struct {
 	// boundRootFields is the set of GraphQL root field names a caller
 	// bound to a group may select.
 	boundRootFields atomic.Pointer[map[string]bool]
+}
+
+// engineState pairs the file storages with their browser origins so
+// New and Reload can swap both together, atomically.
+type engineState struct {
+	storages FileStorages
+	origins  []string
+}
+
+func storageOrigins(storages FileStorages) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, inner := range storages {
+		for _, st := range inner {
+			for _, o := range storage.BrowserOrigins(context.Background(), st) {
+				if _, ok := seen[o]; ok {
+					continue
+				}
+				seen[o] = struct{}{}
+				out = append(out, o)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (e *Engine) currentState() *engineState {
+	if s := e.state.Load(); s != nil {
+		return s
+	}
+	return &engineState{}
 }
 
 // Config is the bundle of dependencies New needs.
@@ -190,13 +223,13 @@ func New(cfg Config) (*Engine, error) {
 	// process register_handlers / rpc.response from connected plugins.
 	ws.Router = router
 	e := &Engine{
-		ws:       ws,
-		storages: storages,
-		router:   router,
-		cfg:      cfg,
-		src:      src,
-		hub:      hub,
+		ws:     ws,
+		router: router,
+		cfg:    cfg,
+		src:    src,
+		hub:    hub,
 	}
+	e.state.Store(&engineState{storages: storages, origins: storageOrigins(storages)})
 	e.schema.Store(&schema)
 	e.ws.BoundRootFieldGate = e.boundRootFieldError
 	e.boundRootFields.Store(&allowed)
@@ -261,6 +294,9 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 // request and every new WebSocket connection uses newIR; in-flight WebSocket
 // connections keep the schema they connected with and pick up newIR when they
 // reconnect. The plugin router and its registered plugins are untouched.
+// Reload also swaps in the new file storages and their browser origins,
+// together with the schema; a failed Reload leaves the old storages and
+// origins in place.
 //
 // Newly-added LocalStorage file blocks still need a process restart to mount
 // their dev serve handler (cmd/server mounts those once at boot from
@@ -268,12 +304,13 @@ func (cfg Config) buildSchema(src DataSource, hub hubAdapter, irSchema ir.Schema
 func (e *Engine) Reload(newIR ir.Schema) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	schema, _, allowed, err := e.cfg.buildSchema(e.src, e.hub, newIR, NewHooks())
+	schema, storages, allowed, err := e.cfg.buildSchema(e.src, e.hub, newIR, NewHooks())
 	if err != nil {
 		return fmt.Errorf("engine.Reload: %w", err)
 	}
 	e.cfg.IR = newIR
 	e.schema.Store(&schema)
+	e.state.Store(&engineState{storages: storages, origins: storageOrigins(storages)})
 	e.ws.SetSchema(schema)
 	e.boundRootFields.Store(&allowed)
 	if e.cfg.Permissions != nil {
@@ -308,7 +345,22 @@ func (e *Engine) KillPlugin(pluginID, reason string) bool { return e.ws.KillPlug
 // local URLs resolve. Remote adapters (Backblaze, S3) contribute
 // nothing — their bytes go client↔storage directly.
 func (e *Engine) LocalFileHandlers() map[string]http.Handler {
-	return e.storages.LocalServeHandlers()
+	return e.currentState().storages.LocalServeHandlers()
+}
+
+// StorageOrigins returns the sorted, de-duplicated browser origins of
+// the current file storages' presigned URLs. It returns nil or empty
+// when the schema has no byte-storage backend that hands out presigned
+// URLs. Safe to call concurrently with Reload; the returned slice is a
+// copy callers may keep.
+func (e *Engine) StorageOrigins() []string {
+	origins := e.currentState().origins
+	if len(origins) == 0 {
+		return nil
+	}
+	out := make([]string, len(origins))
+	copy(out, origins)
+	return out
 }
 
 // DriveFileHandlers returns the federated-download handlers for any
@@ -317,7 +369,7 @@ func (e *Engine) LocalFileHandlers() map[string]http.Handler {
 // the self-verifying local handlers they must never sit outside the
 // auth chain.
 func (e *Engine) DriveFileHandlers() map[string]http.Handler {
-	return e.storages.FederatedHandlers()
+	return e.currentState().storages.FederatedHandlers()
 }
 
 // FileStorage returns the storage backend one file block declared, keyed
@@ -326,7 +378,7 @@ func (e *Engine) DriveFileHandlers() map[string]http.Handler {
 // route reads version bytes through it; nil when the block or adapter is
 // absent.
 func (e *Engine) FileStorage(table, adapter string) storage.Storage {
-	if inner, ok := e.storages[table]; ok {
+	if inner, ok := e.currentState().storages[table]; ok {
 		return inner[adapter]
 	}
 	return nil

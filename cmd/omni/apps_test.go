@@ -466,7 +466,7 @@ func publishRequest(t *testing.T, h http.Handler, userID, body string) *httptest
 // the first version rolling back.
 func TestPublishAppGoesLive(t *testing.T) {
 	p, db, live, appsDir := publishRig(t, true)
-	serving := mainAppHandler(live, "", "https://app.example.test")
+	serving := mainAppHandler(live, "", "https://app.example.test", nil)
 	get := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		serving.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -760,7 +760,7 @@ func TestMainAppFallsBackToWebappDir(t *testing.T) {
 	}
 
 	live := &liveApps{}
-	h := mainAppHandler(live, webDir, "https://app.example.test")
+	h := mainAppHandler(live, webDir, "https://app.example.test", nil)
 
 	get := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -777,7 +777,7 @@ func TestMainAppFallsBackToWebappDir(t *testing.T) {
 		t.Errorf("after publish: status = %d body = %q, want 200 / live", w.Code, w.Body.String())
 	}
 
-	empty := mainAppHandler(&liveApps{}, "", "https://app.example.test")
+	empty := mainAppHandler(&liveApps{}, "", "https://app.example.test", nil)
 	w := httptest.NewRecorder()
 	empty.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	if w.Code != http.StatusNotFound {
@@ -866,7 +866,7 @@ func TestBootRestoresLiveApp(t *testing.T) {
 			t.Fatal(err)
 		}
 		live := &liveApps{}
-		h := mainAppHandler(live, webDir, "https://app.example.test")
+		h := mainAppHandler(live, webDir, "https://app.example.test", nil)
 		get := func() *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))

@@ -72,9 +72,10 @@ func newS3Storage(config map[string]string, creds Credentials) (Storage, error) 
 	}
 
 	opts := s3.Options{
-		Region:       region,
-		Credentials:  credentials.NewStaticCredentialsProvider(keyID, secret, ""),
-		UsePathStyle: config["path_style"] == "true",
+		Region:             region,
+		Credentials:        credentials.NewStaticCredentialsProvider(keyID, secret, ""),
+		UsePathStyle:       config["path_style"] == "true",
+		EndpointResolverV2: newVirtualHostResolver(),
 	}
 	if ep := config["endpoint"]; ep != "" {
 		opts.BaseEndpoint = aws.String(ep)

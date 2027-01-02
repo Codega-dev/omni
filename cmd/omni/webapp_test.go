@@ -19,7 +19,7 @@ func TestWebappHandler(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "garnish.wasm"), []byte("\x00asm\x01\x00\x00\x00"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := webappHandler(dir, "https://codega.io")
+	h := webappHandler(dir, "https://codega.io", nil)
 
 	cases := []struct {
 		path       string
@@ -62,7 +62,7 @@ func TestWebappHandlerBrotli(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "garnish.wasm.br"), brBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := webappHandler(dir, "https://codega.io")
+	h := webappHandler(dir, "https://codega.io", nil)
 
 	// Accepts br → precompressed.
 	req := httptest.NewRequest(http.MethodGet, "/garnish.wasm", nil)
@@ -112,7 +112,7 @@ func TestWebappHandlerFonts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "fonts", "a.ttf"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := webappHandler(dir, "https://codega.io")
+	h := webappHandler(dir, "https://codega.io", nil)
 
 	// Raw hashed font.
 	req := httptest.NewRequest(http.MethodGet, "/fonts/a.0123456789ab.ttf", nil)
@@ -199,7 +199,7 @@ func TestWebappHandler_NotFoundPage(t *testing.T) {
 	}
 	write("index.html", "app")
 	write("app.js", "code")
-	h := webappHandler(dir, "https://wiki.example.com")
+	h := webappHandler(dir, "https://wiki.example.com", nil)
 	get := func(path, accept string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Accept", accept)

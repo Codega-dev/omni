@@ -67,10 +67,11 @@ func newBackblazeStorage(config map[string]string, creds Credentials) (Storage, 
 	}
 
 	client := s3.New(s3.Options{
-		Region:       region,
-		BaseEndpoint: aws.String(endpoint),
-		Credentials:  credentials.NewStaticCredentialsProvider(keyID, appKey, ""),
-		UsePathStyle: config["path_style"] == "true",
+		Region:             region,
+		BaseEndpoint:       aws.String(endpoint),
+		Credentials:        credentials.NewStaticCredentialsProvider(keyID, appKey, ""),
+		UsePathStyle:       config["path_style"] == "true",
+		EndpointResolverV2: newVirtualHostResolver(),
 	})
 	return &BackblazeStorage{
 		bucket:            bucket,
