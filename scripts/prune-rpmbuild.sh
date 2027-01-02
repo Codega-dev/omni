@@ -134,7 +134,7 @@ if [ -d "$RPMBUILD/SOURCES" ]; then
                 "${pkg}"-*.tar.gz)
                     ver="${name#"${pkg}-"}"
                     ver="${ver%.tar.gz}"
-                    case "$ver" in ''|*[!0-9.]*|.*|*.|*..*) continue 2 ;; esac
+                    case "$ver" in ''|*[!0-9.]*|.*|*.|*..*) continue ;; esac
                     [ "$ver" = "$VERSION" ] && break
                     size=$(stat -c %s -- "$path" 2>/dev/null || echo 0)
                     if rm -f -- "$path" 2>/dev/null; then

@@ -80,6 +80,14 @@ func TestPruneRpmbuild(t *testing.T) {
 	makeFile(t, root, src("omni-0.1.17.tar.gz"))
 	makeFile(t, root, src("omni-0.1.18.tar.gz"))
 	makeFile(t, root, src("omni-0.1.9.tar.gz"))
+	// Plugin and omni-backup archives: stale versions of these must go
+	// too, even though their names also start with "omni-".
+	makeFile(t, root, src("omni-git-plugin-0.1.17.tar.gz"))
+	makeFile(t, root, src("omni-git-plugin-0.1.18.tar.gz"))
+	makeFile(t, root, src("omni-git-plugin-0.1.9.tar.gz"))
+	makeFile(t, root, src("omni-wiki-plugin-0.1.18.tar.gz"))
+	makeFile(t, root, src("omni-backup-0.1.17.tar.gz"))
+	makeFile(t, root, src("omni-backup-0.1.9.tar.gz"))
 
 	out, err := runPrune(t, bash, "0.1.17", root)
 	if err != nil {
@@ -113,6 +121,12 @@ func TestPruneRpmbuild(t *testing.T) {
 	mustExist(t, root, src("omni-0.1.17.tar.gz"))
 	mustNotExist(t, root, src("omni-0.1.18.tar.gz"))
 	mustNotExist(t, root, src("omni-0.1.9.tar.gz"))
+	mustExist(t, root, src("omni-git-plugin-0.1.17.tar.gz"))
+	mustNotExist(t, root, src("omni-git-plugin-0.1.18.tar.gz"))
+	mustNotExist(t, root, src("omni-git-plugin-0.1.9.tar.gz"))
+	mustNotExist(t, root, src("omni-wiki-plugin-0.1.18.tar.gz"))
+	mustExist(t, root, src("omni-backup-0.1.17.tar.gz"))
+	mustNotExist(t, root, src("omni-backup-0.1.9.tar.gz"))
 
 	// Second run: nothing to remove, nothing printed.
 	out, err = runPrune(t, bash, "0.1.17", root)
