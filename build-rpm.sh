@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Build all twelve omni RPMs with rpmbuild (eleven x86_64 packages and the noarch omni-release).
+# After every package is built and copied to dist/, scripts/prune-rpmbuild.sh
+# keeps only the three newest releases in ~/rpmbuild (and drops stale source
+# archives); a prune failure warns but does not fail the build.
 #
 # Prerequisites:
 #   dnf install rpm-build gcc git, and the Go that go.mod names (dnf or go.dev)
@@ -18,6 +21,11 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 cd "$(dirname "$0")"
+
+# The one list of packages to build; scripts/prune-rpmbuild.sh sources the
+# same file, so a package added here is pruned too.
+# shellcheck source=scripts/packages.sh
+. scripts/packages.sh
 
 # The specs name golang as a build requirement, which rpmbuild looks up in the
 # RPM database: a Go installed from go.dev is not there, and an older golang
@@ -59,7 +67,8 @@ for plug in git wiki search comms auth relay accounting chat warehouse; do
     ( cd "${TMPDIR}/omni-${VERSION}/plugins/${plug}" && go mod vendor )
 done
 
-for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-warehouse-plugin omni-backup; do
+for pkg in "${PACKAGES[@]}"; do
+    [ "$pkg" = "omni-release" ] && continue
     tar -czf ~/rpmbuild/SOURCES/${pkg}-${VERSION}.tar.gz \
         -C "${TMPDIR}" \
         --transform "s|^omni-${VERSION}|${pkg}-${VERSION}|" \
@@ -106,7 +115,8 @@ rpmbuild -bb --nodeps \
 cp ~/rpmbuild/RPMS/noarch/omni-release-${VERSION}-${RELEASE}.noarch.rpm dist/
 echo "    -> dist/omni-release-${VERSION}-${RELEASE}.noarch.rpm"
 
-for pkg in omni omni-git-plugin omni-wiki-plugin omni-search-plugin omni-comms-plugin omni-chat-plugin omni-auth-plugin omni-relay-plugin omni-accounting-plugin omni-warehouse-plugin omni-backup; do
+for pkg in "${PACKAGES[@]}"; do
+    [ "$pkg" = "omni-release" ] && continue
     echo "==> ${pkg} ${VERSION}-${RELEASE}"
     cp "packaging/${pkg}.spec" ~/rpmbuild/SPECS/
     rpmbuild -bb --nodeps \
@@ -121,3 +131,8 @@ done
 echo ""
 echo "==> Done. RPMs in dist/:"
 ls -1 dist/*.rpm
+
+# Last step: prune ~/rpmbuild to the three newest releases. A failure here
+# warns only — the packages are built and in dist/ by now.
+bash scripts/prune-rpmbuild.sh "${VERSION}" || \
+    echo "warning: prune-rpmbuild failed; ~/rpmbuild left as-is" >&2
