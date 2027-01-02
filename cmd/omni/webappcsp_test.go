@@ -16,7 +16,7 @@ const cspTestPage = "<!DOCTYPE html><html><head><style>body{margin:0}</style></h
 	"<script>\r\n  const KEY = \"garnish_apikey\";\r\n</script>\n</body></html>"
 
 func TestWebappCSP(t *testing.T) {
-	policy := webappCSP([]byte(cspTestPage), "https://codega.io")
+	policy := webappCSP([]byte(cspTestPage), "https://codega.io", nil)
 	sum := sha256.Sum256([]byte("\n  const KEY = \"garnish_apikey\";\n"))
 	want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	for _, part := range []string{
@@ -45,7 +45,7 @@ func TestWebappCSPFrames(t *testing.T) {
 		{`<meta name="omni-frame-src" content="https://video.example  https://*.maps.example">`, "frame-src 'self' https://video.example https://*.maps.example;"},
 		{`<meta name="omni-frame-src" content="* https: http://plain.example https://* https://a.example;script-src data: 'unsafe-inline'">`, "frame-src 'self';"},
 	} {
-		policy := webappCSP([]byte(c.meta+cspTestPage), "https://codega.io")
+		policy := webappCSP([]byte(c.meta+cspTestPage), "https://codega.io", nil)
 		if !strings.Contains(policy, c.want) {
 			t.Errorf("%q: policy lacks %q:\n%s", c.meta, c.want, policy)
 		}
@@ -63,7 +63,7 @@ func TestWebappServesCSPOnIndexOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "wasm_exec.js"), []byte("//"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := webappHandler(dir, "https://codega.io")
+	h := webappHandler(dir, "https://codega.io", nil)
 	get := func(path string) http.Header {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

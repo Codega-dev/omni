@@ -92,7 +92,7 @@ func (l *liveApps) GroupDirs() map[string]string {
 // OMNI_WEBAPP_DIR static directory until then, and 404 when neither is
 // set. The live pointer is consulted per request, so a publish takes
 // effect without a restart.
-func mainAppHandler(live *liveApps, webappDir, apiOrigin string) http.Handler {
+func mainAppHandler(live *liveApps, webappDir, apiOrigin string, storageOrigins func() []string) http.Handler {
 	var mu sync.Mutex
 	var cachedDir string
 	var cached http.Handler
@@ -110,7 +110,7 @@ func mainAppHandler(live *liveApps, webappDir, apiOrigin string) http.Handler {
 		}
 		mu.Lock()
 		if cached == nil || cachedDir != dir {
-			cached = webappHandler(dir, apiOrigin)
+			cached = webappHandler(dir, apiOrigin, storageOrigins)
 			cachedDir = dir
 		}
 		h := cached

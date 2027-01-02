@@ -1516,7 +1516,7 @@ func main() {
 	}
 	if webappDir != "" || cfg.AppsDir != "" {
 		http.Handle("/", obs.HTTPMiddleware("webapp",
-			mainAppHandler(rootLive, webappDir, cfg.OAuthRedirectBase)))
+			mainAppHandler(rootLive, webappDir, cfg.OAuthRedirectBase, eng.StorageOrigins)))
 		obs.Logger.Info("web app catch-all mounted", "fallback_dir", webappDir, "live_dir", cfg.AppsDir)
 	}
 

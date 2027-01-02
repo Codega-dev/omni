@@ -34,10 +34,10 @@ import (
 //
 // HTML pages also carry a Content-Security-Policy (webappcsp.go). apiOrigin
 // is the server's public origin, which the app calls for its API.
-func webappHandler(dir, apiOrigin string) http.Handler {
+func webappHandler(dir, apiOrigin string, storageOrigins func() []string) http.Handler {
 	fs := http.FileServer(http.Dir(dir))
-	index := &webappPolicy{path: filepath.Join(dir, "index.html"), apiOrigin: apiOrigin}
-	missing := &webappPolicy{path: filepath.Join(dir, "404.html"), apiOrigin: apiOrigin}
+	index := &webappPolicy{path: filepath.Join(dir, "index.html"), apiOrigin: apiOrigin, storageOrigins: storageOrigins}
+	missing := &webappPolicy{path: filepath.Join(dir, "404.html"), apiOrigin: apiOrigin, storageOrigins: storageOrigins}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Security headers for the app surface:
 		//   - nosniff: don't let a browser MIME-sniff a response into something

@@ -47,7 +47,13 @@ var (
 // keeps an app from framing whatever an address in its data says. Anything that
 // is not an https site is left out, and without the tag only this origin may be
 // framed.
-func webappCSP(page []byte, apiOrigin string) string {
+//
+// storageOrigins names the exact origins of the schema's presigned-URL
+// backends, in the order given; each valid one is appended to connect-src
+// after the API origins, skipping any already listed. A value containing
+// '*' or not an http/https origin (scheme and host, port allowed, no path,
+// query or fragment) is dropped, so connect-src never names a wildcard.
+func webappCSP(page []byte, apiOrigin string, storageOrigins []string) string {
 	scripts := []string{"'self'", "'wasm-unsafe-eval'"}
 	for _, m := range inlineScriptRE.FindAllSubmatch(page, -1) {
 		if scriptSrcRE.Match(m[1]) {
@@ -58,6 +64,21 @@ func webappCSP(page []byte, apiOrigin string) string {
 	connect := []string{"'self'"}
 	if u, err := url.Parse(strings.TrimSpace(apiOrigin)); err == nil && u.Host != "" {
 		connect = append(connect, "https://"+u.Host, "wss://"+u.Host)
+	}
+	for _, origin := range storageOrigins {
+		if !validStorageOrigin(origin) {
+			continue
+		}
+		seen := false
+		for _, c := range connect {
+			if c == origin {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			connect = append(connect, origin)
+		}
 	}
 	frames := []string{"'self'"}
 	if m := frameMetaRE.FindSubmatch(page); m != nil {
@@ -82,6 +103,20 @@ func webappCSP(page []byte, apiOrigin string) string {
 	}, "; ")
 }
 
+// validStorageOrigin reports whether origin is an http or https origin:
+// scheme and host, port allowed, no path, query or fragment, and no
+// wildcard.
+func validStorageOrigin(origin string) bool {
+	if strings.Contains(origin, "*") {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	return u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
 // cspHash is the CSP source for an inline block. Browsers hash the element's
 // text after the HTML parser has turned CRLF and lone CR into LF, so a file
 // built with Windows line endings must be normalized the same way first.
@@ -93,15 +128,20 @@ func cspHash(content []byte) string {
 }
 
 // webappPolicy caches the policy for one HTML file, recomputed when the
-// file changes on disk (a redeploy replaces index.html in place).
+// file changes on disk (a redeploy replaces index.html in place) or when
+// the storage origins change (a schema reload adds or drops a presigned-URL
+// backend). storageOrigins, when non-nil, reports the current origins.
 type webappPolicy struct {
-	path      string
-	apiOrigin string
+	path           string
+	apiOrigin      string
+	storageOrigins func() []string
 
-	mu     sync.Mutex
-	mod    time.Time
-	size   int64
-	policy string
+	mu            sync.Mutex
+	mod           time.Time
+	size          int64
+	policy        string
+	builtOrigins  []string
+	originsLoaded bool
 }
 
 // get returns the policy for the file, or "" when it cannot be read; the
@@ -111,15 +151,35 @@ func (p *webappPolicy) get() string {
 	if err != nil {
 		return ""
 	}
+	var origins []string
+	if p.storageOrigins != nil {
+		origins = p.storageOrigins()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.policy != "" && info.ModTime().Equal(p.mod) && info.Size() == p.size {
+	if p.policy != "" && info.ModTime().Equal(p.mod) && info.Size() == p.size &&
+		p.originsLoaded && originsEqual(origins, p.builtOrigins) {
 		return p.policy
 	}
 	page, err := os.ReadFile(p.path)
 	if err != nil {
 		return ""
 	}
-	p.mod, p.size, p.policy = info.ModTime(), info.Size(), webappCSP(page, p.apiOrigin)
+	p.mod, p.size, p.policy = info.ModTime(), info.Size(), webappCSP(page, p.apiOrigin, origins)
+	p.builtOrigins = origins
+	p.originsLoaded = true
 	return p.policy
+}
+
+// originsEqual reports whether two origin lists are identical in order.
+func originsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
