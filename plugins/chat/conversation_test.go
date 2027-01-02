@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -882,6 +883,31 @@ func TestConvClientsWishesReachTheModel(t *testing.T) {
 	}
 	if n := len(ft.commentsSnapshot()); n != 2 {
 		t.Errorf("%d comments, want the question and the answer", n)
+	}
+}
+
+// A saved conversation's tools reach the model server under the OpenAI field names. The
+// body is read as maps: decoding into a struct ignores case, and the names' case is what
+// a server refuses.
+func TestConvToolsReachTheModel(t *testing.T) {
+	up := &convUpstream{script: []string{`{"choices":[{"delta":{"content":"ok"}}]}`}}
+	srv, ft, _ := newConvServer(t, up, Config{})
+	tools := []any{map[string]any{"type": "function", "function": map[string]any{
+		"name": "query", "description": "reads rows", "parameters": map[string]any{"type": "object"},
+	}}}
+	body, _ := json.Marshal(map[string]any{"conversation": "tk-1", "request": map[string]any{
+		"model": "m1", "tools": tools, "messages": []map[string]any{{"role": "user", "content": "hi"}},
+	}})
+	if _, err := srv.openAICompletions(convCtx(), body); err != nil {
+		t.Fatal(err)
+	}
+	waitTurnDone(t, ft, "tk-1", "done")
+	var sent map[string]any
+	if err := json.Unmarshal(up.lastBody, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sent["tools"], any(tools)) {
+		t.Errorf("tools sent = %v, want %v", sent["tools"], tools)
 	}
 }
 

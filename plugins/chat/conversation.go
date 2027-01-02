@@ -529,7 +529,7 @@ type convWireToolCall struct {
 type convWireRequest struct {
 	Model           string            `json:"model"`
 	Messages        []convWireMessage `json:"messages"`
-	Tools           []provider.Tool   `json:"tools,omitempty"`
+	Tools           json.RawMessage   `json:"tools,omitempty"` // from provider.WireToolsJSON
 	ToolChoice      json.RawMessage   `json:"tool_choice,omitempty"`
 	Stream          bool              `json:"stream"`
 	StreamOptions   map[string]bool   `json:"stream_options,omitempty"`
@@ -607,10 +607,16 @@ func (p *convProvider) Chat(ctx context.Context, model string, messages []provid
 	if err != nil {
 		return fail(err)
 	}
+	var wireTools json.RawMessage
+	if len(tools) > 0 {
+		if wireTools, err = provider.WireToolsJSON(tools); err != nil {
+			return fail(err)
+		}
+	}
 	reqBody, err := json.Marshal(convWireRequest{
 		Model:           model,
 		Messages:        convWireMessages(messages),
-		Tools:           tools,
+		Tools:           wireTools,
 		ToolChoice:      p.toolChoice,
 		Stream:          true,
 		StreamOptions:   map[string]bool{"include_usage": true},
