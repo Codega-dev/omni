@@ -26,6 +26,15 @@ caller `write` on `memberships` with the group's path as the target path —
 the people who manage access in that group. Anyone else gets a 403 with
 one plain sentence.
 
+One narrow exception for a plugin account: when it is not the user asked
+about and does not hold that `write`, it may ask whether another user may
+`invoke` a handler the plugin itself serves. The `action` must be `invoke`
+and the `resource` must be `handler:<name>`, where the server's plugin
+registrations name the caller's own account as the handler's owner. The
+spelling of the name grants nothing: an unregistered name, another
+plugin's handler and the server's own `omni.*` handlers are refused with
+the same 403. Any other action (such as `read` on a table) is refused too.
+
 ## The answer
 
 | Field | Meaning |
@@ -36,6 +45,12 @@ one plain sentence.
 | `roles` | Every membership the user holds: `role_id`, `role_name`, `group_id`, `group_path`, `origin`, and `reaches` — true when that membership contributes rules to this question (every membership when `anchored_at` is empty; otherwise the ones the resolver's target-path filter admits). |
 | `rules` | Every rule matching the resource and the action among the roles that reach: `role_id`, `role_name`, `group_path`, `effect`, `conditional`. |
 | `rows` | `scoped` (the resource is an `@scoped` table), `visible` (the group is in the user's Visible set), and `through_role` / `through_group_path` naming one membership that makes it visible. For a resource that is not scoped, `visible` is true and the two names are empty. |
+
+For the plugin exception above, the answer carries only `verdict`, `reason`
+and `anchored_at`. `roles` and `rules` are empty arrays and `rows` is the
+zero value (`scoped` and `visible` false, both `through_*` names empty),
+because the plugin may not read the explained user's memberships. The
+verdict itself is computed in the same order as for any other caller.
 
 ## How the verdict follows
 

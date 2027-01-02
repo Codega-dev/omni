@@ -71,6 +71,7 @@ type accessExplain struct {
 	eng         *permissions.Engine
 	schema      ir.Schema
 	groupSetFor func(ctx context.Context, u auth.User) (engine.GroupSet, error)
+	owner       func(handler string) string
 }
 
 // explainMembershipsSQL lists every membership a user holds with the
@@ -247,9 +248,36 @@ func explainDecide(disabled bool, rules []explainRule, scoped, visible bool) (ve
 	return "yes", "allowed"
 }
 
+// pluginMayAsk reports whether caller, a plugin account, may ask about
+// another user's access to a handler it serves: the action is invoke and
+// resource is handler:<name>, where the server's plugin registrations name
+// caller's account as the handler's owner. The spelling of the name grants
+// nothing; an unregistered name, another plugin's handler and the server's
+// own omni.* handlers all fail here.
+func (x *accessExplain) pluginMayAsk(caller auth.User, resource, action string) bool {
+	if caller.ID == "" || caller.Kind != "plugin" || action != "invoke" || x.owner == nil {
+		return false
+	}
+	handler, ok := strings.CutPrefix(resource, "handler:")
+	if !ok || handler == "" {
+		return false
+	}
+	return x.owner(handler) == caller.ID
+}
+
 // accessExplainHandler serves POST /access/explain {"user_id",
 // "resource", "action", "group_id"}. The caller must be the user
 // asked about or hold write on memberships at the group's path.
+//
+// A plugin account that is neither may also ask whether another user may
+// invoke a handler the plugin itself serves: the account kind is plugin,
+// the action is invoke, and the resource is handler:<name> where the
+// server's plugin registrations name the caller's account as the handler's
+// owner. That answer carries only verdict, reason and anchored_at; roles
+// and rules are empty arrays and rows is the zero value, because the
+// plugin has no right to read the user's memberships. The verdict follows
+// the same order as any other caller's.
+//
 // Mounted behind authenticator.Middleware (session or API key; no
 // OAuth audience).
 func accessExplainHandler(x *accessExplain) http.Handler {
@@ -293,6 +321,7 @@ func accessExplainHandler(x *accessExplain) http.Handler {
 			http.Error(w, `{"error":"unknown user"}`, http.StatusNotFound)
 			return
 		}
+		pluginAsk := false
 		if caller.ID != body.UserID {
 			allowed, aerr := x.eng.Authorize(ctx, permissions.Request{
 				UserID:       caller.ID,
@@ -301,8 +330,11 @@ func accessExplainHandler(x *accessExplain) http.Handler {
 				TargetPath:   groupPath,
 			})
 			if aerr != nil || !allowed {
-				http.Error(w, `{"error":"you may only explain your own access, or access in a group you manage"}`, http.StatusForbidden)
-				return
+				if !x.pluginMayAsk(caller, resource, action) {
+					http.Error(w, `{"error":"you may only explain your own access, or access in a group you manage"}`, http.StatusForbidden)
+					return
+				}
+				pluginAsk = true
 			}
 		}
 		anchoredAt, err := explainAnchoredAt(ctx, writeScope{db: x.db}, body.GroupID, groupPath, resource, action)
@@ -310,45 +342,53 @@ func accessExplainHandler(x *accessExplain) http.Handler {
 			http.Error(w, `{"error":"anchor lookup failed"}`, http.StatusInternalServerError)
 			return
 		}
-		mrows, err := x.db.Query(ctx, explainMembershipsSQL, body.UserID)
-		if err != nil {
-			http.Error(w, `{"error":"membership lookup failed"}`, http.StatusInternalServerError)
-			return
-		}
 		var roles []explainRole
-		for mrows.Next() {
-			var r explainRole
-			if err := mrows.Scan(&r.RoleID, &r.RoleName, &r.GroupID, &r.GroupPath, &r.Origin); err != nil {
-				mrows.Close()
+		if pluginAsk {
+			roles = []explainRole{}
+		} else {
+			mrows, err := x.db.Query(ctx, explainMembershipsSQL, body.UserID)
+			if err != nil {
 				http.Error(w, `{"error":"membership lookup failed"}`, http.StatusInternalServerError)
 				return
 			}
-			r.Reaches = explainReaches(r.GroupPath, anchoredAt)
-			roles = append(roles, r)
-		}
-		mrows.Close()
-		if err := mrows.Err(); err != nil {
-			http.Error(w, `{"error":"membership lookup failed"}`, http.StatusInternalServerError)
-			return
-		}
-		if roles == nil {
-			roles = []explainRole{}
+			for mrows.Next() {
+				var r explainRole
+				if err := mrows.Scan(&r.RoleID, &r.RoleName, &r.GroupID, &r.GroupPath, &r.Origin); err != nil {
+					mrows.Close()
+					http.Error(w, `{"error":"membership lookup failed"}`, http.StatusInternalServerError)
+					return
+				}
+				r.Reaches = explainReaches(r.GroupPath, anchoredAt)
+				roles = append(roles, r)
+			}
+			mrows.Close()
+			if err := mrows.Err(); err != nil {
+				http.Error(w, `{"error":"membership lookup failed"}`, http.StatusInternalServerError)
+				return
+			}
+			if roles == nil {
+				roles = []explainRole{}
+			}
 		}
 		rules, err := explainRules(ctx, x.db, body.UserID, resource, action, anchoredAt)
 		if err != nil {
 			http.Error(w, `{"error":"rule lookup failed"}`, http.StatusInternalServerError)
 			return
 		}
-		if rules == nil {
-			rules = []explainRule{}
-		}
-		scoped := explainScoped(x.schema, resource)
-		rowsInfo, err := explainRowsFor(ctx, x, body.UserID, body.GroupID, groupPath, roles, scoped)
-		if err != nil {
-			http.Error(w, `{"error":"visibility lookup failed"}`, http.StatusInternalServerError)
-			return
+		scoped := false
+		rowsInfo := explainRows{}
+		if !pluginAsk {
+			scoped = explainScoped(x.schema, resource)
+			rowsInfo, err = explainRowsFor(ctx, x, body.UserID, body.GroupID, groupPath, roles, scoped)
+			if err != nil {
+				http.Error(w, `{"error":"visibility lookup failed"}`, http.StatusInternalServerError)
+				return
+			}
 		}
 		verdict, reason := explainDecide(disabled, rules, scoped, rowsInfo.Visible)
+		if rules == nil || pluginAsk {
+			rules = []explainRule{}
+		}
 		sort.SliceStable(rules, func(i, j int) bool {
 			return rules[i].GroupPath > rules[j].GroupPath
 		})
@@ -367,11 +407,12 @@ func accessExplainHandler(x *accessExplain) http.Handler {
 // accessExplainFor wires POST /access/explain over the pool and the
 // permission engine. The Visible set for the explained user comes
 // from groupSetForUser, the same code groupResolver uses.
-func accessExplainFor(pool *pgxpool.Pool, eng *permissions.Engine, schema ir.Schema) *accessExplain {
+func accessExplainFor(pool *pgxpool.Pool, eng *permissions.Engine, schema ir.Schema, owner func(handler string) string) *accessExplain {
 	return &accessExplain{
 		db:     pool,
 		eng:    eng,
 		schema: schema,
+		owner:  owner,
 		groupSetFor: func(ctx context.Context, u auth.User) (engine.GroupSet, error) {
 			return groupSetForUser(ctx, pool, u)
 		},

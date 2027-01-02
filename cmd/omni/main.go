@@ -1086,7 +1086,7 @@ func main() {
 	// routes: session or API key only, no OAuth audience.
 	http.Handle("/access/explain", obs.HTTPMiddleware("access-explain",
 		authenticator.Middleware(rateLimit(limiter,
-			accessExplainHandler(accessExplainFor(pool, permEngine, ir))))))
+			accessExplainHandler(accessExplainFor(pool, permEngine, ir, func(h string) string { return router.Owner(h) }))))))
 	// /access/add-people: add members and invites in one call, behind the
 	// ordinary authenticator (see accessaddpeople.go).
 	http.Handle("/access/add-people", obs.HTTPMiddleware("access-add-people",
